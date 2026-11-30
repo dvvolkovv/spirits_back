@@ -159,18 +159,21 @@ export async function ensureSessionDirs(fsKey, { scratchRoot = AGENT_SCRATCH_ROO
   await fsp.mkdir(path.join(outputs, fsKey), { recursive: true, mode: 0o700 });
   await fsp.chmod(path.join(outputs, fsKey), 0o700);
   await fsp.chmod(scratch, 0o700);
-  await ensureScratchPackageScope(scratch);
+  await ensurePackageScope(scratch, 0o600);
+  await ensurePackageScope(outputs, 0o644);
   return scratch;
 }
 
-// Node ищет package.json вверх по дереву, и битый файл выше scratch (пустой
-// /tmp/package.json на релее с 11.11) ронял любой `node x.js` ассистента с
-// ERR_INVALID_PACKAGE_CONFIG. Свой {} в корне scratch обрывает поиск, а npm
-// ставит пакеты сюда же. Файл ассистента не трогаем; в папку вывода не кладём —
-// её содержимое уходит пользователю.
-async function ensureScratchPackageScope(scratch) {
+// Node ищет package.json вверх по дереву, а песочница CLI держит в своём cwd
+// (/tmp) пустые заглушки package.json, package-lock.json, .npmrc и др. — их
+// бессмысленно удалять, следующий ход создаст снова. Пустой /tmp/package.json
+// ронял любой `node x.js` ассистента с ERR_INVALID_PACKAGE_CONFIG. Свой {}
+// обрывает поиск: в корне scratch хода (npm ставит пакеты туда же) и в корне
+// вывода, а не в папке хода — её содержимое уходит пользователю. Файл
+// ассистента не трогаем.
+async function ensurePackageScope(dir, mode) {
   try {
-    await fsp.writeFile(path.join(scratch, "package.json"), "{}\n", { flag: "wx", mode: 0o600 });
+    await fsp.writeFile(path.join(dir, "package.json"), "{}\n", { flag: "wx", mode });
   } catch (e) {
     if (e.code !== "EEXIST") throw e;
   }
