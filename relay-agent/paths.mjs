@@ -159,7 +159,21 @@ export async function ensureSessionDirs(fsKey, { scratchRoot = AGENT_SCRATCH_ROO
   await fsp.mkdir(path.join(outputs, fsKey), { recursive: true, mode: 0o700 });
   await fsp.chmod(path.join(outputs, fsKey), 0o700);
   await fsp.chmod(scratch, 0o700);
+  await ensureScratchPackageScope(scratch);
   return scratch;
+}
+
+// Node ищет package.json вверх по дереву, и битый файл выше scratch (пустой
+// /tmp/package.json на релее с 11.11) ронял любой `node x.js` ассистента с
+// ERR_INVALID_PACKAGE_CONFIG. Свой {} в корне scratch обрывает поиск, а npm
+// ставит пакеты сюда же. Файл ассистента не трогаем; в папку вывода не кладём —
+// её содержимое уходит пользователю.
+async function ensureScratchPackageScope(scratch) {
+  try {
+    await fsp.writeFile(path.join(scratch, "package.json"), "{}\n", { flag: "wx", mode: 0o600 });
+  } catch (e) {
+    if (e.code !== "EEXIST") throw e;
+  }
 }
 
 export async function ensureSessionUploadDir(fsKey, { uploads = "/tmp/agent-uploads" } = {}) {
