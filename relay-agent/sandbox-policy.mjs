@@ -119,6 +119,8 @@ export function buildCliEnv({
   env.MCP_TOOL_TIMEOUT = '600000';
   if (scrub) env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB = '1';
   env.PATH = `${normalizeDir(optDir)}/bin:/usr/local/bin:/usr/bin:/bin`;
+  // Chromium для Playwright из venv: ~/.cache/ms-playwright закрыт denyRead /home/dv.
+  env.PLAYWRIGHT_BROWSERS_PATH = `${normalizeDir(optDir)}/ms-playwright`;
   // Сетевой белый список применяет встроенная песочница CLI; proxy-переменные
   // не задаём и не пробрасываем, включая no_proxy.
   return env;
@@ -177,10 +179,18 @@ const SANDBOX_DOCX_RULE = `DOCX/PDF UNDER SANDBOX:
 - For DOCX to PDF and page previews, activate /opt/linkeon-agent/venv and use python-docx to read/edit the document plus WeasyPrint (import weasyprint) to render PDF. Preserve source structure, margins, fonts, alignment, tables and non-breaking spaces as faithfully as possible.
 - Verify output with pdfinfo and render pages with pdftoppm; inspect them. Report only what these checks prove, never that output was validated with LibreOffice.`;
 
+// render-page — relay-agent/render-page.py, ставится в /opt/linkeon-agent вручную
+// (README, «render-page»). Прямые запросы браузера в песочнице виснут, поэтому
+// сама команда ведёт его через прокси песочницы и ограничивает время.
+const SANDBOX_BROWSER_RULE = `WEB PAGE RENDERING UNDER SANDBOX:
+- To see how an HTML page or site you made looks (layout, buttons, mobile view), run: render-page <file.html|https://url> <out.png> [--width 390] [--full-page]. Save the PNG in your scratch directory and look at it with Read before handing the page over. Check the mobile width (--width 390) as well as the desktop one.
+- The command also prints JS errors and failed requests from the page — fix them or name them in the reply. A request to a host outside the sandbox allow-list (CDN, web fonts) fails here with ERR_TUNNEL_CONNECTION_FAILED but will load for the user: the screenshot then lacks those styles or fonts — say so instead of rewriting the page.
+- Only allow-listed sites load; to read someone else's page by its link use mcp__products__open_page.`;
+
 // Промпт меняется только у хода в песочнице. В off возвращается та же строка.
 export function applySandboxPrompt(prompt, sandboxOn) {
   if (!sandboxOn) return prompt;
-  return SANDBOX_DOCX_RULE + '\n\n' + prompt
+  return SANDBOX_DOCX_RULE + '\n\n' + SANDBOX_BROWSER_RULE + '\n\n' + prompt
     .replace(
       'PRE-INSTALLED: ffmpeg, ImageMagick, LibreOffice, Inkscape, poppler-utils',
       'PRE-INSTALLED: ffmpeg, ImageMagick, Inkscape, poppler-utils',

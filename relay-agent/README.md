@@ -102,6 +102,22 @@ node --test /home/dv/file-agent/sandbox-write-live.test.mjs
 
 Рядом с ним под тем же флагом идёт `host-prereq-live.test.mjs` — требования к хосту, которых не видно из кода. Сейчас одно: строка `127.0.0.1 localhost` в `/etc/hosts`. Прокси песочницы задан как `localhost:3128`, а в её сетевом namespace нет DNS-заглушки systemd-resolved. На релее файл был пустым с образа, и до 30.11.2026 npm, pip и git в песочнице падали с `getaddrinfo EAI_AGAIN localhost` (curl резолвит localhost сам и работал).
 
+## render-page: браузер в песочнице
+
+`render-page <file.html|https://url> <out.png> [--width 390] [--full-page]` — снимок страницы в headless Chromium, чтобы ассистент видел собранный им сайт (бэклог fea48b6c). Печатает ошибки JS и упавшие запросы. Прямые запросы браузера в песочнице виснут до таймаута, поэтому команда ведёт его через прокси песочницы (логин из `HTTPS_PROXY` хода); грузятся только сайты из белого списка. Потолок — 60 с на вызов и 512 МБ кучи V8. Seccomp CLI браузеру не мешает (проверено 30.11.2026 живым прогоном, в отличие от LibreOffice).
+
+Ни команда, ни браузер выкатом не ставятся — это файлы в `/opt/linkeon-agent` (root):
+
+```bash
+sudo install -o root -g root -m 755 render-page.py /opt/linkeon-agent/render-page.py
+sudo ln -sfn ../render-page.py /opt/linkeon-agent/bin/render-page
+# Chromium той ревизии, что ждёт Playwright из venv (1.58 → chromium_headless_shell-1208):
+sudo PLAYWRIGHT_BROWSERS_PATH=/opt/linkeon-agent/ms-playwright \
+  /opt/linkeon-agent/venv/bin/python -m playwright install chromium-headless-shell
+```
+
+`PLAYWRIGHT_BROWSERS_PATH` ходу задаёт `buildCliEnv`: прежний `~/.cache/ms-playwright` закрыт denyRead `/home/dv`. Обновили Playwright в venv — переставить браузер. `render-page-live.test.mjs` в гейте выката сверяет копию в `/opt` с репозиторием и рисует проверочную страницу.
+
 ## Секрет бэка (`X-Agent-Secret`)
 
 Релей проверяет все пути, кроме `/health` и `/files/*` (и `OPTIONS`-preflight) — заголовок `X-Agent-Secret` должен совпасть с одной из строк файла `relay-secrets` (рядом с `server.mjs`, права 600, не в git; путь переопределяется переменной `RELAY_SECRETS_FILE`). Режим — файл `relay-auth-mode` (путь — `RELAY_AUTH_MODE_FILE`): `log` (пропускать и писать «отказ был бы») или `enforce` (401). Оба файла перечитываются раз в 30 с, рестарт не нужен.

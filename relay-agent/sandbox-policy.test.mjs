@@ -175,6 +175,8 @@ test('cliEnv: белый список, без лишних ключей, scrub �
   assert.equal(env.CLAUDE_CONFIG_DIR, '/home/dv/.claude');
   assert.equal(env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, '1');
   assert.ok(env.PATH.startsWith('/opt/linkeon-agent/bin:'));
+  // Браузер Playwright лежит в /opt: ~/.cache под denyRead песочницы.
+  assert.equal(env.PLAYWRIGHT_BROWSERS_PATH, '/opt/linkeon-agent/ms-playwright');
   for (const key of PROXY_ENV_KEYS) {
     assert.equal(Object.hasOwn(env, key), false, key + ' не должен попадать в spawn env');
   }
@@ -297,6 +299,21 @@ test('промпт on: чужие сайты из Bash не откроются �
   // Список доменов живёт в SANDBOX_ALLOWED_DOMAINS, в промпт он не переписывается.
   for (const domain of EXPECTED_ALLOWED_DOMAINS) assert.equal(line.includes(domain), false, domain);
   assert.equal(applySandboxPrompt(PROMPT_PART, false).includes('NETWORK FROM BASH'), false);
+});
+
+test('промпт on: свою страницу смотреть через render-page, чужие сайты — open_page', () => {
+  const out = applySandboxPrompt(PROMPT_PART, true);
+  const rule = out.slice(out.indexOf('WEB PAGE RENDERING'), out.indexOf('\n\n', out.indexOf('WEB PAGE RENDERING')));
+  assert.ok(out.includes('WEB PAGE RENDERING'));
+  assert.match(rule, /render-page <file\.html\|https:\/\/url> <out\.png>/);
+  assert.match(rule, /--width 390/);
+  assert.match(rule, /Read/);
+  assert.match(rule, /JS errors/);
+  // CDN и шрифты вне белого списка у пользователя загрузятся — снимок без них не повод переделывать страницу.
+  assert.match(rule, /ERR_TUNNEL_CONNECTION_FAILED/);
+  assert.match(rule, /will load for the user/);
+  assert.match(rule, /mcp__products__open_page/);
+  assert.equal(applySandboxPrompt(PROMPT_PART, false).includes('render-page'), false);
 });
 
 test('промпт on: DOCX/PDF идёт через WeasyPrint, а не LibreOffice', () => {
