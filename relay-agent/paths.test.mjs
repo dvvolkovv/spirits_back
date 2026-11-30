@@ -230,6 +230,21 @@ test("ensureSessionDirs: node-скрипт в scratch работает при б
   assert.deepEqual(fs.readdirSync(path.join(outputs, FS_KEY)), [], "в папку вывода ничего не кладём: она уходит пользователю");
 });
 
+// Готовый код ассистент запускает прямо в папке вывода (правило 3: «run it here»).
+test("ensureSessionDirs: node-скрипт в папке вывода работает при битом package.json выше", async () => {
+  const root = fs.mkdtempSync(path.join(DIR, "pkg-out-"));
+  fs.writeFileSync(path.join(root, "package.json"), "");
+  const scratchRoot = path.join(root, "scratch");
+  const outputs = path.join(root, "output");
+
+  await ensureSessionDirs(FS_KEY, { scratchRoot, outputs });
+  const script = path.join(outputs, FS_KEY, "app.js");
+  fs.writeFileSync(script, "console.log('ok')");
+  const run = spawnSync(process.execPath, [script], { encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout.trim(), "ok");
+});
+
 test("ensureSessionDirs: свой package.json ассистента в scratch не перезаписывается", async () => {
   const root = fs.mkdtempSync(path.join(DIR, "pkg-own-"));
   const scratchRoot = path.join(root, "scratch");
