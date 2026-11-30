@@ -85,7 +85,7 @@ export const CHAT_TOOLS = [
   {
     name: 'edit_image',
     description:
-      'Edit / modify an existing image using Nano Banana 2 (std) or Nano Banana Pro (hd, 4K). Use when the user wants to change, fix, or iterate on a previously generated image — "сделай небо закатным", "убери фон", "добавь шапку", "сделай его рыжим", "замени надпись на X". Pass sourceImageUrl from the previous generate_image / edit_image tool result (imageUrl field). Фото или картинку, которую загрузил сам пользователь, тоже можно править: можно передать url загрузки пользователя из find_files или из блока загрузок. Cost: 5000 tokens (std) or 10000 tokens (hd).',
+      'Edit / modify an existing image using Nano Banana 2 (std) or Nano Banana Pro (hd, 4K). Use when the user wants to change, fix, or iterate on a previously generated image — "сделай небо закатным", "убери фон", "добавь шапку", "сделай его рыжим", "замени надпись на X". Pass sourceImageUrl from the previous generate_image / edit_image tool result (imageUrl field). Фото или картинку, которую загрузил сам пользователь, тоже можно править: можно передать url загрузки пользователя из find_files или из блока загрузок. Cost: 5000 tokens (std) or 10000 tokens (hd). Edits keep the composition: moving people or objects, changing distances or the size of elements in the scene often returns almost the same picture. If an edit did not change the layout, do not repeat the same edit (every call is charged) — tell the user and offer to redraw the scene with generate_image.',
     input_schema: {
       type: 'object',
       properties: {
