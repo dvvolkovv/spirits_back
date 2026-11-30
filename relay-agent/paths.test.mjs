@@ -10,6 +10,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { randomUUID, createHash } from "crypto";
+import { spawnSync } from "child_process";
 import {
   sessionFsKey,
   turnFsKey,
@@ -208,6 +209,38 @@ test("ensureSessionDirs: создаёт scratch и output с 0700, повтор�
   for (const dir of [scratch, output]) {
     assert.equal(fs.statSync(dir).mode & 0o777, 0o700, dir);
   }
+});
+
+// Node ищет package.json вверх по дереву. Пустой файл выше scratch (на релее с
+// 11.11 лежал /tmp/package.json на 0 байт) ронял любой `node x.js` ассистента с
+// ERR_INVALID_PACKAGE_CONFIG — свой {} в корне scratch обрывает поиск.
+test("ensureSessionDirs: node-скрипт в scratch работает при битом package.json выше", async () => {
+  const root = fs.mkdtempSync(path.join(DIR, "pkg-scope-"));
+  fs.writeFileSync(path.join(root, "package.json"), "");
+  const scratchRoot = path.join(root, "scratch");
+  const outputs = path.join(root, "output");
+
+  const scratch = await ensureSessionDirs(FS_KEY, { scratchRoot, outputs });
+  const script = path.join(scratch, "claude-1002", "x.js");
+  fs.mkdirSync(path.dirname(script), { recursive: true });
+  fs.writeFileSync(script, "console.log('ok')");
+  const run = spawnSync(process.execPath, [script], { encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout.trim(), "ok");
+  assert.deepEqual(fs.readdirSync(path.join(outputs, FS_KEY)), [], "в папку вывода ничего не кладём: она уходит пользователю");
+});
+
+test("ensureSessionDirs: свой package.json ассистента в scratch не перезаписывается", async () => {
+  const root = fs.mkdtempSync(path.join(DIR, "pkg-own-"));
+  const scratchRoot = path.join(root, "scratch");
+  const outputs = path.join(root, "output");
+  const own = path.join(scratchRoot, FS_KEY, "package.json");
+  fs.mkdirSync(path.dirname(own), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(own, '{"type":"module","dependencies":{"jsdom":"^25.0.0"}}');
+
+  await ensureSessionDirs(FS_KEY, { scratchRoot, outputs });
+  await ensureSessionDirs(FS_KEY, { scratchRoot, outputs });
+  assert.equal(fs.readFileSync(own, "utf8"), '{"type":"module","dependencies":{"jsdom":"^25.0.0"}}');
 });
 
 test("ensureListingGuard: закрывает листинг трёх корней и не ломает собственный scratch", async (t) => {
