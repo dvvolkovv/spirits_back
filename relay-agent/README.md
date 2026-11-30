@@ -100,6 +100,8 @@ node --test /home/dv/file-agent/sandbox-write-live.test.mjs
 
 Откат на TARGET_SHA старше введения этого гейта (до 13.11.2026) скриптом не пройдёт: в staging нет `sandbox-write-live.test.mjs`, и `deploy-relay.sh` остановится до изменения живых файлов. Такой откат выполнять вручную, а после восстановления прежнего дерева обязательно прогнать живой test записи из этого раздела и только затем снимать drain.
 
+Рядом с ним под тем же флагом идёт `host-prereq-live.test.mjs` — требования к хосту, которых не видно из кода. Сейчас одно: строка `127.0.0.1 localhost` в `/etc/hosts`. Прокси песочницы задан как `localhost:3128`, а в её сетевом namespace нет DNS-заглушки systemd-resolved. На релее файл был пустым с образа, и до 30.11.2026 npm, pip и git в песочнице падали с `getaddrinfo EAI_AGAIN localhost` (curl резолвит localhost сам и работал).
+
 ## Секрет бэка (`X-Agent-Secret`)
 
 Релей проверяет все пути, кроме `/health` и `/files/*` (и `OPTIONS`-preflight) — заголовок `X-Agent-Secret` должен совпасть с одной из строк файла `relay-secrets` (рядом с `server.mjs`, права 600, не в git; путь переопределяется переменной `RELAY_SECRETS_FILE`). Режим — файл `relay-auth-mode` (путь — `RELAY_AUTH_MODE_FILE`): `log` (пропускать и писать «отказ был бы») или `enforce` (401). Оба файла перечитываются раз в 30 с, рестарт не нужен.
