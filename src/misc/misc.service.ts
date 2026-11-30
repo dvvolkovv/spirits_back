@@ -851,12 +851,7 @@ ${LanguageService.buildDirective(userLanguage)}`;
    * удачная генерация — 16.08.2026 19:00). Вызов уже двое суток гарантированно
    * падал в 404 и просто съедал round-trip перед фолбэком.
    *
-   * Ретрай: модель периодически отдаёт HTTP 200 с `finishReason:
-   * IMAGE_RECITATION` и пустым `parts` — это фильтр Google на близкое
-   * воспроизведение обучающих данных, а не ошибка запроса. Отказ
-   * недетерминированный (на генеричном промпте ловился в половине вызовов),
-   * повтор того же промпта обычно проходит, поэтому здесь именно ретрай, а не
-   * сообщение «измените промпт».
+   * Ответ без картинки повторяется — см. requestGeminiImage.
    */
   async generateRawImage(
     prompt: string,
@@ -867,29 +862,60 @@ ${LanguageService.buildDirective(userLanguage)}`;
     if (!apiKey) throw new Error('Google AI API key not configured');
 
     const geminiModel = quality === 'hd' ? 'gemini-3-pro-image-preview' : 'gemini-3.1-flash-image-preview';
+    const { b64Image, mimeType, attempt } = await this.requestGeminiImage(
+      geminiModel,
+      [{ text: prompt }],
+      // imageConfig.aspectRatio — соотношение сторон раньше уходило только в
+      // параметры Imagen, поэтому вместе с ним оно молча перестало работать:
+      // что бы юзер ни выбрал, приходил квадрат. Gemini его понимает
+      // (16:9 → 1376×768, 1:1 → 1024×1024), так что передаём здесь.
+      { responseModalities: ['IMAGE'], imageConfig: { aspectRatio } },
+      90000,
+    );
+    this.logger.log(`${geminiModel} generated image (attempt ${attempt})`);
+    return { b64Image, mimeType };
+  }
+
+  /**
+   * Запрос картинки у Gemini (генерация, правка, склейка) с ретраем ответа без
+   * картинки.
+   *
+   * Ретрай: модель периодически отдаёт HTTP 200 с `finishReason:
+   * IMAGE_RECITATION` и пустым `parts` — это фильтр Google на близкое
+   * воспроизведение обучающих данных, а не ошибка запроса. Отказ
+   * недетерминированный (на генеричном промпте ловился в половине вызовов),
+   * повтор того же промпта обычно проходит, поэтому здесь именно ретрай, а не
+   * сообщение «измените промпт».
+   *
+   * Причина отказа — в логе и в тексте ошибки: по ней классификатор алертов
+   * (problem-classify.ts) отделяет модерацию от сбоя. Правка и склейка до
+   * 30.11.2026 ходили в Gemini сами, без ретрая и без причины: в логе ни
+   * строки, отказ модерации (PROHIBITED_CONTENT) уходил в поддержку сбоем.
+   * Таймаут и HTTP-ошибка не повторяются — их разбирают вызывающие.
+   */
+  private async requestGeminiImage(
+    model: string,
+    parts: any[],
+    generationConfig: Record<string, unknown>,
+    timeout: number,
+  ): Promise<{ b64Image: string; mimeType: string; attempt: number }> {
+    const apiKey = process.env.GOOGLE_AI_API_KEY;
     let lastReason = 'no candidates';
 
     for (let attempt = 1; attempt <= MiscService.IMAGE_ATTEMPTS; attempt++) {
       const geminiResp = await axios.post(
-        `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent?key=${apiKey}`,
-        {
-          contents: [{ parts: [{ text: prompt }] }],
-          // imageConfig.aspectRatio — соотношение сторон раньше уходило только в
-          // параметры Imagen, поэтому вместе с ним оно молча перестало работать:
-          // что бы юзер ни выбрал, приходил квадрат. Gemini его понимает
-          // (16:9 → 1376×768, 1:1 → 1024×1024), так что передаём здесь.
-          generationConfig: { responseModalities: ['IMAGE'], imageConfig: { aspectRatio } },
-        },
-        { headers: { 'Content-Type': 'application/json' }, timeout: 90000 },
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+        { contents: [{ parts }], generationConfig },
+        { headers: { 'Content-Type': 'application/json' }, timeout },
       );
       const candidate = geminiResp.data?.candidates?.[0];
-      const parts = candidate?.content?.parts || [];
-      const imgPart = parts.find((p: any) => p.inlineData?.data);
+      const respParts = candidate?.content?.parts || [];
+      const imgPart = respParts.find((p: any) => p.inlineData?.data);
       if (imgPart) {
-        this.logger.log(`${geminiModel} generated image (attempt ${attempt})`);
         return {
           b64Image: imgPart.inlineData.data,
           mimeType: imgPart.inlineData.mimeType || 'image/png',
+          attempt,
         };
       }
 
@@ -900,7 +926,7 @@ ${LanguageService.buildDirective(userLanguage)}`;
         geminiResp.data?.promptFeedback?.blockReason ||
         'no image part';
       this.logger.warn(
-        `${geminiModel} returned no image (attempt ${attempt}/${MiscService.IMAGE_ATTEMPTS}, reason=${lastReason})`,
+        `${model} returned no image (attempt ${attempt}/${MiscService.IMAGE_ATTEMPTS}, reason=${lastReason})`,
       );
     }
 
@@ -1035,30 +1061,15 @@ ${LanguageService.buildDirective(userLanguage)}`;
     const geminiModel = quality === 'hd' ? 'gemini-3-pro-image-preview' : 'gemini-3.1-flash-image-preview';
 
     try {
-      const resp = await axios.post(
-        `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent?key=${apiKey}`,
-        {
-          contents: [{
-            parts: [
-              { text: prompt },
-              { inlineData: { mimeType: source.mime, data: source.b64 } },
-            ],
-          }],
-          generationConfig: { responseModalities: ['IMAGE'] },
-        },
-        { headers: { 'Content-Type': 'application/json' }, timeout: 300000 },
+      const { b64Image, mimeType: outMime } = await this.requestGeminiImage(
+        geminiModel,
+        [{ text: prompt }, { inlineData: { mimeType: source.mime, data: source.b64 } }],
+        { responseModalities: ['IMAGE'] },
+        300000,
       );
 
-      const parts = resp.data?.candidates?.[0]?.content?.parts || [];
-      const imgPart = parts.find((p: any) => p.inlineData?.data);
-      if (!imgPart) {
-        const finishReason = resp.data?.candidates?.[0]?.finishReason;
-        throw new Error(finishReason === 'IMAGE_SAFETY' ? 'Запрос отклонён модерацией — попробуйте переформулировать' : 'Модель не вернула изображение');
-      }
-
-      const outMime = imgPart.inlineData.mimeType || 'image/png';
       const ext = outMime.includes('jpeg') ? 'jpg' : 'png';
-      const imageUrl = await this.uploadAssetImage(Buffer.from(imgPart.inlineData.data, 'base64'), ext);
+      const imageUrl = await this.uploadAssetImage(Buffer.from(b64Image, 'base64'), ext);
 
       this.logger.log(`${geminiModel} edited image`);
 
@@ -1126,22 +1137,12 @@ ${LanguageService.buildDirective(userLanguage)}`;
       const parts: any[] = [{ text: prompt }];
       for (const s of sources) parts.push({ inlineData: { mimeType: s.mime, data: s.b64 } });
 
-      const resp = await axios.post(
-        `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent?key=${apiKey}`,
-        { contents: [{ parts }], generationConfig: { responseModalities: ['IMAGE'] } },
-        { headers: { 'Content-Type': 'application/json' }, timeout: 300000 },
+      const { b64Image, mimeType: outMime } = await this.requestGeminiImage(
+        geminiModel, parts, { responseModalities: ['IMAGE'] }, 300000,
       );
 
-      const respParts = resp.data?.candidates?.[0]?.content?.parts || [];
-      const imgPart = respParts.find((p: any) => p.inlineData?.data);
-      if (!imgPart) {
-        const finishReason = resp.data?.candidates?.[0]?.finishReason;
-        throw new Error(finishReason === 'IMAGE_SAFETY' ? 'Запрос отклонён модерацией — попробуйте переформулировать' : 'Модель не вернула изображение');
-      }
-
-      const outMime = imgPart.inlineData.mimeType || 'image/png';
       const ext = outMime.includes('jpeg') ? 'jpg' : 'png';
-      const imageUrl = await this.uploadAssetImage(Buffer.from(imgPart.inlineData.data, 'base64'), ext);
+      const imageUrl = await this.uploadAssetImage(Buffer.from(b64Image, 'base64'), ext);
 
       this.logger.log(`${geminiModel} composed image from ${sources.length} sources`);
 
