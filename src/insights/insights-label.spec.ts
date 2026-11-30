@@ -41,7 +41,48 @@ describe('renderConversation', () => {
     const turns = Array.from({ length: 200 }, (_, i) => ({ role: 'user' as const, text: `реплика ${'х'.repeat(200)} ${i}` }));
     const out = renderConversation(conv({ turns }), []);
     expect(out.length).toBeLessThanOrEqual(MAX_CONVERSATION_CHARS + 100);
-    expect(out).toContain('[…дальше разговор обрезан…]');
+    expect(out).toContain('[…дальше разговор обрезан');
+  });
+
+  // 25.11: просьба на 11,7 тыс. знаков съела весь потолок, ответ ассистента
+  // отрезался, и разметчик записал «ассистент ничего не ответил» — а план был.
+  it('длинная реплика человека не вытесняет ответ ассистента', () => {
+    const turns = [
+      { role: 'user' as const, text: 'п'.repeat(11_758) },
+      { role: 'assistant' as const, text: 'Собрал план, файлы ниже. ' + 'р'.repeat(3_760) },
+    ];
+    const out = renderConversation(conv({ turns }), []);
+    expect(out).toContain('Ассистент: Собрал план, файлы ниже.');
+    expect(out).not.toContain('обрезан');
+  });
+
+  it('длинная реплика человека — начало и конец', () => {
+    const long = 'а'.repeat(2000) + 'СЕРЕДИНА' + 'б'.repeat(2000);
+    const out = renderConversation(conv({ turns: [{ role: 'user', text: long }] }), []);
+    expect(out).toContain('Человек: ааа');
+    expect(out).toContain('[…]');
+    expect(out).not.toContain('СЕРЕДИНА');
+    expect(out.endsWith('ббб')).toBe(true);
+  });
+
+  it('метка обрезки называет, сколько реплик и ответов ассистента не показано', () => {
+    const turns = Array.from({ length: 200 }, (_, i) => ({
+      role: i % 2 ? ('assistant' as const) : ('user' as const),
+      text: `реплика ${'х'.repeat(200)} ${i}`,
+    }));
+    const out = renderConversation(conv({ turns }), []);
+    const shown = out.split('\n').filter((l) => /^(Человек|Ассистент): /.test(l)).length;
+    const m = /не показано реплик: (\d+), из них ответов ассистента: (\d+)/.exec(out);
+    expect(m).not.toBeNull();
+    expect(Number(m![1])).toBe(turns.length - shown);
+    expect(Number(m![2])).toBe(turns.slice(shown).filter((t) => t.role === 'assistant').length);
+  });
+});
+
+describe('LABEL_SYSTEM', () => {
+  it('обрезанный конец разговора — не повод считать, что ассистент промолчал', () => {
+    expect(LABEL_SYSTEM).toMatch(/дальше разговор обрезан/);
+    expect(LABEL_SYSTEM).toMatch(/молчани[ея] ассистента — только по видимой части/);
   });
 });
 
@@ -50,6 +91,15 @@ describe('labelBatches', () => {
   const input = (n: number, text: string): LabelInput => ({
     person: n,
     conversation: conv({ key: `web:${n}`, userId: `u${n}`, turns: [{ role: 'user', text }] }),
+  });
+  // Длинный разговор — из многих реплик: одну длинную реплику renderConversation сокращает.
+  const longInput = (n: number, ch: string): LabelInput => ({
+    person: n,
+    conversation: conv({
+      key: `web:${n}`,
+      userId: `u${n}`,
+      turns: Array.from({ length: 8 }, () => ({ role: 'user' as const, text: ch.repeat(2000) })),
+    }),
   });
   const fullBytes = (prompt: string) => promptBytes(LABEL_SYSTEM) + promptBytes(prompt);
 
@@ -71,7 +121,7 @@ describe('labelBatches', () => {
   });
 
   it('длинные разговоры кириллицей — пачка вместе с инструкцией не длиннее предела', () => {
-    const inputs = Array.from({ length: LABEL_BATCH }, (_, i) => input(i + 1, 'ж'.repeat(MAX_CONVERSATION_CHARS - 50)));
+    const inputs = Array.from({ length: LABEL_BATCH }, (_, i) => longInput(i + 1, 'ж'));
     // Одной пачкой такие восемь переходят предел аргумента Linux — так и было до разбиения по байтам.
     const together = inputs.reduce((sum, b) => sum + promptBytes(renderConversation(b.conversation, [])), 0);
     expect(promptBytes(LABEL_SYSTEM) + together).toBeGreaterThan(128 * 1024);
@@ -82,7 +132,7 @@ describe('labelBatches', () => {
   });
 
   it('@ в тексте считается с обезвреживанием: пачка всё равно под пределом', () => {
-    const inputs = Array.from({ length: LABEL_BATCH }, (_, i) => input(i + 1, '@'.repeat(MAX_CONVERSATION_CHARS - 50)));
+    const inputs = Array.from({ length: LABEL_BATCH }, (_, i) => longInput(i + 1, '@'));
     for (const b of labelBatches(inputs, noNames)) expect(fullBytes(b.prompt)).toBeLessThanOrEqual(MAX_PROMPT_BYTES);
   });
 });
