@@ -17,6 +17,11 @@ export const LABEL_TIMEOUT_MS = 240_000;
 export const MAX_CONVERSATION_CHARS = 12_000;
 const ASSISTANT_HEAD = 400;
 const ASSISTANT_TAIL = 200;
+// Длинную реплику человека тоже сокращаем: 25.11 просьба на 11,7 тыс. знаков
+// съела весь потолок разговора, ответ ассистента отрезался, и разметчик
+// записал «ассистент ничего не ответил», хотя план был собран.
+const USER_HEAD = 2000;
+const USER_TAIL = 500;
 
 export const LABEL_SYSTEM = `Ты помогаешь команде Linkeon находить затыки продукта в разговорах пользователей с AI-ассистентами.
 Затык — место, где человек не получил того, за чем пришёл. Типы:
@@ -26,6 +31,8 @@ export const LABEL_SYSTEM = `Ты помогаешь команде Linkeon на
 - failure — технический сбой: пустой ответ, обрыв, ошибка инструмента;
 - money — непонятное списание, не получилось пополнить, «дорого»;
 - silent — человек переспрашивает, повторяет вопрос, пишет «?» без ответа, бросает разговор сразу после ответа.
+
+Длинные разговоры обрезаны меткой «дальше разговор обрезан» — она говорит, сколько реплик и ответов ассистента не показано. Судить о молчании ассистента — только по видимой части: скрытый обрезкой ответ не silent и не failure.
 
 Правила:
 - Отмечай только явные затыки. Обычный удачный разговор — пустой список items.
@@ -41,21 +48,23 @@ export interface LabelInput {
   conversation: Conversation;
 }
 
-function clipAssistant(text: string): string {
+function clip(text: string, head: number, tail: number): string {
   const chars = Array.from(text);
-  if (chars.length <= ASSISTANT_HEAD + ASSISTANT_TAIL + 50) return text;
-  return `${chars.slice(0, ASSISTANT_HEAD).join('')} […] ${chars.slice(-ASSISTANT_TAIL).join('')}`;
+  if (chars.length <= head + tail + 50) return text;
+  return `${chars.slice(0, head).join('')} […] ${chars.slice(-tail).join('')}`;
 }
 
-/** Разговор текстом для модели: обезличен, ответы ассистента сокращены, не длиннее MAX_CONVERSATION_CHARS. */
+/** Разговор текстом для модели: обезличен, длинные реплики сокращены, не длиннее MAX_CONVERSATION_CHARS. */
 export function renderConversation(c: Conversation, names: readonly string[]): string {
   const lines: string[] = [];
   let used = 0;
-  for (const t of c.turns) {
-    const body = deidentify(t.role === 'assistant' ? clipAssistant(t.text) : t.text, names);
-    const line = `${t.role === 'user' ? 'Человек' : 'Ассистент'}: ${body}`;
+  for (const [i, t] of c.turns.entries()) {
+    const text = t.role === 'assistant' ? clip(t.text, ASSISTANT_HEAD, ASSISTANT_TAIL) : clip(t.text, USER_HEAD, USER_TAIL);
+    const line = `${t.role === 'user' ? 'Человек' : 'Ассистент'}: ${deidentify(text, names)}`;
     if (used + line.length > MAX_CONVERSATION_CHARS) {
-      lines.push('[…дальше разговор обрезан…]');
+      const rest = c.turns.slice(i);
+      const replies = rest.filter((r) => r.role === 'assistant').length;
+      lines.push(`[…дальше разговор обрезан; не показано реплик: ${rest.length}, из них ответов ассистента: ${replies}…]`);
       break;
     }
     lines.push(line);

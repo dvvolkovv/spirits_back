@@ -82,7 +82,7 @@ describe('renderConversation', () => {
 describe('LABEL_SYSTEM', () => {
   it('обрезанный конец разговора — не повод считать, что ассистент промолчал', () => {
     expect(LABEL_SYSTEM).toMatch(/дальше разговор обрезан/);
-    expect(LABEL_SYSTEM).toMatch(/молчани[ея] ассистента — только по видимой части/);
+    expect(LABEL_SYSTEM).toMatch(/о молчании ассистента — только по видимой части/);
   });
 });
 
