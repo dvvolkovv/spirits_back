@@ -35,10 +35,14 @@ export class AgentsService {
 
   /**
    * Локаль приходит query-параметром, а не из профиля: эндпоинт /webhook/agents
-   * публичный (без JwtGuard), userId там недоступен.
+   * публичный (без JwtGuard), userId там может и не быть.
    * Незаполненный перевод деградирует в русские колонки, а не в пустоту.
+   *
+   * viewerId — из необязательного токена доступа. Выключенный ассистент
+   * показывается только тем, кто записан в его visible_to
+   * (migrations/009_agent_visible_to.sql).
    */
-  async getAgents(locale?: string): Promise<any[]> {
+  async getAgents(locale?: string, viewerId?: string): Promise<any[]> {
     const lang = LanguageService.normalize(locale);
     const res = await this.pg.query(
       `SELECT a.id,
@@ -52,9 +56,9 @@ export class AgentsService {
                AND t.entity_id   = a.id::text
                AND t.locale      = $1
         WHERE a.name <> ALL($2::text[])
-          AND a.is_active
+          AND (a.is_active OR $3::text = ANY(a.visible_to))
         ORDER BY a.id`,
-      [lang, AgentsService.SERVICE_AGENTS],
+      [lang, AgentsService.SERVICE_AGENTS, viewerId ?? null],
     );
     return res.rows;
   }
