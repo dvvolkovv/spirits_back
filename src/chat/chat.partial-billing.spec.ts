@@ -181,22 +181,36 @@ describe('веб-ход: оборванный ход списывается за
     expect(quality(track).partial_billed).toBeUndefined();
   });
 
-  it('P4: max_turns без usage и стоимости — по длине текста модели, служебная реплика не в счёт', async () => {
-    const { svc, calls, warn } = makeService();
+  // Уточнение 08.12.2026 (тикет 5bc027b9…): у max_turns текст модели — рассказ
+  // о работе, а не работа, и сам по себе списание не оправдывает. Нужен файл.
+  it('P4: max_turns с одним текстом модели — без списания, индикатор 0', async () => {
+    const { svc, calls, track, warn } = makeService();
     const res = await webTurn(svc, [
       delta(MODEL), notice(NOTICE), { type: 'done', failed: true, failReason: 'max_turns' },
     ]);
 
-    // Множитель запасного пути — из сервиса (SDK_TEXT_MULTIPLIER), а не числом:
-    // его смена не должна красить тест. С репликой длина была бы больше.
-    const byLength = MODEL.length * (svc as any).SDK_TEXT_MULTIPLIER;
-    expect(byLength).toBeGreaterThan(0);
-    expect(charged(calls)).toBe(byLength);
-    expect(shownTokens(res)).toBe(byLength);
-    expect(chargeMeta(calls)).toMatchObject({ partial: 'max_turns', source: 'length' });
-    expect(lines(warn)).toContainEqual(
-      expect.stringContaining(`billing[partial:max_turns:length]: tokens=${byLength} `),
-    );
+    expect(charged(calls)).toBeUndefined();
+    expect(shownTokens(res)).toBe(0);
+    expect(historyTokens(calls)).toBe(0);
+    expect(quality(track)).toMatchObject({ failed: true, fail_reason: 'max_turns' });
+    expect(quality(track).partial_billed).toBeUndefined();
+    expect(lines(warn)).toContainEqual(expect.stringContaining('billing[skipped:max_turns]'));
+  });
+
+  it('P4b: max_turns с файлом — списание с пометкой: человек унёс результат', async () => {
+    const { svc, calls, track } = makeService();
+    const res = await webTurn(svc, [
+      delta(MODEL), notice(NOTICE),
+      done({
+        failed: true, failReason: 'max_turns',
+        outputFiles: [{ name: 'model.xlsx', url: '/files/u1_7_ru/model.xlsx' }],
+      }),
+    ]);
+
+    expect(charged(calls)).toBe(forUsd(0.5));
+    expect(shownTokens(res)).toBe(forUsd(0.5));
+    expect(chargeMeta(calls)).toMatchObject({ partial: 'max_turns' });
+    expect(quality(track)).toMatchObject({ failed: true, fail_reason: 'max_turns', partial_billed: true });
   });
 
   it('P5: transient_after_write без текста, но с файлом — списание за файл', async () => {
@@ -363,21 +377,31 @@ describe('ход с файлом: оборванный ход списывает
     expect(lines(warn)).toContainEqual(expect.stringContaining('billing[upload:skipped:preempted]'));
   });
 
-  it('U3: max_turns без расхода — по длине текста модели, служебная реплика не в счёт', async () => {
+  // То же уточнение, что в P4: ход с файлом судит max_turns по артефакту.
+  it('U3: max_turns с одним текстом модели — без списания, shown 0', async () => {
     const { svc, calls, warn } = makeService();
     const res = await uploadTurn(svc, [
       delta(MODEL), notice(NOTICE), { type: 'done', failed: true, failReason: 'max_turns' },
     ]);
 
-    // Множитель — из сервиса, как в P4. С репликой длина была бы больше.
-    const byLength = MODEL.length * (svc as any).SDK_TEXT_MULTIPLIER;
-    expect(byLength).toBeGreaterThan(0);
-    expect(charged(calls)).toBe(byLength);
-    expect(shownTokens(res)).toBe(byLength);
-    expect(chargeMeta(calls)).toMatchObject({ partial: 'max_turns', source: 'length' });
-    expect(lines(warn)).toContainEqual(
-      expect.stringContaining(`billing[upload:partial:max_turns:length]: tokens=${byLength} `),
-    );
+    expect(charged(calls)).toBeUndefined();
+    expect(shownTokens(res)).toBe(0);
+    expect(lines(warn)).toContainEqual(expect.stringContaining('billing[upload:skipped:max_turns]'));
+  });
+
+  it('U3b: max_turns с файлом — списание с пометкой', async () => {
+    const { svc, calls } = makeService();
+    const res = await uploadTurn(svc, [
+      delta(MODEL), notice(NOTICE),
+      done({
+        failed: true, failReason: 'max_turns',
+        outputFiles: [{ name: 'model.xlsx', url: '/files/u1_7_ru/model.xlsx' }],
+      }),
+    ]);
+
+    expect(charged(calls)).toBe(forUsd(0.5));
+    expect(shownTokens(res)).toBe(forUsd(0.5));
+    expect(chargeMeta(calls)).toMatchObject({ partial: 'max_turns' });
   });
 
   it('U4: сбой до ответа (cli_fatal) с обрывком текста — без списания, shown 0', async () => {
