@@ -32,6 +32,23 @@ export const PARTIAL_BILLED_REASONS: ReadonlySet<string> = new Set([
   'transient_after_write',
 ]);
 
+/**
+ * Причины, которым текста модели НЕ достаточно: нужен артефакт — файл, который
+ * человек унёс с собой (уточнение 08.12.2026, тикет 5bc027b9-96d2-4799-8a13-3740c7173763).
+ *
+ * У max_turns ход упёрся в потолок шагов, не дойдя до финального ответа, и
+ * текст, который успел уйти, — это рассказ о работе, а не работа. В тикете:
+ * 636 знаков («Смотрю, какие материалы… Пишу расчётную часть моде») стоили
+ * 28 251 токена, результата не было, следующий ход собрал всё заново и списал
+ * ещё 26 943. За 14 дней таких ходов прошло 10 на 335 735 токенов, у девяти
+ * текст был 340–1118 знаков — то есть ровно такие же обрывки рассказа.
+ *
+ * Остальные три причины остаются как были: там текст модели и есть ответ
+ * (transient_after_partial, preempted) либо действие уже совершено
+ * (transient_after_write).
+ */
+export const PARTIAL_NEEDS_ARTIFACT: ReadonlySet<string> = new Set(['max_turns']);
+
 export interface TurnDelivery {
   /** done.failed от релея — или сбой, выставленный бэком (шлагбаум, отказ CLI текстом). */
   failed: boolean;
@@ -52,11 +69,15 @@ export interface BillingDecision {
  * Служебная реплика релея («ответ оборван…») «пришедшим» не считается: она
  * приходит и тогда, когда модель не успела сказать ни слова. Поэтому
  * modelChars считается без неё.
+ *
+ * Что считается «пришедшим», зависит от причины: обычным хватает текста
+ * модели, причинам из PARTIAL_NEEDS_ARTIFACT — только файл.
  */
 export function billingDecision(d: TurnDelivery): BillingDecision {
   if (!d.failed) return { billable: true };
-  if (PARTIAL_BILLED_REASONS.has(d.failReason) && (d.modelChars > 0 || d.files > 0)) {
-    return { billable: true, partial: d.failReason };
-  }
-  return { billable: false };
+  if (!PARTIAL_BILLED_REASONS.has(d.failReason)) return { billable: false };
+  const delivered = PARTIAL_NEEDS_ARTIFACT.has(d.failReason)
+    ? d.files > 0
+    : d.modelChars > 0 || d.files > 0;
+  return delivered ? { billable: true, partial: d.failReason } : { billable: false };
 }

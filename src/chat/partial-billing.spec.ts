@@ -1,4 +1,6 @@
-import { billingDecision, PARTIAL_BILLED_REASONS, TurnDelivery } from './partial-billing';
+import {
+  billingDecision, PARTIAL_BILLED_REASONS, PARTIAL_NEEDS_ARTIFACT, TurnDelivery,
+} from './partial-billing';
 
 /**
  * Списание за оборванный ход (решение владельца 16–17.11.2026, спек
@@ -62,6 +64,10 @@ describe('billingDecision', () => {
  * (transient_after_write).
  */
 describe('billingDecision — max_turns требует артефакта', () => {
+  it('артефакта требует ровно max_turns', () => {
+    expect([...PARTIAL_NEEDS_ARTIFACT]).toEqual(['max_turns']);
+  });
+
   it('max_turns с одним текстом модели — НЕ списывается, сколько бы его ни было', () => {
     expect(billingDecision(failed('max_turns', { modelChars: 636 }))).toEqual({ billable: false });
     expect(billingDecision(failed('max_turns', { modelChars: 5869 }))).toEqual({ billable: false });
