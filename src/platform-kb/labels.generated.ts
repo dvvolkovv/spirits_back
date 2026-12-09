@@ -3,7 +3,7 @@
 
 import type { SUPPORTED_LANGUAGES } from '../common/services/language.service';
 
-export const KB_LABEL_KEYS = ["chat","listen","voiceInput","fresh","clearChat","files","call","meetingJoin","networking","imageGen","video","studio","studioAgents","studioBots","studioProducts","profile","business","settings","automaticProfiling","discoverable","calendars","push","voices","android","partners","invite","help","support","zoom","routines","loginMethods","sectionPersonal","sectionBusiness","sectionGrowth","sectionMine","onboardingStart","uploadTitle","filesMedia","filesDocs","askCustom","askSubmit","sendAnyway","hangUp","callCard","meetingLeave","meetingOn","zoomConnect","searchPeople","compat","requests","peerChats","requestChat","requestContact","accept","decline","report","block","contactVisibility","visPublic","visMatch","visPrivate","contactRequests","modeImage","modeBanner","imgFormat","makeVideo","upload","videoCreate","myVideos","ownVoice","videoFormat","videoRes","videoLength","portraitPhotos","fromMyImages","uploadVoice","voicePreview","voiceDefault","tgGenLink","tgOpen","tgCheckBind","tgWhen","tgStrict","tgSmart","tgAlways","tgVoice","tgSubmit","tgReconnect","tgPrivate","prodNew","prodSite","prodBot","prodToken","prodSecrets","prodAsk","prodHistory","prodRevert","prodDomain","prodAttach","prodCheck","prodDetach","prodSleeping","prodFailed","prodRetry","prodWhy","writeSupport","edit","save","bizAddMore","calYandex","calOutlook","calIcs","talerid","taleridConnect","connect","routineEnergy","routineTest","pushTest","tokensNav","spending","topup","coupon","couponActivate","buy","receiptEmail","payCard","payCrypto","topupHistory","payoutTokens","withdrawMoney","link","unlink","mergeAccounts","language","logout","deleteAccount","deleteForever","account","loginPhone","apkDownload","tmaDay","tmaWallet","helpGuide","helpFaq","newTicket"] as const;
+export const KB_LABEL_KEYS = ["chat","listen","voiceInput","fresh","clearChat","files","call","meetingJoin","networking","imageGen","redraw","video","studio","studioAgents","studioBots","studioProducts","profile","business","settings","automaticProfiling","discoverable","calendars","push","voices","android","partners","invite","help","support","zoom","routines","loginMethods","sectionPersonal","sectionBusiness","sectionGrowth","sectionMine","onboardingStart","uploadTitle","filesMedia","filesDocs","askCustom","askSubmit","sendAnyway","hangUp","callCard","meetingLeave","meetingOn","zoomConnect","searchPeople","compat","requests","peerChats","requestChat","requestContact","accept","decline","report","block","contactVisibility","visPublic","visMatch","visPrivate","contactRequests","modeImage","modeBanner","imgFormat","makeVideo","upload","videoCreate","myVideos","ownVoice","videoFormat","videoRes","videoLength","portraitPhotos","fromMyImages","uploadVoice","voicePreview","voiceDefault","tgGenLink","tgOpen","tgCheckBind","tgWhen","tgStrict","tgSmart","tgAlways","tgVoice","tgSubmit","tgReconnect","tgPrivate","prodNew","prodSite","prodBot","prodToken","prodSecrets","prodAsk","prodHistory","prodRevert","prodDomain","prodAttach","prodCheck","prodDetach","prodSleeping","prodFailed","prodRetry","prodWhy","writeSupport","edit","save","bizAddMore","calYandex","calOutlook","calIcs","talerid","taleridConnect","connect","routineEnergy","routineTest","pushTest","tokensNav","spending","topup","coupon","couponActivate","buy","receiptEmail","payCard","payCrypto","topupHistory","payoutTokens","withdrawMoney","link","unlink","mergeAccounts","language","logout","deleteAccount","deleteForever","account","loginPhone","apkDownload","tmaDay","tmaWallet","helpGuide","helpFaq","newTicket"] as const;
 export type KbLabelKey = (typeof KB_LABEL_KEYS)[number];
 
 export const KB_LABELS: Record<(typeof SUPPORTED_LANGUAGES)[number], Record<KbLabelKey, string>> = {
@@ -18,6 +18,7 @@ export const KB_LABELS: Record<(typeof SUPPORTED_LANGUAGES)[number], Record<KbLa
     meetingJoin: "Зайти",
     networking: "Нетворкинг",
     imageGen: "Генератор изображений",
+    redraw: "Перерисовать",
     video: "Видео",
     studio: "Студия",
     studioAgents: "Ассистенты",
@@ -165,6 +166,7 @@ export const KB_LABELS: Record<(typeof SUPPORTED_LANGUAGES)[number], Record<KbLa
     meetingJoin: "Join",
     networking: "Networking",
     imageGen: "Image generator",
+    redraw: "Redraw",
     video: "Video",
     studio: "Studio",
     studioAgents: "Assistants",
@@ -312,6 +314,7 @@ export const KB_LABELS: Record<(typeof SUPPORTED_LANGUAGES)[number], Record<KbLa
     meetingJoin: "Entrar",
     networking: "Networking",
     imageGen: "Generador de imágenes",
+    redraw: "Redibujar",
     video: "Vídeo",
     studio: "Estudio",
     studioAgents: "Asistentes",
@@ -459,6 +462,7 @@ export const KB_LABELS: Record<(typeof SUPPORTED_LANGUAGES)[number], Record<KbLa
     meetingJoin: "Beitreten",
     networking: "Networking",
     imageGen: "Bildgenerator",
+    redraw: "Neu zeichnen",
     video: "Video",
     studio: "Studio",
     studioAgents: "Assistenten",
@@ -606,6 +610,7 @@ export const KB_LABELS: Record<(typeof SUPPORTED_LANGUAGES)[number], Record<KbLa
     meetingJoin: "Rejoindre",
     networking: "Réseautage",
     imageGen: "Générateur d'images",
+    redraw: "Redessiner",
     video: "Vidéo",
     studio: "Studio",
     studioAgents: "Assistants",
@@ -753,6 +758,7 @@ export const KB_LABELS: Record<(typeof SUPPORTED_LANGUAGES)[number], Record<KbLa
     meetingJoin: "加入",
     networking: "人脉拓展",
     imageGen: "图片生成器",
+    redraw: "重新绘制",
     video: "视频",
     studio: "工作室",
     studioAgents: "助手",
@@ -900,6 +906,7 @@ export const KB_LABELS: Record<(typeof SUPPORTED_LANGUAGES)[number], Record<KbLa
     meetingJoin: "Entrar",
     networking: "Networking",
     imageGen: "Gerador de imagens",
+    redraw: "Redesenhar",
     video: "Vídeo",
     studio: "Estúdio",
     studioAgents: "Assistentes",

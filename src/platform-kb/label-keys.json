@@ -9,6 +9,7 @@
   "meetingJoin": "chat.meeting.join",
   "networking": "nav.networking",
   "imageGen": "nav.image_gen",
+  "redraw": "chat.redraw",
   "video": "video.navTitle",
   "studio": "studio.nav",
   "studioAgents": "studio.tabs.agents",
