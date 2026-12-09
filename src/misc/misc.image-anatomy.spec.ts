@@ -16,7 +16,7 @@ const withImage = () => ({
 
 function makeService() {
   const pg = {
-    query: jest.fn(async (sql: string) => {
+    query: jest.fn(async (sql: string, _params?: unknown[]) => {
       if (/SELECT tokens FROM ai_profiles_consolidated/.test(sql)) return { rows: [{ tokens: 100000 }] };
       return { rows: [] };
     }),
