@@ -266,3 +266,13 @@ describe('инструмент calculate_human_design', () => {
     expect(error).not.toMatch(/на языке человека/);
   });
 });
+
+// Кабинет показывает «Перерисовать» только под картинками генерации
+// (spirits_front redraw.ts). Бодиграф лежит в том же бакете — его ключ с меткой.
+describe('бодиграф: ключ с меткой', () => {
+  it('загружается с меткой bodygraph', async () => {
+    const { svc, upload } = service();
+    await svc.calculate({ date: '1990-03-12', time: '14:25', city: 'Казань' });
+    expect(upload).toHaveBeenCalledWith(expect.any(Buffer), 'png', 'bodygraph');
+  });
+});

@@ -367,7 +367,11 @@ describe('ChatController: «Очистить чат» ставит точку', 
   const withDelete = (over: Partial<Record<string, any>> = {}) =>
     makeCtrl({
       ...over,
-      chatService: { deleteChatHistory: jest.fn(async () => ({ success: true })), ...over.chatService },
+      chatService: {
+        deleteChatHistory: jest.fn(async () => ({ success: true })),
+        getActiveTurn: jest.fn(() => ({ active: false, startedMsAgo: 0 })),
+        ...over.chatService,
+      },
     });
 
   it('ставит точку на ту же пару, стирает ленту и отдаёт точку', async () => {
@@ -378,6 +382,20 @@ describe('ChatController: «Очистить чат» ставит точку', 
     expect(chatService.deleteChatHistory).toHaveBeenCalledWith('u1', '10');
     expect(r.status).toHaveBeenCalledWith(200);
     expect(r.json).toHaveBeenCalledWith({ success: true, resetAt: '2026-11-17T08:00:00.000Z' });
+  });
+
+  // Ход доиграл бы со старой памятью и лёг после новой точки — в новую память
+  // (ревью 09.12; студия по той же причине ждёт конца хода, clean-chat.ts).
+  it('идёт ход этой пары — 409: ни точки, ни удаления', async () => {
+    const { ctrl, chatService, resets } = withDelete({
+      chatService: { getActiveTurn: jest.fn(() => ({ active: true, startedMsAgo: 5000 })) },
+    });
+    const r = res();
+    await ctrl.deleteHistory({ userId: 'u1' }, '10', r);
+    expect(chatService.getActiveTurn).toHaveBeenCalledWith('u1', '10');
+    expect(r.status).toHaveBeenCalledWith(409);
+    expect(resets.reset).not.toHaveBeenCalled();
+    expect(chatService.deleteChatHistory).not.toHaveBeenCalled();
   });
 
   it('точка — до удаления ленты', async () => {

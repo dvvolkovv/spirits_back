@@ -21,7 +21,7 @@ function makeService() {
       return { rows: [] };
     }),
   };
-  const storage = { upload: jest.fn(async () => 'https://my.linkeon.io/smm-media/linkeon-assets/images/out.png') };
+  const storage = { upload: jest.fn(async (_o: any) => 'https://my.linkeon.io/smm-media/linkeon-assets/images/out.png') };
   const svc = new MiscService(null as any, pg as any, storage as any, null as any, null as any);
   return { svc, pg };
 }
@@ -77,5 +77,26 @@ describe('анатомия на сгенерированных картинка�
   it('приписка одна, даже если промпт её уже несёт', () => {
     const once = withAnatomyGuard('cat on a sofa');
     expect(withAnatomyGuard(once)).toBe(once);
+  });
+});
+
+describe('ключ картинки в бакете', () => {
+  it('без метки — images/<время>-<случайное>.<расширение>, как прежде', async () => {
+    const { svc } = makeService();
+    const storage = (svc as any).storage;
+    await svc.uploadAssetImage(Buffer.from('x'), 'png');
+    expect(storage.upload.mock.calls[0][0].key).toMatch(/^images\/\d{13}-[a-z0-9]{1,6}\.png$/);
+  });
+  it('с меткой — images/<метка>-<время>-<случайное>.<расширение>', async () => {
+    const { svc } = makeService();
+    const storage = (svc as any).storage;
+    await svc.uploadAssetImage(Buffer.from('x'), 'png', 'bodygraph');
+    expect(storage.upload.mock.calls[0][0].key).toMatch(/^images\/bodygraph-\d{13}-[a-z0-9]{1,6}\.png$/);
+  });
+});
+
+describe('требование анатомии не спорит с намеренной', () => {
+  it('оговорка: если просили иначе (сказочные существа, мультяшный стиль) — как просили', () => {
+    expect(ANATOMY_GUARD).toMatch(/unless the request asks for different anatomy/);
   });
 });

@@ -48,7 +48,7 @@ describe('ИИ-поддержка: точки отсчёта памяти асс
     { assistant_id: '22', name: 'Кира', reset_at: new Date('2026-12-01T10:30:00Z'), before: 0 },
   ];
   const pg = (resets: () => Promise<any>) => ({
-    query: jest.fn(async (sql: string) => (sql.includes('chat_context_resets') ? resets() : { rows: [ROW] })),
+    query: jest.fn(async (sql: string, _params?: unknown[]) => (sql.includes('chat_context_resets') ? resets() : { rows: [ROW] })),
   });
 
   it('get_user_context отдаёт точки: ассистент, время, сколько сообщений до точки — без номера', async () => {
@@ -59,6 +59,15 @@ describe('ИИ-поддержка: точки отсчёта памяти асс
       { assistant: 'Кира', assistant_id: '22', reset_at: '2026-12-01T10:30:00.000Z', messages_before_reset: 0 },
     ]);
     expect(JSON.stringify(out)).not.toContain('79030169187');
+  });
+
+  it('имя — display_name ассистента или имя своего ассистента владельца (SQL)', async () => {
+    const p = pg(async () => ({ rows: [] }));
+    const svc = new SupportService(p as any);
+    await (svc as any).executeTool('t-1', '79030169187', 'get_user_context', {});
+    const sql = String(p.query.mock.calls.find((c: any[]) => String(c[0]).includes('chat_context_resets'))![0]);
+    expect(sql).toContain('COALESCE(a.display_name, a.name, ca.name)');
+    expect(sql).toMatch(/LEFT JOIN custom_agents ca ON r\.assistant_id = 'custom:' \|\| ca\.id::text AND ca\.owner_user_id = r\.user_id/);
   });
 
   it('точек нет — пустой список', async () => {
