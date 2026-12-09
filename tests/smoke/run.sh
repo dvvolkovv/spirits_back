@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Smoke runner — unit, then API+DB, then browser. Fail-fast.
+# Smoke runner — unit, then API+DB, остывание стенда, then browser. Fail-fast.
 # Use: bash tests/smoke/run.sh [layer]
 #   layer = unit | api | browser | all (default)
 #
@@ -107,6 +107,21 @@ if [[ "$LAYER" == "api" || "$LAYER" == "all" ]]; then
     echo "  ✗ api/db failed"
     FAILED=1
   fi
+fi
+
+# Остывание между слоями. Слой API выше пингует все 18 ассистентов, и каждый
+# ход в setImmediate тянет консолидацию в Neo4j и извлечение задач. Браузерный
+# слой первым делом просит `/webhook/profile` — он читает тот же Neo4j — и на
+# занятом стенде не укладывается в свои 20 секунд: 08.12.2026 так разом
+# покраснели семь тестов (админка, онбординг, чат, приватность), 53 минуты
+# против 15 на остывшем. Ретрай SMOKE_ATTEMPTS от этого не спасает: порядок
+# слоёв одинаков на каждой попытке. Подробности и порог — в smoke/stand-quiet.js.
+#
+# Только когда слой API отработал прямо сейчас: отдельный `run.sh browser`
+# ничего не разогревал, и ждать ему нечего.
+if [[ "$LAYER" == "all" ]]; then
+  DEBUG_SECRET="${DEBUG_SECRET:-}" BASE_URL="$BASE_URL" TEST_PHONE="$TEST_PHONE" \
+    node smoke/stand-quiet.js
 fi
 
 if [[ "$LAYER" == "browser" || "$LAYER" == "all" ]]; then
