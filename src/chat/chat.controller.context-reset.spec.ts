@@ -356,3 +356,72 @@ describe('ChatController/ChatModule: подключение точки', () => {
     expect(Reflect.getMetadata(MODULE_METADATA.EXPORTS, ChatModule)).toContain(ContextResetModule);
   });
 });
+
+/**
+ * «Очистить чат» — тоже точка отсчёта (бэклог 08a841bc). Без точки ключ
+ * сессии релея остаётся прежним, и Claude-сессия резюмится с памятью
+ * стёртого разговора: на test 09.12.2026 ассистент после очистки назвал
+ * кодовое слово из стёртой переписки.
+ */
+describe('ChatController: «Очистить чат» ставит точку', () => {
+  const withDelete = (over: Partial<Record<string, any>> = {}) =>
+    makeCtrl({
+      ...over,
+      chatService: { deleteChatHistory: jest.fn(async () => ({ success: true })), ...over.chatService },
+    });
+
+  it('ставит точку на ту же пару, стирает ленту и отдаёт точку', async () => {
+    const { ctrl, chatService, resets } = withDelete();
+    const r = res();
+    await ctrl.deleteHistory({ userId: 'u1' }, '10', r);
+    expect(resets.reset).toHaveBeenCalledWith('u1', '10');
+    expect(chatService.deleteChatHistory).toHaveBeenCalledWith('u1', '10');
+    expect(r.status).toHaveBeenCalledWith(200);
+    expect(r.json).toHaveBeenCalledWith({ success: true, resetAt: '2026-11-17T08:00:00.000Z' });
+  });
+
+  it('точка — до удаления ленты', async () => {
+    const { ctrl, chatService, resets } = withDelete();
+    await ctrl.deleteHistory({ userId: 'u1' }, '10', res());
+    expect(resets.reset.mock.invocationCallOrder[0]).toBeLessThan(
+      chatService.deleteChatHistory.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('сбой точки очистку не отменяет: лента стирается, точки в ответе нет, в журнале — без номера', async () => {
+    const { ctrl, chatService } = withDelete({
+      userId: PHONE,
+      resets: { reset: jest.fn(async () => { throw Object.assign(new Error(`db down for ${PHONE}`), { code: 'ECONNREFUSED' }); }) },
+    });
+    const warn = jest.spyOn((ctrl as any).logger, 'warn').mockImplementation(() => undefined);
+    const r = res();
+    await ctrl.deleteHistory({ userId: PHONE }, '10', r);
+    expect(chatService.deleteChatHistory).toHaveBeenCalledWith(PHONE, '10');
+    expect(r.status).toHaveBeenCalledWith(200);
+    expect(r.json).toHaveBeenCalledWith({ success: true });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0][0])).toBe('context reset on clear failed (assistant "10"): Error code=ECONNREFUSED');
+  });
+
+  it('без сервиса точки — очистка как раньше', async () => {
+    const { ctrl, chatService } = withDelete();
+    (ctrl as any).contextResets = undefined;
+    const r = res();
+    await ctrl.deleteHistory({ userId: 'u1' }, '10', r);
+    expect(chatService.deleteChatHistory).toHaveBeenCalledWith('u1', '10');
+    expect(r.json).toHaveBeenCalledWith({ success: true });
+  });
+
+  it.each([
+    ['без ассистента', undefined],
+    ['имя вместо id', 'Роман'],
+    ['пробел сзади', '10 '],
+  ])('%s — точку не пишем, очистка как раньше', async (_label, assistantId) => {
+    const { ctrl, chatService, resets } = withDelete();
+    const r = res();
+    await ctrl.deleteHistory({ userId: 'u1' }, assistantId as any, r);
+    expect(resets.reset).not.toHaveBeenCalled();
+    expect(chatService.deleteChatHistory).toHaveBeenCalledWith('u1', assistantId);
+    expect(r.json).toHaveBeenCalledWith({ success: true });
+  });
+});
