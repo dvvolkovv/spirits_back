@@ -12,12 +12,14 @@
  * По-английски, как и промпты ассистентов (relay-agent: «Translate the user
  * request to English»). Условие «если на картинке есть» — чтобы приписка не
  * добавляла людей туда, где их не просили. Куклы и статуэтки названы явно:
- * балерина из находки была фарфоровой.
+ * балерина из находки была фарфоровой. Оговорка «если просили иначе» — чтобы
+ * не спорить с Горынычем о трёх головах или мультяшными четырьмя пальцами.
  */
 export const ANATOMY_GUARD =
   'Anatomy: if the image shows people, animals or characters (dolls and figurines too), ' +
   'draw them anatomically correct: the natural number of arms, legs, hands and fingers ' +
-  '(five per hand), no extra, missing or merged limbs, natural faces.';
+  '(five per hand), no extra, missing or merged limbs, natural faces — ' +
+  'unless the request asks for different anatomy (fantasy creatures, deities, cartoon or caricature style).';
 
 /** Промпт генерации с требованием анатомии — один раз, даже при повторном вызове. */
 export function withAnatomyGuard(prompt: string): string {

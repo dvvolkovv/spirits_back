@@ -533,11 +533,18 @@ ${LanguageService.buildDirective(userLanguage)}`;
    */
   // public: блог собирает баннер из этих кирпичей напрямую, минуя биллинг —
   // у него нет пользователя, с которого списывать токены.
-  async uploadAssetImage(buffer: Buffer, ext: string): Promise<string> {
+  /**
+   * @param tag метка в начале имени (`images/<метка>-<время>-…`) для картинок,
+   *        которые не генерация, — бодиграф Райи. Кабинет узнаёт генерацию по
+   *        имени без метки и только под ней показывает «Перерисовать»
+   *        (spirits_front redraw.ts). Префикс `images/` тот же: по нему
+   *        работают миниатюры панели файлов (chat-files/thumbnails.ts).
+   */
+  async uploadAssetImage(buffer: Buffer, ext: string, tag?: string): Promise<string> {
     const contentType = ext === 'png' ? 'image/png'
       : ext === 'webp' ? 'image/webp'
       : 'image/jpeg';
-    const key = `images/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+    const key = `images/${tag ? `${tag}-` : ''}${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
     return this.storage.upload({
       bucket: ASSETS_BUCKET,
       key,

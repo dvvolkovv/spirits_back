@@ -959,10 +959,19 @@ export class ChatController {
    * её при перезагрузке. Тогда ассистент помнит, как до этой правки, — в
    * журнале строка с видом ошибки, без userId (у телефонных аккаунтов это
    * номер). Точку отдаём фронту: по ней он не рисует черту над приветствием.
+   *
+   * Идёт ход этой пары — 409, ни точки, ни удаления: ход договорил бы со
+   * старой памятью, и его вопрос с ответом легли бы после новой точки — в
+   * новую память (ревью 09.12; студия по той же причине ждёт конца хода,
+   * studio/src/capture/clean-chat.ts). Кабинет кнопку в ход и так гасит;
+   * это для старых вкладок, Flutter и хода с другого устройства.
    */
   @Delete('chat/history')
   @UseGuards(JwtGuard)
   async deleteHistory(@CurrentUser() user: any, @Query('assistantId') assistantId: string, @Res() res: Response) {
+    if (this.chatService.getActiveTurn(user.userId, assistantId).active) {
+      return res.status(409).json({ error: 'turn in progress' });
+    }
     let resetAt: Date | null = null;
     if (this.contextResets && RESET_ASSISTANT_RE.test(String(assistantId ?? ''))) {
       try {

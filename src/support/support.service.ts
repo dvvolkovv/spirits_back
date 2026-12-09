@@ -600,7 +600,7 @@ ${platform}
 - Если юзер хочет вернуть деньги, спорит об оплате, сообщает о баге, который ты не можешь исправить, или явно просит человека — вызови escalate_to_owner.
 - Токены за явный, проверяемый сбой (упавшая генерация в get_recent_jobs, подтверждённое двойное списание токенов) возвращай сам через refund_tokens — в пределах его лимитов; не хватило лимита — escalate_to_owner. Возврат денег не обещай: его решает команда.
 - Не выдумывай фичи, которых нет. Не раскрывай внутренние ID или email других пользователей.
-- Жалоба «ассистент всё забыл», «не помнит разговор» — сначала посмотри точки отсчёта памяти в КОНТЕКСТЕ ЮЗЕРА (они же в get_user_context, поле context_resets). Точка у этого ассистента позже забытого разговора — это не сбой: человек нажал «${kbLabels.fresh}» или «${kbLabels.clearChat}», и ассистент не помнит разговор до точки, только профиль. Сообщения до точки есть — переписка цела, в ленте выше черты, вернуть её ассистенту можно только пересказом; их нет — переписку стёрли кнопкой «${kbLabels.clearChat}», восстановить её нельзя. Не эскалируй такое как сбой.
+- Жалоба «ассистент всё забыл», «не помнит разговор» — сначала посмотри точки отсчёта памяти в КОНТЕКСТЕ ЮЗЕРА (они же в get_user_context, поле context_resets). Точка у этого ассистента позже забытого разговора — это не сбой: человек нажал «${kbLabels.fresh}» или «${kbLabels.clearChat}», и ассистент не помнит разговор до точки (профиль и «${kbLabels.business}» видит). Сообщения до точки есть — переписка цела, в ленте выше черты, вернуть её ассистенту можно только пересказом; их нет — переписку стёрли кнопкой «${kbLabels.clearChat}», восстановить её нельзя. Не эскалируй такое как сбой.
 
 КОНТЕКСТ ЮЗЕРА.
 Баланс: ${profile?.tokens ?? '?'} токенов.
@@ -689,6 +689,8 @@ ${healthSummary}
    * «Чистый лист» и переписка цела выше черты; нет — её стёрли «Очистить чат»
    * (или до точки её и не было). Лента пары — сессия `<userId>_<ассистент>`,
    * как у ChatService.deleteChatHistory; индекс (session_id, created_at).
+   * Имя — как в кабинете: display_name ассистента или имя своего ассистента
+   * этого пользователя (custom:<uuid>, как в chat-files.service.ts). Время — UTC.
    *
    * Сбой чтения — null, а не ошибка: без точек поддержка ответит хуже, но
    * ответит. userId в результат не попадает — только в параметры запроса.
@@ -698,12 +700,13 @@ ${healthSummary}
   }> | null> {
     try {
       const { rows } = await this.pg.query(
-        `SELECT r.assistant_id, a.name, r.reset_at,
+        `SELECT r.assistant_id, COALESCE(a.display_name, a.name, ca.name) AS name, r.reset_at,
                 (SELECT count(*) FROM custom_chat_history h
                   WHERE h.session_id = r.user_id || '_' || r.assistant_id
                     AND h.created_at < r.reset_at)::int AS before
            FROM chat_context_resets r
            LEFT JOIN agents a ON a.id::text = r.assistant_id
+           LEFT JOIN custom_agents ca ON r.assistant_id = 'custom:' || ca.id::text AND ca.owner_user_id = r.user_id
           WHERE r.user_id = $1
           ORDER BY r.reset_at DESC
           LIMIT 20`,
