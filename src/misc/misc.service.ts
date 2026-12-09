@@ -30,6 +30,7 @@ import {
   listSearchCandidateIds,
   readProfileAccess,
 } from '../privacy/profile-privacy';
+import { withAnatomyGuard } from './image-anatomy';
 
 const ASSETS_BUCKET = 'linkeon-assets';
 
@@ -864,7 +865,8 @@ ${LanguageService.buildDirective(userLanguage)}`;
     const geminiModel = quality === 'hd' ? 'gemini-3-pro-image-preview' : 'gemini-3.1-flash-image-preview';
     const { b64Image, mimeType, attempt } = await this.requestGeminiImage(
       geminiModel,
-      [{ text: prompt }],
+      // Требование анатомии — только генерации, не правке (image-anatomy.ts).
+      [{ text: withAnatomyGuard(prompt) }],
       // imageConfig.aspectRatio — соотношение сторон раньше уходило только в
       // параметры Imagen, поэтому вместе с ним оно молча перестало работать:
       // что бы юзер ни выбрал, приходил квадрат. Gemini его понимает
