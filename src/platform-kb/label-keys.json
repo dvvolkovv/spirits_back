@@ -3,6 +3,7 @@
   "listen": "chat.listen",
   "voiceInput": "chat.voice_start",
   "fresh": "chat.fresh_mode_label",
+  "clearChat": "chat.clear_title",
   "files": "chat.files.open",
   "call": "chat.voice_call.start",
   "meetingJoin": "chat.meeting.join",

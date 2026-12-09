@@ -3,7 +3,7 @@
 
 import type { SUPPORTED_LANGUAGES } from '../common/services/language.service';
 
-export const KB_LABEL_KEYS = ["chat","listen","voiceInput","fresh","files","call","meetingJoin","networking","imageGen","video","studio","studioAgents","studioBots","studioProducts","profile","business","settings","automaticProfiling","discoverable","calendars","push","voices","android","partners","invite","help","support","zoom","routines","loginMethods","sectionPersonal","sectionBusiness","sectionGrowth","sectionMine","onboardingStart","uploadTitle","filesMedia","filesDocs","askCustom","askSubmit","sendAnyway","hangUp","callCard","meetingLeave","meetingOn","zoomConnect","searchPeople","compat","requests","peerChats","requestChat","requestContact","accept","decline","report","block","contactVisibility","visPublic","visMatch","visPrivate","contactRequests","modeImage","modeBanner","imgFormat","makeVideo","upload","videoCreate","myVideos","ownVoice","videoFormat","videoRes","videoLength","portraitPhotos","fromMyImages","uploadVoice","voicePreview","voiceDefault","tgGenLink","tgOpen","tgCheckBind","tgWhen","tgStrict","tgSmart","tgAlways","tgVoice","tgSubmit","tgReconnect","tgPrivate","prodNew","prodSite","prodBot","prodToken","prodSecrets","prodAsk","prodHistory","prodRevert","prodDomain","prodAttach","prodCheck","prodDetach","prodSleeping","prodFailed","prodRetry","prodWhy","writeSupport","edit","save","bizAddMore","calYandex","calOutlook","calIcs","talerid","taleridConnect","connect","routineEnergy","routineTest","pushTest","tokensNav","spending","topup","coupon","couponActivate","buy","receiptEmail","payCard","payCrypto","topupHistory","payoutTokens","withdrawMoney","link","unlink","mergeAccounts","language","logout","deleteAccount","deleteForever","account","loginPhone","apkDownload","tmaDay","tmaWallet","helpGuide","helpFaq","newTicket"] as const;
+export const KB_LABEL_KEYS = ["chat","listen","voiceInput","fresh","clearChat","files","call","meetingJoin","networking","imageGen","video","studio","studioAgents","studioBots","studioProducts","profile","business","settings","automaticProfiling","discoverable","calendars","push","voices","android","partners","invite","help","support","zoom","routines","loginMethods","sectionPersonal","sectionBusiness","sectionGrowth","sectionMine","onboardingStart","uploadTitle","filesMedia","filesDocs","askCustom","askSubmit","sendAnyway","hangUp","callCard","meetingLeave","meetingOn","zoomConnect","searchPeople","compat","requests","peerChats","requestChat","requestContact","accept","decline","report","block","contactVisibility","visPublic","visMatch","visPrivate","contactRequests","modeImage","modeBanner","imgFormat","makeVideo","upload","videoCreate","myVideos","ownVoice","videoFormat","videoRes","videoLength","portraitPhotos","fromMyImages","uploadVoice","voicePreview","voiceDefault","tgGenLink","tgOpen","tgCheckBind","tgWhen","tgStrict","tgSmart","tgAlways","tgVoice","tgSubmit","tgReconnect","tgPrivate","prodNew","prodSite","prodBot","prodToken","prodSecrets","prodAsk","prodHistory","prodRevert","prodDomain","prodAttach","prodCheck","prodDetach","prodSleeping","prodFailed","prodRetry","prodWhy","writeSupport","edit","save","bizAddMore","calYandex","calOutlook","calIcs","talerid","taleridConnect","connect","routineEnergy","routineTest","pushTest","tokensNav","spending","topup","coupon","couponActivate","buy","receiptEmail","payCard","payCrypto","topupHistory","payoutTokens","withdrawMoney","link","unlink","mergeAccounts","language","logout","deleteAccount","deleteForever","account","loginPhone","apkDownload","tmaDay","tmaWallet","helpGuide","helpFaq","newTicket"] as const;
 export type KbLabelKey = (typeof KB_LABEL_KEYS)[number];
 
 export const KB_LABELS: Record<(typeof SUPPORTED_LANGUAGES)[number], Record<KbLabelKey, string>> = {
@@ -12,6 +12,7 @@ export const KB_LABELS: Record<(typeof SUPPORTED_LANGUAGES)[number], Record<KbLa
     listen: "Прослушать",
     voiceInput: "Начать голосовой ввод",
     fresh: "Чистый лист",
+    clearChat: "Очистить чат",
     files: "Медиа и файлы",
     call: "Позвонить",
     meetingJoin: "Зайти",
@@ -158,6 +159,7 @@ export const KB_LABELS: Record<(typeof SUPPORTED_LANGUAGES)[number], Record<KbLa
     listen: "Listen",
     voiceInput: "Start voice input",
     fresh: "Fresh start",
+    clearChat: "Clear chat",
     files: "Media and files",
     call: "Call",
     meetingJoin: "Join",
@@ -304,6 +306,7 @@ export const KB_LABELS: Record<(typeof SUPPORTED_LANGUAGES)[number], Record<KbLa
     listen: "Escuchar",
     voiceInput: "Iniciar entrada de voz",
     fresh: "Hoja en blanco",
+    clearChat: "Vaciar chat",
     files: "Multimedia y archivos",
     call: "Llamar",
     meetingJoin: "Entrar",
@@ -450,6 +453,7 @@ export const KB_LABELS: Record<(typeof SUPPORTED_LANGUAGES)[number], Record<KbLa
     listen: "Anhören",
     voiceInput: "Spracheingabe starten",
     fresh: "Neustart",
+    clearChat: "Chat löschen",
     files: "Medien und Dateien",
     call: "Anrufen",
     meetingJoin: "Beitreten",
@@ -596,6 +600,7 @@ export const KB_LABELS: Record<(typeof SUPPORTED_LANGUAGES)[number], Record<KbLa
     listen: "Écouter",
     voiceInput: "Démarrer la saisie vocale",
     fresh: "Page blanche",
+    clearChat: "Effacer le chat",
     files: "Médias et fichiers",
     call: "Appeler",
     meetingJoin: "Rejoindre",
@@ -742,6 +747,7 @@ export const KB_LABELS: Record<(typeof SUPPORTED_LANGUAGES)[number], Record<KbLa
     listen: "收听",
     voiceInput: "开始语音输入",
     fresh: "空白模式",
+    clearChat: "清空聊天",
     files: "媒体和文件",
     call: "拨打",
     meetingJoin: "加入",
@@ -888,6 +894,7 @@ export const KB_LABELS: Record<(typeof SUPPORTED_LANGUAGES)[number], Record<KbLa
     listen: "Ouvir",
     voiceInput: "Iniciar a introdução por voz",
     fresh: "Página em branco",
+    clearChat: "Limpar o chat",
     files: "Multimédia e ficheiros",
     call: "Ligar",
     meetingJoin: "Entrar",
