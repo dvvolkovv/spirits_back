@@ -30,6 +30,7 @@ import {
   listSearchCandidateIds,
   readProfileAccess,
 } from '../privacy/profile-privacy';
+import { withAnatomyGuard } from './image-anatomy';
 
 const ASSETS_BUCKET = 'linkeon-assets';
 
@@ -532,11 +533,18 @@ ${LanguageService.buildDirective(userLanguage)}`;
    */
   // public: блог собирает баннер из этих кирпичей напрямую, минуя биллинг —
   // у него нет пользователя, с которого списывать токены.
-  async uploadAssetImage(buffer: Buffer, ext: string): Promise<string> {
+  /**
+   * @param tag метка в начале имени (`images/<метка>-<время>-…`) для картинок,
+   *        которые не генерация, — бодиграф Райи. Кабинет узнаёт генерацию по
+   *        имени без метки и только под ней показывает «Перерисовать»
+   *        (spirits_front redraw.ts). Префикс `images/` тот же: по нему
+   *        работают миниатюры панели файлов (chat-files/thumbnails.ts).
+   */
+  async uploadAssetImage(buffer: Buffer, ext: string, tag?: string): Promise<string> {
     const contentType = ext === 'png' ? 'image/png'
       : ext === 'webp' ? 'image/webp'
       : 'image/jpeg';
-    const key = `images/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+    const key = `images/${tag ? `${tag}-` : ''}${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
     return this.storage.upload({
       bucket: ASSETS_BUCKET,
       key,
@@ -864,7 +872,8 @@ ${LanguageService.buildDirective(userLanguage)}`;
     const geminiModel = quality === 'hd' ? 'gemini-3-pro-image-preview' : 'gemini-3.1-flash-image-preview';
     const { b64Image, mimeType, attempt } = await this.requestGeminiImage(
       geminiModel,
-      [{ text: prompt }],
+      // Требование анатомии — только генерации, не правке (image-anatomy.ts).
+      [{ text: withAnatomyGuard(prompt) }],
       // imageConfig.aspectRatio — соотношение сторон раньше уходило только в
       // параметры Imagen, поэтому вместе с ним оно молча перестало работать:
       // что бы юзер ни выбрал, приходил квадрат. Gemini его понимает

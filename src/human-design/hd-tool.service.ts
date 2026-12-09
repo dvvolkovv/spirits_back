@@ -196,7 +196,8 @@ export class HumanDesignToolService {
 
     let imageUrl: string | null;
     try {
-      imageUrl = await this.misc.uploadAssetImage(await bodygraphPng(renderBodygraphSvg(chart)), 'png');
+      // Метка — чтобы кабинет не предлагал «Перерисовать» точную схему (uploadAssetImage).
+      imageUrl = await this.misc.uploadAssetImage(await bodygraphPng(renderBodygraphSvg(chart)), 'png', 'bodygraph');
     } catch (e: any) {
       this.logger.warn(`бодиграф не нарисовался или не загрузился: ${e?.message ?? e}`);
       imageUrl = null;

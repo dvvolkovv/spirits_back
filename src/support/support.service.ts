@@ -465,7 +465,7 @@ export class SupportService implements OnModuleInit {
     return [
       tool(
         'get_user_context',
-        'Fetch current user context: token balance, isAdmin flag, email, preferred agent, profile name, account age.',
+        'Fetch current user context: token balance, isAdmin flag, email, preferred agent, profile name, account age, and memory reset points per assistant (context_resets: set by «Fresh start» / «Clear chat»; the assistant does not remember the conversation before its point).',
         {},
         async (a: any) => dispatch('get_user_context', a),
       ),
@@ -556,6 +556,15 @@ export class SupportService implements OnModuleInit {
     const kbLabels = labelsFor(lang);
     const supportButtons = [...new Set([kbLabels.support, kbLabels.writeSupport])].map((l) => `«${l}»`).join(' или ');
 
+    // Точки отсчёта памяти (contextResetsFor) — прямо в промпт: на жалобу
+    // «ассистент забыл» модель видит их, не вызывая get_user_context.
+    const resets: any[] = Array.isArray(profile?.context_resets) ? profile.context_resets : [];
+    const resetsLine = resets.length
+      ? `\nТочки отсчёта памяти: ${resets
+          .map((r) => `${r.assistant ?? 'свой ассистент'} — ${r.reset_at}, до точки сообщений: ${r.messages_before_reset}`)
+          .join('; ')}.`
+      : '';
+
     // Ссылки на разделы — полным адресом (linksRule('plain')): ответы
     // поддержки кабинет показывает простым текстом и делает ссылкой только
     // сам адрес (SupportView); markdown-ссылка осталась бы на экране скобками.
@@ -591,12 +600,13 @@ ${platform}
 - Если юзер хочет вернуть деньги, спорит об оплате, сообщает о баге, который ты не можешь исправить, или явно просит человека — вызови escalate_to_owner.
 - Токены за явный, проверяемый сбой (упавшая генерация в get_recent_jobs, подтверждённое двойное списание токенов) возвращай сам через refund_tokens — в пределах его лимитов; не хватило лимита — escalate_to_owner. Возврат денег не обещай: его решает команда.
 - Не выдумывай фичи, которых нет. Не раскрывай внутренние ID или email других пользователей.
+- Жалоба «ассистент всё забыл», «не помнит разговор» — сначала посмотри точки отсчёта памяти в КОНТЕКСТЕ ЮЗЕРА (они же в get_user_context, поле context_resets). Точка у этого ассистента позже забытого разговора — это не сбой: человек нажал «${kbLabels.fresh}» или «${kbLabels.clearChat}», и ассистент не помнит разговор до точки (профиль и «${kbLabels.business}» видит). Сообщения до точки есть — переписка цела, в ленте выше черты, вернуть её ассистенту можно только пересказом; их нет — переписку стёрли кнопкой «${kbLabels.clearChat}», восстановить её нельзя. Не эскалируй такое как сбой.
 
 КОНТЕКСТ ЮЗЕРА.
 Баланс: ${profile?.tokens ?? '?'} токенов.
 Email: ${profile?.email ?? 'не указан'}.
 Имя: ${profile?.name ?? 'не указано'}.
-Создан: ${profile?.created_at ?? '?'}.
+Создан: ${profile?.created_at ?? '?'}.${resetsLine}
 
 СТАТУС СЕРВИСОВ (актуальный снимок, обновляется каждую минуту):
 ${healthSummary}
@@ -665,7 +675,53 @@ ${healthSummary}
       // включая тех, кто пишет по-английски.
       language: LanguageService.normalize(row.profile_data?.language),
       created_at: row.created_at,
+      context_resets: await this.contextResetsFor(userId),
     };
+  }
+
+  /**
+   * Точки отсчёта памяти по ассистентам (бэклог f5f3d417): их ставят «Чистый
+   * лист» и «Очистить чат» (spec 2026-11-17-context-reset). 17.11 поддержка о
+   * точке не знала и эскалировала тикет 7a348750 («ассистент всё забыл») с
+   * неверным выводом — сбоя не было.
+   *
+   * messages_before_reset — сколько сообщений ленты старше точки: есть — это
+   * «Чистый лист» и переписка цела выше черты; нет — её стёрли «Очистить чат»
+   * (или до точки её и не было). Лента пары — сессия `<userId>_<ассистент>`,
+   * как у ChatService.deleteChatHistory; индекс (session_id, created_at).
+   * Имя — как в кабинете: display_name ассистента или имя своего ассистента
+   * этого пользователя (custom:<uuid>, как в chat-files.service.ts). Время — UTC.
+   *
+   * Сбой чтения — null, а не ошибка: без точек поддержка ответит хуже, но
+   * ответит. userId в результат не попадает — только в параметры запроса.
+   */
+  private async contextResetsFor(userId: string): Promise<Array<{
+    assistant: string | null; assistant_id: string; reset_at: string; messages_before_reset: number;
+  }> | null> {
+    try {
+      const { rows } = await this.pg.query(
+        `SELECT r.assistant_id, COALESCE(a.display_name, a.name, ca.name) AS name, r.reset_at,
+                (SELECT count(*) FROM custom_chat_history h
+                  WHERE h.session_id = r.user_id || '_' || r.assistant_id
+                    AND h.created_at < r.reset_at)::int AS before
+           FROM chat_context_resets r
+           LEFT JOIN agents a ON a.id::text = r.assistant_id
+           LEFT JOIN custom_agents ca ON r.assistant_id = 'custom:' || ca.id::text AND ca.owner_user_id = r.user_id
+          WHERE r.user_id = $1
+          ORDER BY r.reset_at DESC
+          LIMIT 20`,
+        [userId],
+      );
+      return rows.map((r: any) => ({
+        assistant: r.name ?? null,
+        assistant_id: String(r.assistant_id),
+        reset_at: new Date(r.reset_at).toISOString(),
+        messages_before_reset: Number(r.before ?? 0),
+      }));
+    } catch (e: any) {
+      this.logger.warn(`support: точки отсчёта не прочитаны: ${e?.code ?? e?.name ?? 'error'}`);
+      return null;
+    }
   }
 
   private async getRecentJobs(userId: string, kind: string) {

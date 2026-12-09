@@ -946,11 +946,42 @@ export class ChatController {
     return res.status(200).json({ resetAt: resetAt.toISOString() });
   }
 
+  /**
+   * «Очистить чат»: лента пары стирается, и ставится точка отсчёта, как у
+   * «Чистого листа» (бэклог 08a841bc). Без точки ключ сессии релея прежний
+   * (relaySessionKey), и Claude-сессия резюмится с памятью стёртого разговора:
+   * на test 09.12.2026 ассистент после очистки назвал кодовое слово из стёртой
+   * переписки.
+   *
+   * Точка — до удаления: упадёт удаление — ассистент уже не помнит, а лента
+   * на месте, и повтор очистки доделает. Сбой точки очистку не отменяет:
+   * кабинет стирает ленту на экране, не дожидаясь ответа, и отказ вернул бы
+   * её при перезагрузке. Тогда ассистент помнит, как до этой правки, — в
+   * журнале строка с видом ошибки, без userId (у телефонных аккаунтов это
+   * номер). Точку отдаём фронту: по ней он не рисует черту над приветствием.
+   *
+   * Идёт ход этой пары — 409, ни точки, ни удаления: ход договорил бы со
+   * старой памятью, и его вопрос с ответом легли бы после новой точки — в
+   * новую память (ревью 09.12; студия по той же причине ждёт конца хода,
+   * studio/src/capture/clean-chat.ts). Кабинет кнопку в ход и так гасит;
+   * это для старых вкладок, Flutter и хода с другого устройства.
+   */
   @Delete('chat/history')
   @UseGuards(JwtGuard)
   async deleteHistory(@CurrentUser() user: any, @Query('assistantId') assistantId: string, @Res() res: Response) {
+    if (this.chatService.getActiveTurn(user.userId, assistantId).active) {
+      return res.status(409).json({ error: 'turn in progress' });
+    }
+    let resetAt: Date | null = null;
+    if (this.contextResets && RESET_ASSISTANT_RE.test(String(assistantId ?? ''))) {
+      try {
+        resetAt = await this.contextResets.reset(user.userId, assistantId);
+      } catch (e: any) {
+        this.logger.warn(`context reset on clear failed (assistant ${logId(assistantId)}): ${errKind(e)}`);
+      }
+    }
     const result = await this.chatService.deleteChatHistory(user.userId, assistantId);
-    return res.status(200).json(result);
+    return res.status(200).json(resetAt ? { ...result, resetAt: resetAt.toISOString() } : result);
   }
 
   /**
