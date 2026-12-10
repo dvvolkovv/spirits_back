@@ -1,5 +1,5 @@
 import { ContextService } from './context.service';
-import { TOTAL_BUDGET } from './context.types';
+import { PROFILES, TOTAL_BUDGET } from './context.types';
 
 const pgEmpty = () => ({ query: jest.fn().mockResolvedValue({ rows: [] }) }) as any;
 
@@ -335,7 +335,9 @@ describe('ContextService: день — часами собеседника, а �
 
     expect(out.text.indexOf('С-УСТРОЙСТВА')).toBeLessThan(out.text.indexOf('ВИТРИНА-ПАМЯТИ'));
     expect(out.text.indexOf('ВИТРИНА-ПАМЯТИ')).toBeLessThan(out.text.indexOf('ОБЛАЧНЫЙ-ПРОФИЛЬ'));
-    expect(recall.digest).toHaveBeenCalledWith('u1');
+    // Бюджет уходит В витрину: она сама укладывается целыми строками, а не
+    // режется снаружи с хвоста — там стоит перечень прошлых разговоров.
+    expect(recall.digest).toHaveBeenCalledWith('u1', PROFILES['voice-launcher'].memory!.budget);
   });
 
   it('витрина есть и у веб-звонка: заметки и разговоры к устройству не привязаны', async () => {

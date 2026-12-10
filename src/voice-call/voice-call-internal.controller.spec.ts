@@ -11,7 +11,7 @@ describe('VoiceCallInternalController: доступ', () => {
   function makeCtl() {
     const jobs = { ask: jest.fn(async () => ({ status: 'asked', jobId: 'j1', specialist: 'Алексей' })) };
     const calls = {
-      load: jest.fn(async () => ({ id: 'call-1', user_id: 'u1', room_name: 'room-1', status: 'active' })),
+      load: jest.fn(async () => ({ id: 'call-1', user_id: 'u1', agent_id: 12, room_name: 'room-1', status: 'active' })),
       isActive: jest.fn((c: { status: string }) => c.status === 'dialing' || c.status === 'active'),
       complete: jest.fn(),
       fail: jest.fn(),
@@ -211,7 +211,9 @@ describe('VoiceCallInternalController: доступ', () => {
       const { ctl, recall } = makeCtl();
       const spoofed = JSON.stringify({ ...recallBody, userId: 'чужой' });
       const res = await ctl.recallMemory(signBody(SECRET, spoofed), req(spoofed));
-      expect(recall.search).toHaveBeenCalledWith('u1', 'финансовое будущее', undefined);
+      // Ассистент — тоже из звонка: по нему выбирается ветка переписки и его
+      // же точка «Чистого листа». Аргументом его подменил бы кто угодно.
+      expect(recall.search).toHaveBeenCalledWith('u1', 'финансовое будущее', undefined, 12);
       expect(res.items).toHaveLength(1);
     });
 
@@ -219,14 +221,21 @@ describe('VoiceCallInternalController: доступ', () => {
       const { ctl, recall } = makeCtl();
       const body = JSON.stringify({ ...recallBody, kind: 'документы' });
       await ctl.recallMemory(signBody(SECRET, body), req(body));
-      expect(recall.search).toHaveBeenCalledWith('u1', 'финансовое будущее', undefined);
+      expect(recall.search).toHaveBeenCalledWith('u1', 'финансовое будущее', undefined, 12);
     });
 
     it('kind передаётся, когда он известный', async () => {
       const { ctl, recall } = makeCtl();
       const body = JSON.stringify({ ...recallBody, kind: 'note' });
       await ctl.recallMemory(signBody(SECRET, body), req(body));
-      expect(recall.search).toHaveBeenCalledWith('u1', 'финансовое будущее', 'note');
+      expect(recall.search).toHaveBeenCalledWith('u1', 'финансовое будущее', 'note', 12);
+    });
+
+    it('переписка — такой же известный вид, как заметка и разговор', async () => {
+      const { ctl, recall } = makeCtl();
+      const body = JSON.stringify({ ...recallBody, kind: 'chat' });
+      await ctl.recallMemory(signBody(SECRET, body), req(body));
+      expect(recall.search).toHaveBeenCalledWith('u1', 'финансовое будущее', 'chat', 12);
     });
 
     it('без подписи — 401, и поиск не выполняется', async () => {
