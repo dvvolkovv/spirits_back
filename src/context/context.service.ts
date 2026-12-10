@@ -140,7 +140,7 @@ export class ContextService {
       case 'business':      return this.sectionBusiness(userId);
       case 'balance':       return this.sectionBalance(userId);
       case 'history':       return this.sectionHistory(userId, opts.agentId, budget);
-      case 'memory':        return this.sectionMemory(userId);
+      case 'memory':        return this.sectionMemory(userId, budget);
       case 'device':        return Promise.resolve(opts.device || '');
       default:              return Promise.resolve('');
     }
@@ -306,9 +306,11 @@ export class ContextService {
    * почему именно так, — в {@link RecallService.digest} и в спеке
    * `2026-11-14-roman-recall-design.md`.
    */
-  private async sectionMemory(userId: string): Promise<string> {
+  private async sectionMemory(userId: string, budget = TOTAL_BUDGET): Promise<string> {
     if (!this.recall) return '';
-    return this.recall.digest(userId);
+    // Бюджет уходит В витрину, а не режет её снаружи: срез с хвоста уносил
+    // перечень прошлых разговоров целиком (живой звонок 10.12.2026).
+    return this.recall.digest(userId, budget);
   }
 
   private async sectionHistory(userId: string, agentId = 12, budget = TOTAL_BUDGET): Promise<string> {
@@ -329,7 +331,7 @@ export class ContextService {
     const lines: string[] = [];
     for (const r of rows) {
       const who = r.sender_type === 'human' ? 'Пользователь' : 'Ассистент';
-      const text = String(r.content || '').replace(/\s+/g, ' ').trim();
+      const text = ContextService.plainForModel(r.content);
       if (!text) continue;
       const line = `${who}: ${text.length > 400 ? text.slice(0, 400) + '…' : text}`;
       // +1 на перевод строки: считаем с запасом, чтобы потолок не превысить.
@@ -338,6 +340,23 @@ export class ContextService {
       lines.push(line);
     }
     return lines.length ? head + lines.reverse().join('\n') : '';
+  }
+
+  /**
+   * Текст сообщения ДЛЯ МОДЕЛИ — без служебной разметки ленты.
+   *
+   * ⚠️ Карточка звонка начинается с `{{voice_call: id=<uuid>}}` — это разметка
+   * для виджета в ленте. В модель она уезжала как есть и съедала ~55 из 400
+   * знаков строки: каждая седьмая буква контекста была чужим идентификатором,
+   * который модели не говорит ничего. То же с адресами вложений: подпись
+   * файла нужна, `/webhook/chat-uploads/<uuid>` — нет.
+   */
+  static plainForModel(text: unknown): string {
+    return String(text ?? '')
+      .replace(/\{\{[^}]*\}\}/g, ' ')
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+      .replace(/\s+/g, ' ')
+      .trim();
   }
 
   /** Точка «Чистого листа» пары; сбой чтения — без точки, warn без текста разговора. */

@@ -13,7 +13,12 @@
  * {@link RecallService}.
  */
 
-export type RecallKind = 'note' | 'talk';
+/**
+ * Вид записанного. `chat` добавлен в v2: переписка пары — такой же источник
+ * подробности, как расшифровка звонка, и уезжает она за край окна «Из
+ * переписки» ровно так же быстро.
+ */
+export type RecallKind = 'note' | 'talk' | 'chat';
 
 /** Кандидат на выдачу: заметка или прошлый разговор, приведённые к одному виду. */
 export interface RecallCandidate {
@@ -86,6 +91,47 @@ function meaningful(s: string): string[] {
 /** Запрос, в котором нет ни одного слова о теме, — «то, что в прошлый раз». */
 export function isVague(query: string): boolean {
   return meaningful(query).length === 0;
+}
+
+/**
+ * Корни для предфильтра в SQL: `ILIKE '%корень%'` по ним отсекает несовпавшее
+ * до того, как расшифровки поедут в Node. Больше шести корней длинный OR не
+ * ускоряет, а запрос раздувает.
+ */
+export function prefilterRoots(query: string, max = 6): string[] {
+  return Array.from(new Set(meaningful(query))).slice(0, max);
+}
+
+/**
+ * Окно вокруг реплики, которая лучше всего отвечает запросу, или null.
+ *
+ * ⚠️ Соседи — не вежливость. Цифра и вопрос, на который она отвечает, почти
+ * никогда не в одной реплике: «на сколько вышло?» — «сто восемьдесят». Одна
+ * строка без соседа читается как обрывок и толкает модель додумывать.
+ *
+ * Неопределённый запрос («то, что в прошлый раз») фрагмента не даёт намеренно:
+ * дословно цитируют по теме, а не наугад — у свежего есть пересказ, этого хватает.
+ */
+export function bestWindow(
+  texts: string[],
+  query: string,
+  radius: number,
+): { from: number; to: number } | null {
+  const q = meaningful(query);
+  if (!q.length || !texts.length) return null;
+  let bestIdx = -1;
+  let best = 0;
+  texts.forEach((t, i) => {
+    const inText = new Set(stems(t));
+    let s = 0;
+    for (const w of q) if (inText.has(w)) s += 1;
+    if (s > best) { best = s; bestIdx = i; }
+  });
+  if (bestIdx < 0) return null;
+  return {
+    from: Math.max(0, bestIdx - radius),
+    to: Math.min(texts.length - 1, bestIdx + radius),
+  };
 }
 
 /** Совпадение в заголовке весит больше: заголовок человек задавал сам и про тему. */

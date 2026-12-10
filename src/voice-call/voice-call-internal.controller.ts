@@ -178,8 +178,12 @@ export class VoiceCallInternalController {
       return { items: [] };
     }
     const kind: RecallKind | undefined =
-      body.kind === 'note' || body.kind === 'talk' ? body.kind : undefined;
-    const items = await this.recall.search(String(call.user_id), String(body.query || ''), kind);
+      body.kind === 'note' || body.kind === 'talk' || body.kind === 'chat' ? body.kind : undefined;
+    // Ассистент звонка — из ЗВОНКА: по нему выбирается ветка переписки и его же
+    // точка «Чистого листа». Аргументом его подменил бы кто угодно с подписью воркера.
+    const items = await this.recall.search(
+      String(call.user_id), String(body.query || ''), kind, Number(call.agent_id) || undefined,
+    );
     this.logger.log(`[recall] call=${body.callId} kind=${kind ?? 'любое'} → нашлось ${items.length}`);
     return { items };
   }

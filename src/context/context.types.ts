@@ -62,6 +62,12 @@ export interface BuiltContext {
  * чем перечень ценностей, но устройству по-прежнему верим первым. Разбор —
  * звонок 13.11.2026, где ассистент ответил «у меня нет доступа» к заметке,
  * которую сам же и записал.
+ *
+ * ⚠️ Потолок поднят с 500 (10.12.2026). При 500 витрина не влезала и резалась
+ * снаружи с хвоста — а с хвоста там перечень прошлых разговоров, то есть ровно
+ * то, по чему модель узнаёт, что тема уже была, и зовёт `recall`. Теперь в
+ * бюджет укладывается сама витрина, целыми строками; 400 лишних знаков — это
+ * около сотни токенов на звонок, а разговор, начатый заново, стоит дороже.
  */
 export const PROFILES: Record<ConsumerProfile, Partial<Record<SectionName, SectionSpec>>> = {
   'voice-launcher': {
@@ -70,7 +76,7 @@ export const PROFILES: Record<ConsumerProfile, Partial<Record<SectionName, Secti
     continuation:  { rank: 85,  budget: 1200 },
     today:         { rank: 80,  budget: 1200 },
     device:        { rank: 70,  budget: 1200 },
-    memory:        { rank: 65,  budget: 500 },
+    memory:        { rank: 65,  budget: 900 },
     cloud_profile: { rank: 60,  budget: 1200 },
     business:      { rank: 50,  budget: 800 },
     balance:       { rank: 40,  budget: 120 },
@@ -81,7 +87,7 @@ export const PROFILES: Record<ConsumerProfile, Partial<Record<SectionName, Secti
     identity:      { rank: 90,  budget: 200 },
     continuation:  { rank: 85,  budget: 1200 },
     today:         { rank: 80,  budget: 1200 },
-    memory:        { rank: 65,  budget: 500 },
+    memory:        { rank: 65,  budget: 900 },
     cloud_profile: { rank: 60,  budget: 1200 },
     business:      { rank: 50,  budget: 800 },
     balance:       { rank: 40,  budget: 120 },
