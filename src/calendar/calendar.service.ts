@@ -36,6 +36,22 @@ export type QuickAddResponse = {
 const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
 /** Длительность события по умолчанию, когда человек её не назвал (owner 11.10.2026). */
 const DEFAULT_EVENT_MIN = 60;
+/** Час дела, когда его не назвали: не полночь, иначе дело просрочено с начала суток. */
+const DEFAULT_TASK_TIME = '09:00';
+
+/** Дни недели в порядке недели и их имена в дательном: «по понедельникам и четвергам». */
+const WEEK_ORDER = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'];
+const WEEK_NAMES: Record<string, string> = {
+  MO: 'понедельникам', TU: 'вторникам', WE: 'средам', TH: 'четвергам',
+  FR: 'пятницам', SA: 'субботам', SU: 'воскресеньям',
+};
+
+/** Форма существительного при числе: 2–4 — одна, 5+ — другая (11–14 всегда вторая). */
+function plural(n: number, few: string, many: string): string {
+  const tens = n % 100;
+  const unit = n % 10;
+  return unit >= 2 && unit <= 4 && !(tens >= 12 && tens <= 14) ? few : many;
+}
 
 /** Append the product TZ offset when the ISO string carries none (no trailing Z / ±hh:mm). */
 function withOffset(s: string): string {
@@ -617,6 +633,8 @@ export class CalendarService {
       `(«завтра», «в воскресенье», «в понедельник») → возьми соответствующую date ИЗ СПРАВОЧНИКА выше ` +
       `(ближайшую будущую с таким днём недели).\n` +
       `- Повтор («каждый день/по будням/еженедельно») → recurrence (рутина, kind=task), иначе null.\n` +
+      `- У повтора время заполняется ТАК ЖЕ, как у разового: «каждый день в 21:30» → ` +
+      `recurrence + time="21:30". Повтор время НЕ отменяет.\n` +
       `- «до HH:MM / крайний срок / дедлайн» → deadline, иначе null.\n` +
       `- title — краткое название без «добавь/поставь/напомни/в календарь».\n` +
       `Фраза: ${JSON.stringify(phrase)}${clarifyBlock}`;
@@ -641,13 +659,21 @@ export class CalendarService {
       // ДЕЛО/РУТИНА → облачный «дом дел» Линкеона (LinkeonTasksService), НЕ Яндекс-VTODO [owner 2026-08-02].
       // Рутина без дня — ок (повторяется); одноразовое дело всегда с днём (гейт в decideQuickAdd),
       // время по желанию (без времени берём 09:00, чтобы due не считалось просроченным с полуночи).
+      // Рутине не нужен ДЕНЬ, но ЧАС ей нужен ровно так же, как одноразовому делу:
+      // в самом правиле повтора часа нет (freq/byDay/interval), он живёт только в
+      // якоре `due`. Пока здесь стоял `undefined`, разобранный час молча пропадал —
+      // см. {@link routineDue}.
       const due = recurrence
-        ? undefined
-        : `${date}T${time || '09:00'}:00${OFFSET}`;
+        ? CalendarService.routineDue(date, time, localNow)
+        : `${date}T${time || DEFAULT_TASK_TIME}:00${OFFSET}`;
       const okc = await this.createTaskRouted(userId, { title, due, deadline, recurrence, note: parsed?.note });
       if (!okc) return { status: 'error', ok: false, error: 'Не удалось создать дело' };
       if (this.onWrite) this.onWrite(userId);
-      const whenText = recurrence ? 'рутина' : time ? this.humanWhen(`${date}T${time}:00`) : this.humanDay(date!);
+      // Для рутины здесь стояло слово «рутина», без часа, — и голосовой ассистент
+      // подтверждал время по памяти о реплике человека, а не по ответу ручки.
+      const whenText = recurrence
+        ? CalendarService.routineWhenText(recurrence, due!)
+        : time ? this.humanWhen(`${date}T${time}:00`) : this.humanDay(date!);
       return { status: 'created', ok: true, title, kind: 'task', whenText, datetime: due };
     }
     // событие: день + время + длительность гарантированы decideQuickAdd
@@ -725,6 +751,68 @@ export class CalendarService {
    *
    * Диапазон проверяем сами: «25:70» формату соответствует, временем не является.
    */
+  /**
+   * Якорь рутины — ближайшее БУДУЩЕЕ вхождение с названным часом.
+   *
+   * ⚠️ Зачем вообще якорь. Правило повтора часа не содержит, поэтому хранить
+   * его негде, кроме `due`. Раньше у рутины `due` не ставился («день не нужен,
+   * она же повторяется»), и вместе с днём терялся час; TalerID разворачивает
+   * рутину без `due` от `createdAt`, то есть от минуты, в которую человек
+   * попросил. Живой звонок 10.12.2026: «ежедневно в 21:30» встало на 9:41.
+   *
+   * Строго в будущем: якорь, совпавший с текущей минутой, означал бы вхождение
+   * «прямо сейчас», которого человек не просил.
+   *
+   * [localNow] уже сдвинут в местное время (+05:00) — части читаются через
+   * getUTC*, ровно как в {@link dateReference}.
+   */
+  static routineDue(date: string | undefined, time: string | undefined, localNow: Date): string {
+    const hhmm = CalendarService.normalizeTime(time) || DEFAULT_TASK_TIME;
+    const day = date && DATE_ONLY_RE.test(date) ? date : CalendarService.nearestDay(hhmm, localNow);
+    return `${day}T${hhmm}:00${OFFSET}`;
+  }
+
+  /** День ближайшего будущего вхождения: сегодня, если час ещё впереди, иначе завтра. */
+  private static nearestDay(hhmm: string, localNow: Date): string {
+    const [h, m] = hhmm.split(':').map(Number);
+    const d = new Date(localNow.getTime());
+    if (h * 60 + m <= localNow.getUTCHours() * 60 + localNow.getUTCMinutes()) {
+      d.setUTCDate(d.getUTCDate() + 1);
+    }
+    const p = (n: number) => String(n).padStart(2, '0');
+    return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())}`;
+  }
+
+  /**
+   * Человеческое «когда» для рутины: «каждый день в 21:30», «по будням в 08:15».
+   *
+   * Это не украшение. Ответ ручки — единственное, на что голосовой ассистент
+   * может опереться, подтверждая вслух; пока здесь было слово «рутина», он
+   * называл час по памяти о собственной реплике и подтверждал то, чего не
+   * произошло.
+   */
+  static routineWhenText(rec: Recurrence, due: string): string {
+    const at = `в ${due.slice(11, 16)}`;
+    const n = Number.isFinite(rec?.interval as any) && Number(rec.interval) > 1 ? Number(rec.interval) : 1;
+    if (rec?.freq === 'weekly') {
+      const days = CalendarService.weekDaysText(rec.byDay);
+      if (days) return `по ${days} ${at}`;
+      return n > 1 ? `каждые ${n} ${plural(n, 'недели', 'недель')} ${at}` : `каждую неделю ${at}`;
+    }
+    return n > 1 ? `каждые ${n} ${plural(n, 'дня', 'дней')} ${at}` : `каждый день ${at}`;
+  }
+
+  /** «будням» / «выходным» / «понедельникам и четвергам»; null — дни не заданы. */
+  private static weekDaysText(byDay?: string[]): string | null {
+    const days = Array.isArray(byDay) ? WEEK_ORDER.filter((d) => byDay.includes(d)) : [];
+    if (!days.length) return null;
+    const key = days.join(',');
+    if (key === 'MO,TU,WE,TH,FR') return 'будням';
+    if (key === 'SA,SU') return 'выходным';
+    const names = days.map((d) => WEEK_NAMES[d]);
+    return names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} и ${names[names.length - 1]}`;
+  }
+
   static normalizeTime(raw: unknown): string | undefined {
     const m = /^(\d{1,2}):(\d{2})$/.exec(String(raw ?? '').trim());
     if (!m) return undefined;
