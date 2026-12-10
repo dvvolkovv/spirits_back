@@ -4,7 +4,8 @@ import { TalerIdNotesConnector } from '../talerid/talerid-notes.connector';
 import { ChatContextResetService } from '../chat/context-reset/context-reset.service';
 import { HOST_AGENT_ID } from '../voice-call/voice-call.types';
 import {
-  RecallCandidate, RecallItem, RecallKind, bestWindow, capRecall, prefilterRoots, rankRecall,
+  RecallCandidate, RecallItem, RecallKind, bestWindow, capRecall, plainForModel, prefilterRoots,
+  rankRecall,
 } from './recall';
 
 /** Сколько прошлых разговоров просматриваем. Больше полусотни человек не помнит и сам. */
@@ -334,9 +335,15 @@ export class RecallService {
     }
   }
 
-  /** «Человек: …» / «Ты: …»; пустое сообщение — пустая строка, её отфильтруют. */
+  /**
+   * «Человек: …» / «Ты: …»; пустое сообщение — пустая строка, её отфильтруют.
+   *
+   * Чистится тем же {@link plainForModel}, что и «Из переписки»: иначе кусок
+   * ленты утащил бы в модель `{{voice_call: …}}` и адреса вложений — ровно ту
+   * разметку, ради снятия которой помощник и появился.
+   */
   private static said(who: unknown, text: unknown): string {
-    const t = String(text ?? '').replace(/\s+/g, ' ').trim();
+    const t = plainForModel(text);
     return t ? `${who === 'human' ? 'Человек' : 'Ты'}: ${t}` : '';
   }
 

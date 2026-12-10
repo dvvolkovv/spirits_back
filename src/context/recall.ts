@@ -83,6 +83,23 @@ export function stems(s: string): string[] {
     .map((w) => (w.length > 3 ? w.slice(0, 5) : w));
 }
 
+/**
+ * Текст ленты ДЛЯ МОДЕЛИ — без служебной разметки.
+ *
+ * ⚠️ Карточка звонка начинается с `{{voice_call: id=<uuid>}}` — это разметка для
+ * виджета. В модель она уезжала как есть и съедала ~55 из 400 знаков строки
+ * контекста. То же с адресами вложений: подпись файла нужна,
+ * `/webhook/chat-uploads/<uuid>` — нет. Живёт здесь, а не в ContextService,
+ * потому что те же строки поднимает recall по переписке.
+ */
+export function plainForModel(text: unknown): string {
+  return String(text ?? '')
+    .replace(/\{\{[^}]*\}\}/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 /** Корни, по которым есть смысл искать. */
 function meaningful(s: string): string[] {
   return stems(s).filter((w) => !STOP.has(w));

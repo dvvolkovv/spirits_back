@@ -3,6 +3,7 @@ import { PgService } from '../common/services/pg.service';
 import { TripService } from '../trip/trip.service';
 import { Neo4jService } from '../neo4j/neo4j.service';
 import { BusinessProfileService } from '../business-profile/business-profile.service';
+import { plainForModel } from './recall';
 import { RecallService } from './recall.service';
 import { afterReset } from '../chat/context-reset/after-reset';
 import { ChatContextResetService } from '../chat/context-reset/context-reset.service';
@@ -342,21 +343,9 @@ export class ContextService {
     return lines.length ? head + lines.reverse().join('\n') : '';
   }
 
-  /**
-   * Текст сообщения ДЛЯ МОДЕЛИ — без служебной разметки ленты.
-   *
-   * ⚠️ Карточка звонка начинается с `{{voice_call: id=<uuid>}}` — это разметка
-   * для виджета в ленте. В модель она уезжала как есть и съедала ~55 из 400
-   * знаков строки: каждая седьмая буква контекста была чужим идентификатором,
-   * который модели не говорит ничего. То же с адресами вложений: подпись
-   * файла нужна, `/webhook/chat-uploads/<uuid>` — нет.
-   */
+  /** Текст ленты для модели — без служебной разметки; живёт в `recall.ts`, им же пользуется recall. */
   static plainForModel(text: unknown): string {
-    return String(text ?? '')
-      .replace(/\{\{[^}]*\}\}/g, ' ')
-      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-      .replace(/\s+/g, ' ')
-      .trim();
+    return plainForModel(text);
   }
 
   /** Точка «Чистого листа» пары; сбой чтения — без точки, warn без текста разговора. */

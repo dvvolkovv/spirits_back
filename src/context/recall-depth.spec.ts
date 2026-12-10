@@ -115,6 +115,24 @@ describe('recall вглубь — расшифровка и переписка',
     expect(items[0].text).toContain('посмотрю и сравню');
   });
 
+  it('кусок переписки чистится от служебной разметки так же, как «Из переписки»', async () => {
+    const pg = pgOf({
+      chat: [{
+        created_at: '2026-11-20T08:00:00Z', sender_type: 'human',
+        content: '📎 [смета.pdf](/webhook/chat-uploads/6de37164-65b8-49b5-9dab-c3bf3d5d68ce) смета от мастера',
+        prev_who: 'ai', prev: '{{voice_call: id=9141f437-d7e5-472f-a7a1-dd9458083c41}} Разговор 14 мин.',
+        next_who: null, next: null,
+      }],
+    });
+
+    const items = await new RecallService(pg).search('u1', 'смета мастера', 'chat');
+
+    expect(items[0].text).toContain('📎 смета.pdf смета от мастера');
+    expect(items[0].text).not.toContain('chat-uploads');
+    expect(items[0].text).not.toContain('voice_call');
+    expect(items[0].text).toContain('Ты: Разговор 14 мин.');
+  });
+
   it('переписка берётся ПАРЫ, а не всего человека: чужой специалист Роману не рот', async () => {
     const pg = pgOf({ chat: [] });
     await new RecallService(pg).search('u1', 'смета мастера', 'chat', 12);
