@@ -91,9 +91,9 @@ export type CallUsage = {
 /** Кто был на встрече — то же, что бэкенд ждёт в voice_calls.participants. */
 export type MeetingParticipant = { name: string; joinedAt: number };
 
-/** Кусок записанного, найденный по запросу: заметка или прошлый разговор. */
+/** Кусок записанного: заметка, разговор (пересказ или дословно) или переписка. */
 export type RecallItem = {
-  kind: 'note' | 'talk';
+  kind: 'note' | 'talk' | 'chat';
   title: string;
   /** дд.мм.гггг; пусто, если источник даты не дал. */
   date: string;
@@ -170,7 +170,7 @@ export const backend = {
    * ⚠️ Пользователя сюда НЕ передаём: бэкенд берёт его из самого звонка.
    * Аргументом его подменил бы кто угодно, у кого есть наша подпись.
    */
-  recall: (callId: string, query: string, kind?: 'note' | 'talk') =>
+  recall: (callId: string, query: string, kind?: 'note' | 'talk' | 'chat') =>
     post<{ items: RecallItem[] }>('recall', { callId, query, kind }),
   meetBot: (callId: string, wsUrl: string) =>
     post<{ status: 'ok' | 'failed' }>('meet-bot', { callId, wsUrl }).then((r) => r.status === 'ok'),
