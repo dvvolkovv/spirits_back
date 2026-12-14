@@ -69,6 +69,28 @@ describe('WORK_RULES — правила длинной работы с файл�
     expect(WORK_RULES).toContain('передай в инструмент правки картинок прямой адрес изображения со страницы');
   });
 
+  it('картинка из сети: с чужого сайта не скачать — сказать честно, предложить свои фото или генерацию с пометкой', () => {
+    // Бэклог fd1fcd33: с 11.11 ходы идут в песочнице, сеть — по белому
+    // списку; «скачай изображение со страницы» стало невыполнимым и толкало к
+    // обречённым попыткам.
+    expect(WORK_RULES).not.toContain('скачай изображение со страницы');
+    expect(WORK_RULES).toContain('картинку с чужого сайта из рабочей среды не скачать');
+    expect(WORK_RULES).toContain('белому списку');
+    expect(WORK_RULES).toContain('предложи прислать фото в чат');
+    expect(WORK_RULES).toContain('с пометкой, что это нейросеть');
+  });
+
+  it('свои фото и лица: вставлять как есть, без перерисовки; отказ модерации — что нельзя и что можно', () => {
+    // Бэклог fd1fcd33: фото в презентацию и отказ модели картинок на детском фото.
+    expect(WORK_RULES).toContain('6. СВОИ ФОТО И ЛИЦА');
+    expect(WORK_RULES).toContain('вставляй как есть');
+    expect(WORK_RULES).toContain('python-pptx');
+    expect(WORK_RULES).toContain('перерисовывают снимок нейросетью');
+    expect(WORK_RULES).toContain('отказал по модерации');
+    expect(WORK_RULES).toContain('переформулировка не поможет');
+    expect(WORK_RULES).toContain('собрать коллаж без нейросети');
+  });
+
   it('бюджет блока — 6 КБ; весь --system-prompt ≤ 128 КБ', () => {
     expect(Buffer.byteLength(WORK_RULES, 'utf8')).toBeLessThanOrEqual(6144);
   });
