@@ -6,6 +6,7 @@ import {
   answerToChat,
   CALL_CRISIS_RULE,
   callInstructions,
+  callIntro,
   callTranscriptionPrompt,
   meetingInstructions,
   meetingIntro,
@@ -583,6 +584,42 @@ describe('isTranscriptionEcho', () => {
  * «ассистент такого-то». Чтобы третий заход не пришлось восстанавливать по
  * истории git, состав фразы закреплён здесь.
  */
+/**
+ * Бэклог f1f04ce5 («Затыки недели» 07–13.12.2026): после «Привет, Роман на
+ * связи, слушаю» люди кладут трубку через секунды — не понимают, с чего
+ * начать; на «Зачем ты тут?» Роман говорил секунд тринадцать общими словами.
+ */
+describe('callIntro', () => {
+  const s = flat(callIntro());
+
+  test('приветствие с подсказкой, что можно сделать голосом', () => {
+    assert.match(s, /«Привет, Роман на связи\. Спрашивай что угодно — подскажу, запишу или подготовлю документ\.»/);
+    assert.match(s, /ровно эту фразу и замолчи/);
+  });
+
+  test('без «найду»: искать ведущему нечем, сеть — через коллег', () => {
+    assert.doesNotMatch(s, /найду/);
+  });
+
+  test('по-русски, на «ты», без вопросов о делах', () => {
+    assert.match(s, /ПО-РУССКИ/);
+    assert.match(s, /Ни одного английского слова/);
+    assert.match(s, /никаких вопросов о делах/);
+    assert.doesNotMatch(s, /Спрашивайте/);
+  });
+});
+
+describe('звонок: кто ты и зачем', () => {
+  const s = flat(callInstructions('', SPECIALISTS));
+
+  test('на «кто ты / зачем ты тут» — две фразы и два-три примера, без перечня', () => {
+    assert.match(s, /Спросили, кто ты или зачем ты тут/);
+    assert.match(s, /двумя фразами/);
+    assert.match(s, /два-три примера/);
+    assert.match(s, /не перечисляй всё/);
+  });
+});
+
 describe('meetingIntro', () => {
   const s = flat(meetingIntro('Роман'));
 
