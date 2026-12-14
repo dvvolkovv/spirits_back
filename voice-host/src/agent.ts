@@ -50,6 +50,7 @@ import {
   isTranscriptionEcho,
 } from './prompts.js';
 import { RepeatWatch, repeatLine } from './repeat-watch.js';
+import { StartTimeline } from './start-timeline.js';
 
 const TOPIC = 'linkeon';
 
@@ -108,6 +109,8 @@ export default defineAgent({
       externalChatUrl?: string;
     };
     const isMeeting = meta.mode === 'meeting';
+    /** Первые секунды звонка одной строкой лога — см. start-timeline.ts. */
+    const timeline = isMeeting ? null : new StartTimeline(Date.now());
     /** Комната, в которой реально идёт разговор: своя или чужая. */
     const isForeign = isMeeting && !!meta.externalUrl && !!meta.externalToken;
     const agentName = meta.agentName || 'Роман';
@@ -250,6 +253,11 @@ export default defineAgent({
     const listenMute = isBridged ? new ListenMute((on) => attendeeHub?.send(muteCommand(on))) : null;
 
     await ctx.connect();
+
+    if (timeline) {
+      if ((ctx.room.remoteParticipants?.size ?? 0) > 0) timeline.human(Date.now());
+      ctx.room.on(RoomEvent.ParticipantConnected, () => timeline.human(Date.now()));
+    }
 
     /**
      * Состояние встречи Meet — с САМОГО НАЧАЛА.
@@ -1200,6 +1208,10 @@ const DEFERRED_TTL_MS = FOLLOWUP_WINDOW_MS;
     session.on(AgentSessionEventTypes.AgentStateChanged, (ev: AgentStateChangedEvent) => {
       const free = ev.newState === 'listening' || ev.newState === 'idle';
       pending.setBusy(!free);
+      if (ev.newState === 'speaking') {
+        const line = timeline?.speaking(Date.now());
+        if (line) console.log(line);
+      }
       // Конец подтверждения «слушаю» — момент погасить микрофон.
       listenMute?.state(ev.newState);
       // Сначала коллеги, потом отложенное обращение: ответа специалиста уже

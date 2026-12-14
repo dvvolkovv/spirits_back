@@ -94,6 +94,19 @@ describe('правка картинки: Gemini ответил без карти
     expect(msg).toContain(`(${reason})`);
     expect(isUserSideToolError(msg)).toBe(true);
     expect(charges(pg)).toBe(0);
+    // Бэклог fd1fcd33: «измените промпт» при модерации — ложный совет.
+    expect(msg).toContain('повтор и переформулировка не помогут');
+    expect(msg).toContain('без нейросети');
+    expect(msg).not.toContain('измените промпт');
+  });
+
+  it('сбой без модерации — по-прежнему «попробуйте ещё раз»', async () => {
+    jest.spyOn(axios, 'post').mockResolvedValue(noImage('IMAGE_OTHER') as any);
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const { svc } = makeService();
+    const msg = await errorOf(svc.editImage('u-1', { prompt: 'удлини волосы', sourceImageUrl: SRC }));
+    expect(msg).toContain('Попробуйте ещё раз');
+    expect(msg).not.toContain('не помогут');
   });
 });
 
