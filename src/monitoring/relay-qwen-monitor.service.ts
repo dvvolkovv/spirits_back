@@ -119,7 +119,44 @@ export function relayFallbackAlertText(fb: RelayFallbackHealth): string {
   return `<b>${title}</b>\n${fallbackAlertLine(fb)}.\n${fixLine}`;
 }
 
+/** «26 ч 15 мин» / «45 мин» — для напоминания о длящейся аварии. */
+export function humanDuration(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 60_000));
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  if (h === 0) return `${m} мин`;
+  return m === 0 ? `${h} ч` : `${h} ч ${m} мин`;
+}
+
+/**
+ * Напоминание, пока релей всё ещё отвечает через запасных.
+ *
+ * ⚠️ Авария 14–15.12.2026: первый алерт ушёл вовремя, в 12:15, — и больше
+ * сторож не сказал ничего. Запасные держали ответы СУТКИ, и всё это время
+ * человек платил по запасной формуле (тариф чужой модели CLI не знает, цену
+ * хода он не отдаёт), а узнали мы об этом из обращения пользователя про
+ * деньги. Один алерт на эпизод — это не сторож, пока эпизод длится сутки.
+ */
+export function relayFallbackReminderText(fb: RelayFallbackHealth, sinceMs: number | null, now: number): string {
+  // Длительность показываем, только если начало эпизода известно и оно раньше
+  // «сейчас». Неизвестно — молчим, а не придумываем.
+  const lasted = sinceMs !== null && now > sinceMs ? ` уже ${humanDuration(now - sinceMs)}` : '';
+  return (
+    `<b>🟠 Релей: Claude всё ещё недоступен${lasted}</b>\n` +
+    `${fallbackAlertLine(fb)}.\n` +
+    'Пока это длится, ходы идут мимо Claude, а списание считается по запасной формуле — дороже счёта.\n' +
+    'Починка: на релее <code>claude</code> → /login, либо ждать сброса лимита подписки.'
+  );
+}
+
 const COMPONENT = 'relay_qwen_fallback';
+/**
+ * Начало эпизода — отдельной строкой того же журнала: updated_at у COMPONENT
+ * двигается на каждом напоминании и началом быть перестал. Второй компонент —
+ * приём из AlertDeliveryService (там так же живёт TG_PROOF), миграции не нужно.
+ */
+const SINCE = 'relay_qwen_fallback_since';
+const REALERT_HOURS = Number(process.env.RELAY_FALLBACK_REALERT_H || 3);
 
 /**
  * Запасные на релее не должны прятать сбой Claude: раз в 15 минут читаем
@@ -152,34 +189,55 @@ export class RelayQwenMonitorService {
     }
     const verdict = relayFallbackVerdict(health, now);
     if (verdict === 'unknown') return verdict;
-    const alerted = await this.getAlerted();
-    if (verdict === 'active' && !alerted) {
+    const state = await this.getState(COMPONENT);
+    if (verdict === 'active' && !state.alerted) {
       await this.send(relayFallbackAlertText(readRelayFallback(health)!));
-      await this.setAlerted(true);
+      await this.setAlerted(COMPONENT, true);
+      await this.setAlerted(SINCE, true);
       this.log.error('relay: Claude недоступен, ходы идут через запасных — алерт отправлен');
-    } else if (verdict === 'idle' && alerted) {
+    } else if (verdict === 'active' && state.alerted) {
+      // Авария длится. Напоминаем по кулдауну: один алерт на эпизод 14.12.2026
+      // дал сутки тишины при живой поломке.
+      const cooled = !state.updatedAt || now - state.updatedAt.getTime() >= REALERT_HOURS * 3600_000;
+      if (!cooled) return verdict;
+      const since = await this.getState(SINCE);
+      const sinceMs = since?.alerted && since.updatedAt ? since.updatedAt.getTime() : null;
+      await this.send(relayFallbackReminderText(readRelayFallback(health)!, sinceMs, now));
+      await this.setAlerted(COMPONENT, true);
+      this.log.error('relay: Claude всё ещё недоступен — напоминание отправлено');
+    } else if (verdict === 'idle' && state.alerted) {
       await this.send('<b>🟢 Релей: Claude снова отвечает</b>\nЗапасные за последние 15 мин не понадобились.');
-      await this.setAlerted(false);
+      await this.setAlerted(COMPONENT, false);
+      await this.setAlerted(SINCE, false);
       this.log.warn('relay: запасные больше не нужны — отбой отправлен');
     }
     return verdict;
   }
 
-  private async getAlerted(): Promise<boolean> {
+  /**
+   * Сбой чтения — «не алертили»: сторож обязан шуметь, а не молчать (поведение
+   * прежнее, его пинит тест «сбой чтения monitor_alert_state»). Для сторожа,
+   * чья беда — молчание, тихий отказ хуже повтора.
+   */
+  private async getState(component: string): Promise<{ alerted: boolean; updatedAt: Date | null }> {
     try {
-      const r = await this.pg.query('SELECT alerted FROM monitor_alert_state WHERE component=$1', [COMPONENT]);
-      return r.rows[0]?.alerted === true;
-    } catch { return false; }
+      const r = await this.pg.query(
+        'SELECT alerted, updated_at FROM monitor_alert_state WHERE component=$1', [component],
+      );
+      const row = r.rows[0];
+      if (!row) return { alerted: false, updatedAt: null };
+      return { alerted: row.alerted === true, updatedAt: row.updated_at ? new Date(row.updated_at) : null };
+    } catch { return { alerted: false, updatedAt: null }; }
   }
 
-  private async setAlerted(alerted: boolean): Promise<void> {
+  private async setAlerted(component: string, alerted: boolean): Promise<void> {
     try {
       await this.pg.query(
         `INSERT INTO monitor_alert_state (component, alerted, updated_at) VALUES ($1,$2,now())
          ON CONFLICT (component) DO UPDATE SET alerted=$2, updated_at=now()`,
-        [COMPONENT, alerted],
+        [component, alerted],
       );
-    } catch (e: any) { this.log.error(`setAlerted(${COMPONENT}) failed: ${e.message}`); }
+    } catch (e: any) { this.log.error(`setAlerted(${component}) failed: ${e.message}`); }
   }
 
   private async send(text: string): Promise<void> {

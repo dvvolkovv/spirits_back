@@ -2,7 +2,7 @@ jest.mock('axios', () => ({ __esModule: true, default: { get: jest.fn() } }));
 jest.mock('../common/telegram-alert', () => ({ sendTelegramPayload: jest.fn(async () => undefined) }));
 import axios from 'axios';
 import { sendTelegramPayload } from '../common/telegram-alert';
-import { RelayQwenMonitorService, readRelayFallback, relayFallbackAlertText, relayFallbackVerdict } from './relay-qwen-monitor.service';
+import { RelayQwenMonitorService, humanDuration, readRelayFallback, relayFallbackAlertText, relayFallbackVerdict } from './relay-qwen-monitor.service';
 
 const get = (axios as any).get as jest.Mock;
 const send = sendTelegramPayload as unknown as jest.Mock;
@@ -114,16 +114,30 @@ describe('relayFallbackAlertText', () => {
 
 describe('RelayQwenMonitorService.check', () => {
   const OLD = { tok: process.env.TELEGRAM_BOT_TOKEN, chat: process.env.TELEGRAM_CHAT_ID };
-  let alerted: boolean;
+  // Две строки журнала: сам алерт и начало эпизода (updated_at у первой
+  // двигается на каждом напоминании, поэтому начало живёт отдельно).
+  let states: Record<string, { alerted: boolean; updated_at: Date }>;
   const pg = {
     query: jest.fn(async (sql: string, params?: any[]) => {
-      if (sql.startsWith('SELECT alerted')) return { rows: alerted ? [{ alerted: true }] : [] };
-      alerted = params?.[1] === true;
+      const comp = String(params?.[0] ?? '');
+      if (sql.startsWith('SELECT alerted')) {
+        const st = states[comp];
+        return { rows: st ? [{ alerted: st.alerted, updated_at: st.updated_at }] : [] };
+      }
+      states[comp] = { alerted: params?.[1] === true, updated_at: new Date(NOW) };
       return { rows: [] };
     }),
   };
+  const COMP = 'relay_qwen_fallback';
+  const SINCE = 'relay_qwen_fallback_since';
+  /** Эпизод идёт: алерт был ago мс назад, начало — startedAgo мс назад. */
+  const episode = (ago: number, startedAgo = ago) => {
+    states[COMP] = { alerted: true, updated_at: new Date(NOW - ago) };
+    states[SINCE] = { alerted: true, updated_at: new Date(NOW - startedAgo) };
+  };
+  const alertedNow = () => states[COMP]?.alerted === true;
   beforeEach(() => {
-    alerted = false; get.mockReset(); send.mockClear(); pg.query.mockClear();
+    states = {}; get.mockReset(); send.mockClear(); pg.query.mockClear();
     process.env.TELEGRAM_BOT_TOKEN = 't'; process.env.TELEGRAM_CHAT_ID = 'c';
   });
   afterAll(() => { process.env.TELEGRAM_BOT_TOKEN = OLD.tok; process.env.TELEGRAM_CHAT_ID = OLD.chat; });
@@ -133,33 +147,33 @@ describe('RelayQwenMonitorService.check', () => {
     expect(await new RelayQwenMonitorService(pg as any).check(NOW)).toBe('active');
     expect(send).toHaveBeenCalledTimes(1);
     expect(send.mock.calls[0][0].text).toContain('Релей: Claude недоступен');
-    expect(alerted).toBe(true);
+    expect(alertedNow()).toBe(true);
   });
   it('новый релей: active через Kimi — в алерте его счётчики', async () => {
     get.mockResolvedValue({ data: fb({}, {}, { ok: 3 }) });
     expect(await new RelayQwenMonitorService(pg as any).check(NOW)).toBe('active');
     expect(send.mock.calls[0][0].text).toContain('Kimi — ответов 3, ошибок 0');
   });
-  it('active повторно — без повтора алерта', async () => {
-    alerted = true;
+  it('active повторно, кулдаун не вышел — без повтора алерта', async () => {
+    episode(30 * 60_000);
     get.mockResolvedValue({ data: q({ ok: 3 }) });
     await new RelayQwenMonitorService(pg as any).check(NOW);
     expect(send).not.toHaveBeenCalled();
   });
   it('idle после алерта — отбой', async () => {
-    alerted = true;
+    episode(30 * 60_000);
     get.mockResolvedValue({ data: q({}) });
     expect(await new RelayQwenMonitorService(pg as any).check(NOW)).toBe('idle');
     expect(send.mock.calls[0][0].text).toContain('Claude снова отвечает');
     expect(send.mock.calls[0][0].text).toContain('Запасные за последние 15 мин не понадобились');
-    expect(alerted).toBe(false);
+    expect(alertedNow()).toBe(false);
   });
   it('рестарт релея при висящем алерте — unknown, без ложного отбоя', async () => {
-    alerted = true;
+    episode(30 * 60_000);
     get.mockResolvedValue({ data: q({ lastOpenedAt: 0, lastClaudeOkAt: 0 }) });
     expect(await new RelayQwenMonitorService(pg as any).check(NOW)).toBe('unknown');
     expect(send).not.toHaveBeenCalled();
-    expect(alerted).toBe(true);
+    expect(alertedNow()).toBe(true);
   });
   it('/health недоступен — ничего не шлёт', async () => {
     get.mockRejectedValue(new Error('ECONNREFUSED'));
@@ -179,10 +193,58 @@ describe('RelayQwenMonitorService.check', () => {
       delete process.env.RELAY_QWEN_MONITOR;
     }
   });
+  // ⚠️ 14–15.12.2026: первый алерт ушёл в 12:15 и больше сторож не сказал
+  // ничего — запасные держали ответы СУТКИ, и узнали мы об этом из обращения
+  // пользователя про деньги. Один алерт на эпизод — не сторож.
+  it('active повторно, кулдаун вышел — напоминание с длительностью аварии', async () => {
+    episode(4 * 3600_000, 26 * 3600_000);
+    get.mockResolvedValue({ data: fb({}, {}, { ok: 3 }) });
+    expect(await new RelayQwenMonitorService(pg as any).check(NOW)).toBe('active');
+    expect(send).toHaveBeenCalledTimes(1);
+    const t = send.mock.calls[0][0].text;
+    expect(t).toContain('Claude всё ещё недоступен уже 26 ч');
+    expect(t).toContain('Kimi — ответов 3, ошибок 0');
+    expect(t).toContain('по запасной формуле');
+    // Отметка алерта сдвинулась (следующее напоминание — через кулдаун),
+    // а начало эпизода осталось прежним.
+    expect(states[COMP].updated_at.getTime()).toBe(NOW);
+    expect(states[SINCE].updated_at.getTime()).toBe(NOW - 26 * 3600_000);
+  });
+  it('напоминание без известного начала эпизода — без выдуманной длительности', async () => {
+    states[COMP] = { alerted: true, updated_at: new Date(NOW - 4 * 3600_000) };
+    get.mockResolvedValue({ data: fb({}, {}, { ok: 1 }) });
+    await new RelayQwenMonitorService(pg as any).check(NOW);
+    expect(send.mock.calls[0][0].text).toContain('Claude всё ещё недоступен</b>');
+    expect(send.mock.calls[0][0].text).not.toContain('уже');
+  });
+  it('первый алерт помечает начало эпизода', async () => {
+    get.mockResolvedValue({ data: q({ ok: 3 }) });
+    await new RelayQwenMonitorService(pg as any).check(NOW);
+    expect(states[SINCE]).toEqual({ alerted: true, updated_at: new Date(NOW) });
+  });
+  it('отбой снимает и отметку начала эпизода', async () => {
+    episode(30 * 60_000);
+    get.mockResolvedValue({ data: q({}) });
+    await new RelayQwenMonitorService(pg as any).check(NOW);
+    expect(alertedNow()).toBe(false);
+    expect(states[SINCE].alerted).toBe(false);
+  });
   it('сбой чтения monitor_alert_state — считать не алертили, не падать', async () => {
     get.mockResolvedValue({ data: q({ ok: 3 }) });
     const brokenPg = { query: jest.fn(async () => { throw new Error('connection lost'); }) };
     await expect(new RelayQwenMonitorService(brokenPg as any).check(NOW)).resolves.toBe('active');
     expect(send).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('humanDuration', () => {
+  it('минуты, часы и часы с минутами', () => {
+    expect(humanDuration(45 * 60_000)).toBe('45 мин');
+    expect(humanDuration(3 * 3600_000)).toBe('3 ч');
+    expect(humanDuration(26 * 3600_000 + 15 * 60_000)).toBe('26 ч 15 мин');
+  });
+  it('ноль и отрицательное — без мусора', () => {
+    expect(humanDuration(0)).toBe('0 мин');
+    expect(humanDuration(-5000)).toBe('0 мин');
   });
 });
