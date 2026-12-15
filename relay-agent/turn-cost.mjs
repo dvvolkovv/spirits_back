@@ -39,9 +39,53 @@ export function lastCostState(text) {
   return lastCostRecord(text)?.totalCostUSD ?? null;
 }
 
-/** CLI prices unknown providers using a fallback tariff. Never call it a vendor cost. */
-export function hasKnownModelCost(provider, record) {
-  return provider === "claude" && record !== null && record.hasUnknownModelCost !== true;
+// Служебные записи CLI: обращения к модели за ними нет, тариф им не нужен.
+const SERVICE_MODELS = new Set(["<synthetic>"]);
+
+/** Любое число внутри записи расхода — чтобы заметить рост, не перечисляя поля. */
+function usageWeight(usage) {
+  if (!usage || typeof usage !== "object") return 0;
+  let w = 0;
+  for (const v of Object.values(usage)) if (typeof v === "number" && Number.isFinite(v)) w += v;
+  return w;
+}
+
+/**
+ * Модели, которых коснулся ИМЕННО этот запуск: ключи modelUsage, чей расход
+ * вырос между записью до и записью после. Новый ключ — тоже рост.
+ */
+export function runModels(before, after) {
+  const was = (before && before.modelUsage) || {};
+  const now = (after && after.modelUsage) || {};
+  const touched = [];
+  for (const [model, usage] of Object.entries(now)) {
+    if (SERVICE_MODELS.has(model)) continue;
+    if (usageWeight(usage) > usageWeight(was[model])) touched.push(model);
+  }
+  return touched;
+}
+
+/**
+ * Знает ли CLI настоящую цену ИМЕННО этого запуска.
+ *
+ * ⚠️ `hasUnknownModelCost` — флаг НА СЕССИЮ, а не на ход: зажёгшись однажды, он
+ * горит до её конца. 14.12.2026 на релее умерла авторизация Claude, сутки все
+ * ходы сползали на k3.1-pro, и после починки задетые разговоры продолжали
+ * считаться по запасной формуле — 19 280 токенов там, где чистая сессия брала
+ * 2 352. Поэтому флаг сам по себе больше не приговор: смотрим, какие модели
+ * выросли в этом запуске.
+ *
+ * Не цена, если: провайдер не claude; записи после запуска нет; запуск трогал
+ * модель мимо claude-*; флаг зажёгся именно на этом запуске (до него не горел)
+ * — тогда CLI не знает тариф чего-то, что мы приняли за свою модель; флаг
+ * горит, а в modelUsage ничего не выросло — приписать расход нечему.
+ */
+export function hasKnownRunCost(provider, before, after) {
+  if (provider !== "claude" || after === null || after === undefined) return false;
+  const touched = runModels(before, after);
+  if (touched.some((model) => !/^claude-/.test(model))) return false;
+  if (after.hasUnknownModelCost !== true) return true;
+  return Boolean(before) && before.hasUnknownModelCost === true && touched.length > 0;
 }
 
 /** Last valid cost record, including tariff quality; null when absent or unreadable. */
@@ -75,9 +119,18 @@ export function runCost(total, base) {
   return Math.max(0, total - base);
 }
 
+/**
+ * База хода И запись, из которой она взята, за один проход по транскрипту:
+ * запись нужна целиком, чтобы потом сравнить modelUsage до и после запуска.
+ */
+export function costBaselineWithRecord(file) {
+  const record = readCostRecord(file);
+  if (record) return { base: record.totalCostUSD, record };
+  try { fs.accessSync(file, fs.constants.R_OK); return { base: 0, record: null }; }
+  catch { return { base: null, record: null }; }
+}
+
 /** Cost before this run: zero for a readable legacy transcript, null when unreadable. */
 export function costBaseline(file) {
-  const record = readCostRecord(file);
-  if (record) return record.totalCostUSD;
-  try { fs.accessSync(file, fs.constants.R_OK); return 0; } catch { return null; }
+  return costBaselineWithRecord(file).base;
 }

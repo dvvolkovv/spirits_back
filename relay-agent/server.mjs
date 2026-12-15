@@ -14,7 +14,7 @@ import {
 } from "./sandbox-policy.mjs";
 import { eventCallContext, tailDialogue } from "./session-tail.mjs";
 import { RUN_ENV, runTag, finishedRun, reap } from "./proc-reaper.mjs";
-import { costBaseline, runCost, readCostRecord, hasKnownModelCost } from "./turn-cost.mjs";
+import { costBaselineWithRecord, runCost, readCostRecord, hasKnownRunCost } from "./turn-cost.mjs";
 import { createUndelivered, withCarried } from "./undelivered-files.mjs";
 import { createRelayAuth } from "./relay-auth.mjs";
 import { LINKEON_TOOLS, linkeonServer, bearerServer } from "./linkeon-mcp.mjs";
@@ -973,7 +973,11 @@ app.post("/chat", chatInflight.middleware, createDrainGate({ drainPath }), uploa
 
       // База стоимости — после того, как прерванный запуск убит: свою запись
       // cost-state он уже не допишет, и CLI продолжит счёт с прежней.
-      const costBase = resumeSid ? costBaseline(sessionJsonlPath(resumeSid)) : 0;
+      // Запись берём целиком: по ней потом видно, какие модели выросли ЗА этот
+      // запуск, — флага hasUnknownModelCost для этого мало, он копится на сессию.
+      const { base: costBase, record: costBaseRecord } = resumeSid
+        ? costBaselineWithRecord(sessionJsonlPath(resumeSid))
+        : { base: 0, record: null };
       let runTotal = null;
 
       const tag = runTag(randomUUID());
@@ -1226,7 +1230,7 @@ app.post("/chat", chatInflight.middleware, createDrainGate({ drainPath }), uploa
       child.on("close", () => {
         if (buf.trim()) { try { handleEvent(JSON.parse(buf)); } catch {} }
         const costRecord = readCostRecord(sessionJsonlPath(sessionMap.get(sessionId) || ""));
-        if (!hasKnownModelCost(runProvider, costRecord)) {
+        if (!hasKnownRunCost(runProvider, costBaseRecord, costRecord)) {
           unknownModelCost = true;
           turnCostKnown = false;
         }

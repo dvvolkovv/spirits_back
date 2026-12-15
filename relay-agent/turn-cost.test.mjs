@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { lastCostState, costBaseline, runCost, lastCostRecord, hasKnownModelCost } from "./turn-cost.mjs";
+import { lastCostState, costBaseline, costBaselineWithRecord, runCost, lastCostRecord, hasKnownRunCost } from "./turn-cost.mjs";
 
 const line = (o) => JSON.stringify(o) + "\n";
 const user = (text) => line({ type: "user", message: { role: "user", content: text } });
@@ -78,10 +78,67 @@ test("costBaseline: большой файл, запись только в нач
 
 test("unknown model prices are never trusted, including provider switches", () => {
   const known = { totalCostUSD: 1, hasUnknownModelCost: false };
-  assert.equal(hasKnownModelCost("claude", known), true);
-  assert.equal(hasKnownModelCost("kimi", known), false);
-  assert.equal(hasKnownModelCost("qwen", known), false);
-  assert.equal(hasKnownModelCost("claude", null), false);
+  assert.equal(hasKnownRunCost("claude", null, known), true);
+  assert.equal(hasKnownRunCost("kimi", null, known), false);
+  assert.equal(hasKnownRunCost("qwen", null, known), false);
+  assert.equal(hasKnownRunCost("claude", null, null), false);
   const record = lastCostRecord(costState(1) + line({ type: "cost-state", totalCostUSD: 2, hasUnknownModelCost: true }));
-  assert.equal(hasKnownModelCost("claude", record), false);
+  assert.equal(hasKnownRunCost("claude", null, record), false);
+});
+
+// 15.12.2026. hasUnknownModelCost — флаг НА СЕССИЮ, а не на ход: однажды
+// зажёгшись, он горит до конца сессии. 14.12 релей сутки сползал на k3.1-pro
+// (умерла авторизация Claude), и после починки все задетые разговоры продолжали
+// считаться по запасной формуле — 19 280 токенов там, где чистая сессия брала
+// 2 352. Поэтому цену хода решает ЭТОТ запуск: какие модели выросли в
+// modelUsage между записью до и записью после.
+const usage = (models) => ({ modelUsage: models });
+const rec = (total, unknown, models) => ({ totalCostUSD: total, hasUnknownModelCost: unknown, ...usage(models) });
+const claude = (out) => ({ inputTokens: 40, outputTokens: out, costUSD: out / 1000 });
+const kimi = (out) => ({ inputTokens: 22726, outputTokens: out, costUSD: out / 5000 });
+
+test("сессия отравлена прошлым ходом, этот ход — чистый Claude: цена хода известна", () => {
+  const before = rec(2.0, true, { "k3.1-pro": kimi(4892), "claude-opus-5-5": claude(11142) });
+  const after = rec(2.4, true, { "k3.1-pro": kimi(4892), "claude-opus-5-5": claude(13000) });
+  assert.equal(hasKnownRunCost("claude", before, after), true);
+});
+
+test("сессия отравлена, и этот ход снова шёл мимо Claude: цене хода верить нельзя", () => {
+  const before = rec(2.0, true, { "k3.1-pro": kimi(4892), "claude-opus-5-5": claude(11142) });
+  const after = rec(2.3, true, { "k3.1-pro": kimi(6000), "claude-opus-5-5": claude(11142) });
+  assert.equal(hasKnownRunCost("claude", before, after), false);
+});
+
+test("чистая сессия, этот ход зажёг флаг: цене хода верить нельзя", () => {
+  const before = rec(1.0, false, { "claude-opus-5-5": claude(5000) });
+  const after = rec(1.4, true, { "claude-opus-5-5": claude(5000), "k3.1-pro": kimi(900) });
+  assert.equal(hasKnownRunCost("claude", before, after), false);
+});
+
+test("чистая сессия, чистый ход: цена хода известна", () => {
+  const before = rec(1.0, false, { "claude-opus-5-5": claude(5000) });
+  const after = rec(1.2, false, { "claude-opus-5-5": claude(7000) });
+  assert.equal(hasKnownRunCost("claude", before, after), true);
+});
+
+test("записи до нет, ход чистый: цена хода известна", () => {
+  assert.equal(hasKnownRunCost("claude", null, rec(0.3, false, { "claude-opus-5-5": claude(2000) })), true);
+});
+
+test("служебная запись <synthetic> ходу тариф не портит и за рост не считается", () => {
+  const before = rec(1.0, true, { "k3.1-pro": kimi(100), "claude-opus-5-5": claude(5000) });
+  const after = rec(1.2, true, { "k3.1-pro": kimi(100), "claude-opus-5-5": claude(7000), "<synthetic>": { outputTokens: 3 } });
+  assert.equal(hasKnownRunCost("claude", before, after), true);
+});
+
+test("ход у другого провайдера и отсутствие записи — по-прежнему не цена", () => {
+  const after = rec(1.2, false, { "claude-opus-5-5": claude(7000) });
+  assert.equal(hasKnownRunCost("kimi", null, after), false);
+  assert.equal(hasKnownRunCost("qwen", null, after), false);
+  assert.equal(hasKnownRunCost("claude", null, null), false);
+});
+
+test("флаг горит, а след хода в modelUsage не вырос: приписать некому — не цена", () => {
+  const same = { "k3.1-pro": kimi(4892), "claude-opus-5-5": claude(11142) };
+  assert.equal(hasKnownRunCost("claude", rec(2.0, true, same), rec(2.0, true, same)), false);
 });
