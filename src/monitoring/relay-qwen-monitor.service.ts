@@ -138,7 +138,9 @@ export function humanDuration(ms: number): string {
  * деньги. Один алерт на эпизод — это не сторож, пока эпизод длится сутки.
  */
 export function relayFallbackReminderText(fb: RelayFallbackHealth, sinceMs: number | null, now: number): string {
-  const lasted = sinceMs && sinceMs > 0 && now > sinceMs ? ` уже ${humanDuration(now - sinceMs)}` : '';
+  // Длительность показываем, только если начало эпизода известно и оно раньше
+  // «сейчас». Неизвестно — молчим, а не придумываем.
+  const lasted = sinceMs !== null && now > sinceMs ? ` уже ${humanDuration(now - sinceMs)}` : '';
   return (
     `<b>🟠 Релей: Claude всё ещё недоступен${lasted}</b>\n` +
     `${fallbackAlertLine(fb)}.\n` +
