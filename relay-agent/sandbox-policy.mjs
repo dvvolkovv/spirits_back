@@ -24,6 +24,14 @@ export const SANDBOX_ALLOWED_DOMAINS = Object.freeze([
   'image.pollinations.ai',
   'fonts.google.com',
   'fonts.gstatic.com',
+  // Wikimedia Commons — настоящие фото для презентаций и документов (решение
+  // владельца 16.12.2026). Поиск — API на commons, файлы — upload и thumb
+  // (thumburl из imageinfo указывает на thumb.wikimedia.org). Без внятного
+  // User-Agent API отвечает 403 — как его ставить, сказано в правиле 5
+  // (spirits_back src/chat/work-rules.ts).
+  'commons.wikimedia.org',
+  'upload.wikimedia.org',
+  'thumb.wikimedia.org',
 ]);
 
 // Режим из файла на сервере (~/file-agent/sandbox-mode). Битый/отсутствующий — off.
