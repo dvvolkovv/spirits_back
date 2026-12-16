@@ -74,10 +74,22 @@ describe('WORK_RULES — правила длинной работы с файл�
     // списку; «скачай изображение со страницы» стало невыполнимым и толкало к
     // обречённым попыткам.
     expect(WORK_RULES).not.toContain('скачай изображение со страницы');
-    expect(WORK_RULES).toContain('картинку с чужого сайта из рабочей среды не скачать');
+    expect(WORK_RULES).toContain('С других сайтов картинку из рабочей среды не скачать');
     expect(WORK_RULES).toContain('белому списку');
     expect(WORK_RULES).toContain('предложи прислать фото в чат');
     expect(WORK_RULES).toContain('с пометкой, что это нейросеть');
+  });
+
+  it('картинка из сети: настоящие фото — с Wikimedia Commons, с User-Agent и подписью автора и лицензии', () => {
+    // 16.12.2026: Commons открыт в песочнице (relay-agent/sandbox-policy.mjs).
+    // Без внятного User-Agent API Commons отвечает 403 — проверено с релея;
+    // свободные лицензии (CC BY, CC BY-SA) требуют указать автора и лицензию.
+    expect(WORK_RULES).toContain('Wikimedia Commons');
+    expect(WORK_RULES).toContain('https://commons.wikimedia.org/w/api.php?action=query');
+    expect(WORK_RULES).toContain('iiprop=url|extmetadata');
+    expect(WORK_RULES).toContain('User-Agent: LinkeonAssistant/1.0 (https://my.linkeon.io)');
+    expect(WORK_RULES).toContain('подпиши автора и лицензию');
+    expect(WORK_RULES).toContain('LicenseShortName');
   });
 
   it('свои фото и лица: вставлять как есть, без перерисовки; отказ модерации — что нельзя и что можно', () => {
