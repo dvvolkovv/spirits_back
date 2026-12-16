@@ -90,6 +90,11 @@ describe('WORK_RULES — правила длинной работы с файл�
     expect(WORK_RULES).toContain('User-Agent: LinkeonAssistant/1.0 (https://my.linkeon.io)');
     expect(WORK_RULES).toContain('подпиши автора и лицензию');
     expect(WORK_RULES).toContain('LicenseShortName');
+    // Живой ход 16.12: поиск Commons ответил cirrussearch-too-busy-error, и
+    // ассистент сдался после двух мгновенных попыток, хотя через минуту поиск
+    // отвечал. Временная перегрузка — повод подождать и повторить.
+    expect(WORK_RULES).toContain('too-busy');
+    expect(WORK_RULES).toContain('подожди 5 с и повтори');
   });
 
   it('свои фото и лица: вставлять как есть, без перерисовки; отказ модерации — что нельзя и что можно', () => {
