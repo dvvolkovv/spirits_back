@@ -1007,7 +1007,7 @@ ${healthSummary}
       try {
         await this.insertMessage(
           ticketId, 'system', null,
-          `🔁 Видео перезапущено. Новый job id: ${created.jobId.slice(0, 8)}. Следите за статусом в разделе «Видео». Токены не списаны (возврат ${totalCredit.toLocaleString('ru-RU')}).`,
+          `🔁 Видео перезапущено. Новый job id: ${created.jobId.slice(0, 8)}. Следите за статусом в разделе «Студия» → «Видео». Токены не списаны (возврат ${totalCredit.toLocaleString('ru-RU')}).`,
           { rerun: true, originalJobId: jobId, newJobId: created.jobId, credited: totalCredit }, true,
         );
       } catch (e: any) {
