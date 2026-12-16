@@ -18,7 +18,6 @@ import { SUPPORTED_LANGUAGES } from '../common/services/language.service';
 const SECTION_TABLE = [
   '/chat',
   '/help',
-  '/image-gen',
   '/profile',
   '/profile?open=calendars',
   '/profile?open=logins',
@@ -32,10 +31,12 @@ const SECTION_TABLE = [
   '/profile?settings=1',
   '/search',
   '/studio',
+  '/studio?tab=agents',
   '/studio?tab=bots',
+  '/studio?tab=images',
   '/studio?tab=products',
+  '/studio?tab=video',
   '/support',
-  '/video',
 ];
 // >>> АДРЕСА РАЗДЕЛОВ
 
@@ -57,6 +58,12 @@ describe('таблица адресов разделов', () => {
 
   it('ни пополнения, ни оплаты: ссылку на пополнение даёт блок баланса', () => {
     expect(Object.values(SECTION_PATHS).filter((p) => /view=tokens|^\/tokens|payment/.test(p))).toEqual([]);
+  });
+
+  it('генераторы и ассистенты — вкладки Студии (16.12.2026)', () => {
+    expect(sectionUrl('imageGen')).toBe('https://my.linkeon.io/studio?tab=images');
+    expect(sectionUrl('video')).toBe('https://my.linkeon.io/studio?tab=video');
+    expect(sectionUrl('studioAgents')).toBe('https://my.linkeon.io/studio?tab=agents');
   });
 
   it('sectionUrl — домен и путь', () => {
@@ -81,7 +88,7 @@ const ARTICLE_LINKS: Record<string, SectionKey[]> = {
   images: ['imageGen'],
   video: ['video'],
   speech: ['voices'],
-  'studio-assistants': ['studio'],
+  'studio-assistants': ['studioAgents'],
   'studio-bots': ['studioBots', 'telegram'],
   profile: ['profile', 'settings'],
   calendars: ['calendars', 'talerid'],
