@@ -1,0 +1,126 @@
+import { Injectable } from '@nestjs/common';
+import * as fs from 'fs';
+import * as path from 'path';
+import { PgService } from '../common/services/pg.service';
+import { SecretsService } from '../products/secrets.service';
+
+/** Ключи рекламного кабинета пользователя (OAuth client_credentials VK Ads). */
+export type VkAdsCreds = { clientId: string; clientSecret: string };
+
+export type VkAdsStatus = {
+  connected: boolean;
+  cabinetName: string | null;
+  checkedAt: string | null;
+  lastError: string | null;
+};
+
+/**
+ * Текст последней ошибки — для показа пользователю в статусе, не для журнала;
+ * обрезаем, чтобы ответ чужого API не раздул строку.
+ */
+const LAST_ERROR_MAX = 300;
+
+/**
+ * Подключённый рекламный кабинет пользователя: ключи лежат только шифртекстом.
+ *
+ * AAD = `vk-ads:<userId>`, а не голый userId: ключ шифрования (PRODUCT_SECRETS_KEY)
+ * общий с секретами продуктов, и без префикса домены «продукт» и «кабинет»
+ * пересекались бы при совпадении строк. Привязка к userId — от нашего же
+ * промаха: ошибочный WHERE, подтянувший чужую коробку, обязан упасть, а не
+ * отдать чужие ключи.
+ *
+ * Ключи наружу не уходят нигде, кроме credsFor: ни в статус, ни в тексты ошибок
+ * (ошибка расшифровки пробрасывается как есть — в ней нет ни ключей, ни коробки).
+ */
+@Injectable()
+export class VkAdsAccountService {
+  constructor(
+    private readonly pg: PgService,
+    private readonly secrets: SecretsService,
+  ) {}
+
+  private aad(userId: string): string {
+    return `vk-ads:${userId}`;
+  }
+
+  async migrate(): Promise<void> {
+    // .sql в dist не копируется (nest-cli.json) — второй путь ведёт в src:
+    // после сборки сервис лежит в dist/vk-ads-user, и «..» ровно два.
+    const candidates = [
+      path.join(__dirname, 'migrations', '001_vk_ads_accounts.sql'),
+      path.join(__dirname, '..', '..', 'src', 'vk-ads-user', 'migrations', '001_vk_ads_accounts.sql'),
+    ];
+    const migrationPath = candidates.find((c) => fs.existsSync(c));
+    if (!migrationPath) throw new Error('vk-ads-accounts migration 001 not found');
+    await this.pg.query(fs.readFileSync(migrationPath, 'utf8'));
+  }
+
+  async save(userId: string, creds: VkAdsCreds, cabinetName: string | null): Promise<void> {
+    const box = this.secrets.encrypt(
+      { clientId: creds.clientId, clientSecret: creds.clientSecret },
+      this.aad(userId),
+    );
+    // Новые ключи — новая история проверки: старая ошибка к ним не относится.
+    await this.pg.query(
+      `INSERT INTO vk_ads_accounts (user_id, secrets_encrypted, cabinet_name)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (user_id) DO UPDATE
+         SET secrets_encrypted = EXCLUDED.secrets_encrypted,
+             cabinet_name = EXCLUDED.cabinet_name,
+             checked_at = NULL,
+             last_error = NULL,
+             updated_at = now()`,
+      [userId, box, cabinetName],
+    );
+  }
+
+  async credsFor(userId: string): Promise<VkAdsCreds | null> {
+    const { rows } = await this.pg.query(
+      'SELECT secrets_encrypted FROM vk_ads_accounts WHERE user_id = $1',
+      [userId],
+    );
+    if (!rows[0]) return null;
+    const s = this.secrets.decrypt(rows[0].secrets_encrypted, this.aad(userId));
+    return { clientId: s.clientId, clientSecret: s.clientSecret };
+  }
+
+  async statusFor(userId: string): Promise<VkAdsStatus> {
+    // Выбираем только безопасные колонки: secrets_encrypted сюда не попадает.
+    const { rows } = await this.pg.query(
+      'SELECT cabinet_name, checked_at, last_error FROM vk_ads_accounts WHERE user_id = $1',
+      [userId],
+    );
+    const r = rows[0];
+    if (!r) return { connected: false, cabinetName: null, checkedAt: null, lastError: null };
+    return {
+      connected: true,
+      cabinetName: r.cabinet_name ?? null,
+      checkedAt: r.checked_at ? new Date(r.checked_at).toISOString() : null,
+      lastError: r.last_error ?? null,
+    };
+  }
+
+  /**
+   * Зовут и контроллер подключения, и часовой тик: оба вправе прийти после
+   * forget, поэтому голый UPDATE — нет строки, нет и эффекта, без ошибки.
+   */
+  async markChecked(userId: string, ok: boolean, error: string | null): Promise<void> {
+    const err = ok || !error ? null : error.slice(0, LAST_ERROR_MAX);
+    await this.pg.query(
+      `UPDATE vk_ads_accounts SET checked_at = now(), last_error = $2, updated_at = now()
+       WHERE user_id = $1`,
+      [userId, err],
+    );
+  }
+
+  async forget(userId: string): Promise<void> {
+    await this.pg.query('DELETE FROM vk_ads_accounts WHERE user_id = $1', [userId]);
+  }
+
+  async connectedUserIds(): Promise<string[]> {
+    const { rows } = await this.pg.query(
+      'SELECT user_id FROM vk_ads_accounts ORDER BY created_at, user_id',
+    );
+    return rows.map((r: any) => r.user_id);
+  }
+}

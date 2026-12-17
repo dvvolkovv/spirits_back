@@ -22,6 +22,7 @@ import { VideoModule } from './video/video.module';
 import { AdminModule } from './admin/admin.module';
 import { PeerModule } from './peer/peer.module';
 import { SupportModule } from './support/support.module';
+import { VkAdsUserModule } from './vk-ads-user/vk-ads-user.module';
 import { ContactsModule } from './contacts/contacts.module';
 import { McpModule } from './mcp/mcp.module';
 import { TasksModule } from './tasks/tasks.module';
@@ -84,6 +85,7 @@ import { AlertBotModule } from './alert-bot/alert-bot.module';
     AdminModule,
     PeerModule,
     SupportModule,
+    VkAdsUserModule,
     ContactsModule,
     McpModule,
     TasksModule,
