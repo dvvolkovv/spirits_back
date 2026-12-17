@@ -20,9 +20,10 @@ import { account } from './account';
 import { apps } from './apps';
 import { support } from './support';
 import { howItWorks } from './how-it-works';
+import { ads } from './ads';
 
 /** Все статьи справки. Порядок — порядок перечня в описании инструмента. */
 export const KB_ARTICLES: readonly KbArticle[] = [
   start, chat, call, meetings, networking, images, video, speech, studioAssistants, studioBots, products, profile,
-  calendars, routines, tokens, payments, partners, account, apps, support, howItWorks,
+  calendars, routines, tokens, payments, partners, account, apps, support, howItWorks, ads,
 ];

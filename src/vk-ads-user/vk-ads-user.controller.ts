@@ -1,8 +1,9 @@
-import { BadRequestException, Body, Controller, Delete, Get, HttpCode, Post, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, HttpCode, Post, Query, UseGuards } from '@nestjs/common';
 import { CurrentUser } from '../common/decorators/user.decorator';
 import { JwtGuard } from '../common/guards/jwt.guard';
 import { VkAdsAccountService, VkAdsFailureReason } from './vk-ads-account.service';
 import { VkAdsClient } from './vk-ads.client';
+import { VkAdsUserStatsService } from './vk-ads-user-stats.service';
 
 /** Тексты человеку — по коду причины; свободный текст VK наружу не идёт никогда. */
 const MESSAGES: Record<VkAdsFailureReason, string> = {
@@ -10,6 +11,21 @@ const MESSAGES: Record<VkAdsFailureReason, string> = {
   no_rights: 'Ключ принят, но у него нет доступа к статистике кабинета. Проверьте права приложения в кабинете VK.',
   unavailable: 'VK сейчас не отвечает. Попробуйте ещё раз через несколько минут.',
 };
+
+const DEFAULT_WINDOW_DAYS = 30;
+const MAX_WINDOW_DAYS = 365;
+
+/**
+ * Окно сводки из строки запроса. Нечисловое, дробное, бесконечное, меньше
+ * единицы или массив (?windowDays=1&windowDays=2) — не ошибка запроса, а окно по
+ * умолчанию: экран не должен падать от кривой ссылки. Слишком большое — потолок.
+ */
+function windowDaysOf(raw: unknown): number {
+  if (typeof raw !== 'string' || !/^\d{1,9}$/.test(raw.trim())) return DEFAULT_WINDOW_DAYS;
+  const n = Number(raw.trim());
+  if (n < 1) return DEFAULT_WINDOW_DAYS;
+  return Math.min(n, MAX_WINDOW_DAYS);
+}
 
 function refuse(reason: VkAdsFailureReason): never {
   throw new BadRequestException({ error: reason, message: MESSAGES[reason] });
@@ -23,7 +39,10 @@ function refuse(reason: VkAdsFailureReason): never {
 @Controller('vk-ads')
 @UseGuards(JwtGuard)
 export class VkAdsUserController {
-  constructor(private readonly accounts: VkAdsAccountService) {}
+  constructor(
+    private readonly accounts: VkAdsAccountService,
+    private readonly stats: VkAdsUserStatsService,
+  ) {}
 
   @Post('connect')
   @HttpCode(200)
@@ -57,6 +76,12 @@ export class VkAdsUserController {
     const s = await this.accounts.statusFor(u.userId);
     // Явный перебор полей: добавится что-то в статус — наружу оно само не уйдёт.
     return { connected: s.connected, cabinetName: s.cabinetName, checkedAt: s.checkedAt, lastReason: s.lastReason };
+  }
+
+  /** Сводка по кампаниям пользователя; чужих данных нет по построению (user_id из токена). */
+  @Get('dashboard')
+  async dashboard(@CurrentUser() u: any, @Query('windowDays') windowDays?: unknown) {
+    return this.stats.dashboardFor(u.userId, windowDaysOf(windowDays));
   }
 
   // Мы лишь забываем ключи у себя; приложение в кабинете VK остаётся и отзывается там.
