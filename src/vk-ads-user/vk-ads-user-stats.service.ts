@@ -131,7 +131,13 @@ export class VkAdsUserStatsService {
       // credsFor внутри try: ошибка расшифровки (сменили ключ, битая коробка) — такой же отказ
       // по сохранённым ключам, он обязан попасть в отметку, а не вылететь исключением.
       const creds = await this.accounts.credsFor(userId);
-      if (!creds) return { stored: 0 }; // отключился между списком и обходом
+      if (!creds) {
+        // Отключился между списком и обходом. Память о прошлом сбое сбрасываем: ключ карты —
+        // userId (у телефонных аккаунтов это номер), и устаревшая запись проглотила бы
+        // первую строку журнала после повторного подключения.
+        this.lastFailure.delete(userId);
+        return { stored: 0 };
+      }
       const client = this.makeClient(creds);
       // Сначала всё читаем у VK и только потом пишем: сбой на полпути не оставит
       // половину новых цифр и не сотрёт прежние.
@@ -218,10 +224,13 @@ export class VkAdsUserStatsService {
   }
 
   async dashboardFor(userId: string, windowDays = 30): Promise<UserAdsDashboard> {
-    // Все три запроса — под user_id = $1: это граница между пользователями.
+    // Все три запроса — под user_id = $1: это граница между пользователями. Плюс гейт «кабинет
+    // подключён»: выгрузка, вставившая строки в миг отключения, оставила бы их без хозяина, а
+    // сводка после отключения обязана быть пустой безусловно (WHERE EXISTS в upsert лишь сужает окно).
     const meta = await this.pg.query(
       `/* vk-user-stats:dash-meta */
-       SELECT kind, id, plan_id, name, state FROM vk_user_ads_meta WHERE user_id = $1`,
+       SELECT kind, id, plan_id, name, state FROM vk_user_ads_meta WHERE user_id = $1
+         AND EXISTS (SELECT 1 FROM vk_ads_accounts WHERE user_id = $1)`,
       [userId],
     );
     const sums = await this.pg.query(
@@ -229,12 +238,14 @@ export class VkAdsUserStatsService {
        SELECT banner_id, SUM(shows)::int AS shows, SUM(clicks)::int AS clicks, SUM(spent)::numeric(12,2) AS spent
          FROM vk_user_ads_stats
         WHERE user_id = $1 AND date > current_date - $2::int
+          AND EXISTS (SELECT 1 FROM vk_ads_accounts WHERE user_id = $1)
         GROUP BY banner_id`,
       [userId, Math.max(1, Math.floor(windowDays))],
     );
     const fetched = await this.pg.query(
       `/* vk-user-stats:dash-fetched */
-       SELECT max(fetched_at) AS last FROM vk_user_ads_stats WHERE user_id = $1`,
+       SELECT max(fetched_at) AS last FROM vk_user_ads_stats WHERE user_id = $1
+         AND EXISTS (SELECT 1 FROM vk_ads_accounts WHERE user_id = $1)`,
       [userId],
     );
 
