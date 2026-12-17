@@ -30,6 +30,8 @@ maybe('VkAdsUserStatsService (pg)', () => {
   beforeEach(async () => { await pool.query('TRUNCATE vk_user_ads_stats, vk_user_ads_meta, vk_ads_accounts'); });
 
   async function seed(uid: string, planId: number, bannerId: number, rows: Array<[string, number, number, string]>) {
+    // Сводка отдаёт данные только подключённого кабинета — у посева он есть.
+    await pool.query(`INSERT INTO vk_ads_accounts (user_id) VALUES ($1) ON CONFLICT DO NOTHING`, [uid]);
     await pool.query(
       `INSERT INTO vk_user_ads_meta (user_id, kind, id, plan_id, name, state) VALUES
          ($1,'plan',$2,NULL,$4,'delivering'), ($1,'banner',$3,$2,$5,'delivering')`,
