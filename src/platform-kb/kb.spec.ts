@@ -15,7 +15,7 @@ import { SUPPORTED_LANGUAGES } from '../common/services/language.service';
 /** Темы спеки (docs/superpowers/specs/2026-10-24-platform-help-design.md, «Темы»). */
 const SPEC_TOPICS = [
   'start', 'chat', 'call', 'meetings', 'networking', 'images', 'video', 'speech', 'studio-assistants', 'studio-bots',
-  'products', 'profile', 'calendars', 'routines', 'tokens', 'payments', 'partners', 'account', 'apps', 'support', 'how-it-works',
+  'products', 'profile', 'calendars', 'routines', 'tokens', 'payments', 'partners', 'account', 'apps', 'support', 'how-it-works', 'ads',
 ];
 const MAX_BYTES = 5 * 1024;
 const FREE_FORM = new Set(['how-it-works']);

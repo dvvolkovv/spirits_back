@@ -16,6 +16,7 @@ import { SUPPORTED_LANGUAGES } from '../common/services/language.service';
  */
 // <<< АДРЕСА РАЗДЕЛОВ — общая таблица бэка и фронта, менять в обоих репозиториях
 const SECTION_TABLE = [
+  '/ads',
   '/chat',
   '/help',
   '/image-gen',
@@ -87,6 +88,7 @@ const ARTICLE_LINKS: Record<string, SectionKey[]> = {
   calendars: ['calendars', 'talerid'],
   routines: ['routines', 'push'],
   partners: ['partners'],
+  ads: ['ads'],
   account: ['loginMethods'],
   apps: ['settings'],
   support: ['help', 'support'],

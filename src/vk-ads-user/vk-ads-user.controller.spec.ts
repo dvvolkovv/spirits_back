@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { BadRequestException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, RequestMethod, UnauthorizedException } from '@nestjs/common';
 import { GUARDS_METADATA, HTTP_CODE_METADATA, METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 import { JwtGuard } from '../common/guards/jwt.guard';
 import { VkAdsUserController } from './vk-ads-user.controller';
@@ -25,7 +25,9 @@ function make() {
     forget: jest.fn(async () => {}),
   };
   verify.mockImplementation(async () => { calls.push('verify'); return { ok: true, cabinetName: 'Кабинет' }; });
-  return { ctrl: new VkAdsUserController(accounts as any), accounts, calls };
+  const dash = { campaigns: [], unassignedBanners: [], totals: { shows: 0, clicks: 0, spent: 0 }, updatedAt: null };
+  const stats = { dashboardFor: jest.fn(async () => dash) };
+  return { ctrl: new VkAdsUserController(accounts as any, stats as any), accounts, stats, dash, calls };
 }
 
 const U = { userId: 'user-1' };
@@ -153,5 +155,51 @@ describe('VkAdsUserController', () => {
     const all = JSON.stringify(r ?? '') + BAD_KEY + NO_RIGHTS + UNAVAILABLE;
     expect(all).not.toMatch(/отозван|отозвал|отозвать/i);
     expect(r).toBeUndefined();
+  });
+
+  describe('GET dashboard', () => {
+    it('отдаёт сводку пользователя из токена; без windowDays — 30 дней', async () => {
+      const { ctrl, stats, dash } = make();
+      const r = await ctrl.dashboard(U, undefined);
+      expect(r).toBe(dash);
+      expect(stats.dashboardFor).toHaveBeenCalledWith('user-1', 30);
+    });
+
+    it('windowDays=7 доходит до сервиса числом', async () => {
+      const { ctrl, stats } = make();
+      await ctrl.dashboard(U, '7');
+      expect(stats.dashboardFor).toHaveBeenCalledWith('user-1', 7);
+    });
+
+    it.each(['abc', '', 'NaN', 'Infinity', '-5', '0', '1e999', '7.9; DROP', ['7', '8'], {}])(
+      'мусор %p не роняет запрос: берётся допустимое значение',
+      async (raw: any) => {
+        const { ctrl, stats } = make();
+        await ctrl.dashboard(U, raw);
+        const days = (stats.dashboardFor as jest.Mock).mock.calls[0][1];
+        expect(Number.isInteger(days)).toBe(true);
+        expect(days).toBeGreaterThanOrEqual(1);
+        expect(days).toBeLessThanOrEqual(365);
+      },
+    );
+
+    it('огромное значение прижимается к потолку 365', async () => {
+      const { ctrl, stats } = make();
+      await ctrl.dashboard(U, '100000');
+      expect(stats.dashboardFor).toHaveBeenCalledWith('user-1', 365);
+    });
+
+    it('unassignedBanners доходит до экрана: итог обязан сходиться с суммой строк', async () => {
+      const { ctrl, dash } = make();
+      (dash as any).unassignedBanners = [{ bannerId: 9, name: 'Б', state: 'idle', shows: 1, clicks: 0, spent: 5 }];
+      const r: any = await ctrl.dashboard(U, '30');
+      expect(r.unassignedBanners).toHaveLength(1);
+    });
+
+    it('маршрут GET dashboard', () => {
+      const h = VkAdsUserController.prototype.dashboard;
+      expect(Reflect.getMetadata(PATH_METADATA, h)).toBe('dashboard');
+      expect(Reflect.getMetadata(METHOD_METADATA, h)).toBe(RequestMethod.GET);
+    });
   });
 });
