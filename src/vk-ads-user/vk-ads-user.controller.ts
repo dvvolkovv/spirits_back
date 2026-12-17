@@ -63,7 +63,7 @@ export class VkAdsUserController {
     }
     // При отказе статус прежнего подключения не трогаем: отказ относится к НОВЫМ
     // ключам, а старые могут быть исправны.
-    if (!res.ok) refuse(res.reason);
+    if (res.ok === false) refuse(res.reason);
 
     await this.accounts.save(u.userId, { clientId, clientSecret }, res.cabinetName);
     // После save: он обнуляет checked_at, а на экране «когда проверяли» должно быть заполнено.
