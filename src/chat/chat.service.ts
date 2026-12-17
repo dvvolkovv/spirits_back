@@ -21,6 +21,7 @@ import { MEETING_HONESTY_RULE } from './meeting-honesty';
 import { INTERRUPTED_TURN_NOTE, relayUndeliveredNote, RelayCarry } from './interrupted-turn';
 import { postRelayWithDrainRetry, RELAY_DRAIN_DELAYS_MS, DrainRetryOpts, RelayDrainingError, logRelayDrainOutcome } from './relay-drain-retry';
 import { BlockJoiner } from './block-separator';
+import { EnglishNoteFilter } from './english-note-filter';
 import { noTokensMessage, NoTokensOpts } from './no-tokens-message';
 import { legacyGreetingReply } from './legacy-greeting';
 import { CRISIS_RULE } from './crisis-rule';
@@ -2370,6 +2371,10 @@ ${LanguageService.buildDirective(userLanguage)}`;
     // карточки). По нему решается, было ли что списывать за оборванный ход, и
     // считается длина для запасного пути списания (partial-billing.ts).
     let modelText = '';
+    // Английская рабочая заметка между шагами в русском ходе
+    // (english-note-filter.ts). Один на ход, а не на вызов релея: по числу
+    // отсечённых решается, был ли поток пуст (self-heal ниже).
+    const noteFilter = EnglishNoteFilter.forTurn(userLanguage, message);
     // M4: хвост карточки продукта, который успел дописать обычный путь (см.
     // «Карточки продуктов, заведённые этим ходом» ниже), ДО того, как апстрим
     // упал уже после него. Без этой памятки catch-ветка чистит ОБЪЕДИНЁННЫЙ
@@ -2566,6 +2571,8 @@ ${LanguageService.buildDirective(userLanguage)}`;
             empty: fullText.length === 0,
             chars: fullText.length,
             lang_mismatch: this.looksLanguageMismatch(fullText, userLanguage, message),
+            // Английские рабочие заметки, отсечённые в потоке (english-note-filter.ts).
+            en_notes_dropped: noteFilter.dropped || undefined,
             failed: turnFailed,
             fail_reason: failReason || undefined,
             // Оборванный ход, списанный за пришедшее (partial-billing.ts): для
@@ -2834,6 +2841,14 @@ ${LanguageService.buildDirective(userLanguage)}`;
         // Шаг работы (tool) между кусками текста: первый кусок после него
         // получает разделитель (block-separator.ts), иначе «файл.Готово».
         const joiner = new BlockJoiner(() => chunks.join(''));
+        const emitModelText = (raw: string) => {
+          if (!raw) return;
+          const text = joiner.text(raw);
+          chunks.push(text);
+          // Текст модели — отдельно от служебных реплик (partial-billing.ts).
+          if (typeof text === 'string') modelText += text;
+          safeWrite({ type: 'item', content: text });
+        };
         await new Promise<void>((resolve, reject) => {
           let buffer = '';
           agentRes.data.on('data', (chunk: Buffer) => {
@@ -2848,12 +2863,9 @@ ${LanguageService.buildDirective(userLanguage)}`;
                   const ev = JSON.parse(line.slice(6));
 
                   if (ev.type === 'delta' || ev.type === 'text') {
-                    const text = joiner.text(ev.text);
-                    chunks.push(text);
-                    // Текст модели — отдельно от служебных реплик (partial-billing.ts).
-                    if (typeof text === 'string') modelText += text;
-                    safeWrite({ type: 'item', content: text });
+                    emitModelText(noteFilter.text(ev.text));
                   } else if (ev.type === 'notice' && ev.text) {
+                    emitModelText(noteFilter.flush());
                     // Служебная реплика платформы («ответ прерван», «упёрлись в
                     // лимит шагов»). В отличие от `result` — дописывается ВСЕГДА.
                     //
@@ -2866,6 +2878,7 @@ ${LanguageService.buildDirective(userLanguage)}`;
                     chunks.push(text);
                     safeWrite({ type: 'item', content: text });
                   } else if (ev.type === 'tool') {
+                    emitModelText(noteFilter.tool());
                     joiner.tool();
                     // Шаг работы для клиента, который его рисует (activity-map.ts).
                     // В chunks не идёт: к тексту ответа отношения не имеет.
@@ -2874,7 +2887,10 @@ ${LanguageService.buildDirective(userLanguage)}`;
                       if (step) safeWrite(step);
                     }
                   } else if (ev.type === 'result' && ev.text) {
-                    if (chunks.length === 0) {
+                    emitModelText(noteFilter.flush());
+                    // result — последний текст модели: отсечённую заметку он
+                    // вернул бы обратно.
+                    if (chunks.length === 0 && noteFilter.dropped === 0) {
                       chunks.push(ev.text);
                       modelText += String(ev.text);
                       safeWrite({ type: 'item', content: ev.text });
@@ -2905,8 +2921,9 @@ ${LanguageService.buildDirective(userLanguage)}`;
               this.logger.warn(`data handler error (non-fatal): ${e.message}`);
             }
           });
-          agentRes.data.on('end', () => resolve());
-          agentRes.data.on('error', (err: Error) => reject(err));
+          // Придержанный кусок без шага после него — итоговый текст, отдаём.
+          agentRes.data.on('end', () => { emitModelText(noteFilter.flush()); resolve(); });
+          agentRes.data.on('error', (err: Error) => { emitModelText(noteFilter.flush()); reject(err); });
         });
       };
 
@@ -2949,8 +2966,9 @@ ${LanguageService.buildDirective(userLanguage)}`;
         // покажет повтор счётчиком («×2») или второй строкой, ответ не страдает.
         // Ход из одних файлов — не пустой: раньше их ссылки уже лежали в chunks к
         // этому месту, и повтора не было. Без этой проверки релей гонялся бы
-        // второй раз — двойная оплата и дубли файлов.
-        if (chunks.length === 0 && pendingFiles.length === 0 && !clientDisconnected) {
+        // второй раз — двойная оплата и дубли файлов. Отсечённая английская
+        // заметка — тоже не пустота: ход работал, повтор прогнал бы его заново.
+        if (chunks.length === 0 && pendingFiles.length === 0 && noteFilter.dropped === 0 && !clientDisconnected) {
           this.logger.warn(`empty stream from r.linkeon for ${userId}_${assistantId} — self-heal retry`);
           this.events?.track('chat_quality', {
             userId, sessionId: `${userId}_${assistantId}`,
@@ -3721,6 +3739,9 @@ ${LanguageService.buildDirective(userLanguage)}`;
     }
     // Разделитель после шага работы — как у веб-хода (block-separator.ts).
     const joiner = new BlockJoiner(() => chunks.join(''));
+    // Английская рабочая заметка в русском ходе — как у веб-хода (english-note-filter.ts).
+    const noteFilter = EnglishNoteFilter.forTurn(userLanguage, message);
+    const pushModelText = (raw: string) => { if (raw) chunks.push(joiner.text(raw)); };
     await new Promise<void>((resolve, reject) => {
       let buffer = '';
       resp.data.on('data', (chunk: Buffer) => {
@@ -3731,9 +3752,12 @@ ${LanguageService.buildDirective(userLanguage)}`;
           if (!line.startsWith('data: ')) continue;
           try {
             const ev = JSON.parse(line.slice(6));
-            if (ev.type === 'delta' || ev.type === 'text') chunks.push(joiner.text(ev.text));
-            else if (ev.type === 'tool') joiner.tool();
-            else if (ev.type === 'result' && ev.text && chunks.length === 0) chunks.push(ev.text);
+            if (ev.type === 'delta' || ev.type === 'text') pushModelText(noteFilter.text(ev.text));
+            else if (ev.type === 'tool') { pushModelText(noteFilter.tool()); joiner.tool(); }
+            else if (ev.type === 'result' && ev.text) {
+              pushModelText(noteFilter.flush());
+              if (chunks.length === 0 && noteFilter.dropped === 0) chunks.push(ev.text);
+            }
             else if (ev.type === 'done') {
               gotDone = true;
               // Стоимость и расход — здесь же, где их берёт основной путь.
@@ -3770,8 +3794,8 @@ ${LanguageService.buildDirective(userLanguage)}`;
           } catch {}
         }
       });
-      resp.data.on('end', () => resolve());
-      resp.data.on('error', reject);
+      resp.data.on('end', () => { pushModelText(noteFilter.flush()); resolve(); });
+      resp.data.on('error', (err: Error) => { pushModelText(noteFilter.flush()); reject(err); });
     });
     } finally {
       this.endStream();

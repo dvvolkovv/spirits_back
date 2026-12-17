@@ -29,6 +29,7 @@ import { ChatUploadsService, ChatUploadRecord } from './chat-uploads/chat-upload
 import { chatFailureText } from './chat-failure-texts';
 import { RelayDrainingError, logRelayDrainOutcome } from './relay-drain-retry';
 import { BlockJoiner } from './block-separator';
+import { EnglishNoteFilter } from './english-note-filter';
 // Строка истории `📎 [имя](url)` (шаблон и экранирование имени) — общая с
 // удалением загрузки (deleteForOwner ищет ровно эту строку), поэтому в
 // отдельном модуле.
@@ -676,6 +677,16 @@ export class ChatController {
 
       // Разделитель после шага работы — как у веб-хода (block-separator.ts).
       const joiner = new BlockJoiner(() => chunks.join(''));
+      // Английская рабочая заметка в русском ходе — как у веб-хода (english-note-filter.ts).
+      const noteFilter = EnglishNoteFilter.forTurn(handoff.userLanguage, message);
+      const emitModelText = (raw: string) => {
+        if (!raw) return;
+        const text = joiner.text(raw);
+        chunks.push(text);
+        // Текст модели — отдельно от служебных реплик (partial-billing.ts).
+        if (typeof text === 'string') modelText += text;
+        safeWrite({ type: 'item', content: text });
+      };
       await new Promise<void>((resolve) => {
         let buffer = '';
         agentRes.data.on('data', (chunk: Buffer) => {
@@ -687,18 +698,16 @@ export class ChatController {
             try {
               const ev = JSON.parse(line.slice(6));
               if (ev.type === 'delta' || ev.type === 'text') {
-                const text = joiner.text(ev.text);
-                chunks.push(text);
-                // Текст модели — отдельно от служебных реплик (partial-billing.ts).
-                if (typeof text === 'string') modelText += text;
-                safeWrite({ type: 'item', content: text });
+                emitModelText(noteFilter.text(ev.text));
               } else if (ev.type === 'notice' && ev.text) {
+                emitModelText(noteFilter.flush());
                 // Служебная реплика платформы — показываем всегда, в отличие от
                 // `result` ниже (тот дублировал бы уже отданный текст).
                 const text = joiner.text(ev.text);
                 chunks.push(text);
                 safeWrite({ type: 'item', content: text });
               } else if (ev.type === 'tool') {
+                emitModelText(noteFilter.tool());
                 joiner.tool();
                 // Шаг работы (activity-map.ts): чтение большого PDF — ровно то
                 // место, где человек дольше всего смотрит на пустой пузырь.
@@ -706,10 +715,14 @@ export class ChatController {
                   const step = toActivity(ev.tool, ev.input, { userId, relaySessionId: handoff.sessionId, fsKey: handoff.linkeon.fs_key });
                   if (step) safeWrite(step);
                 }
-              } else if (ev.type === 'result' && ev.text && chunks.length === 0) {
-                chunks.push(ev.text);
-                modelText += String(ev.text);
-                safeWrite({ type: 'item', content: ev.text });
+              } else if (ev.type === 'result' && ev.text) {
+                emitModelText(noteFilter.flush());
+                // result — последний текст модели: отсечённую заметку он вернул бы обратно.
+                if (chunks.length === 0 && noteFilter.dropped === 0) {
+                  chunks.push(ev.text);
+                  modelText += String(ev.text);
+                  safeWrite({ type: 'item', content: ev.text });
+                }
               } else if (ev.type === 'done') {
                 if (ev.failed === true) {
                   turnFailed = true;
@@ -728,8 +741,9 @@ export class ChatController {
             } catch {}
           }
         });
-        agentRes.data.on('end', () => resolve());
-        agentRes.data.on('error', (err: Error) => { upstreamError = err; resolve(); });
+        // Придержанный кусок без шага после него — итоговый текст, отдаём.
+        agentRes.data.on('end', () => { emitModelText(noteFilter.flush()); resolve(); });
+        agentRes.data.on('error', (err: Error) => { emitModelText(noteFilter.flush()); upstreamError = err; resolve(); });
       });
     } catch (err: any) {
       if (err instanceof RelayDrainingError) {
