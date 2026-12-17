@@ -2,6 +2,7 @@ import { Module, OnModuleInit } from '@nestjs/common';
 import { CommonModule } from '../common/common.module';
 import { SecretsService } from '../products/secrets.service';
 import { VkAdsAccountService } from './vk-ads-account.service';
+import { VkAdsUserStatsService } from './vk-ads-user-stats.service';
 import { VkAdsUserController } from './vk-ads-user.controller';
 
 /**
@@ -13,13 +14,17 @@ import { VkAdsUserController } from './vk-ads-user.controller';
 @Module({
   imports: [CommonModule],
   controllers: [VkAdsUserController],
-  providers: [VkAdsAccountService, SecretsService],
-  exports: [VkAdsAccountService],
+  providers: [VkAdsAccountService, SecretsService, VkAdsUserStatsService],
+  exports: [VkAdsAccountService, VkAdsUserStatsService],
 })
 export class VkAdsUserModule implements OnModuleInit {
-  constructor(private readonly accounts: VkAdsAccountService) {}
+  constructor(
+    private readonly accounts: VkAdsAccountService,
+    private readonly stats: VkAdsUserStatsService,
+  ) {}
 
   async onModuleInit(): Promise<void> {
     await this.accounts.migrate();
+    await this.stats.migrate();
   }
 }
