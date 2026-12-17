@@ -36,6 +36,7 @@ import { discoverBackupDeletion } from '../backup/backup-account-deletion.adapte
 import { discoverDevicesDeletion } from '../devices/devices-account-deletion.adapter';
 import { discoverGuestDeletion } from '../guest-trial/guest-account-deletion.adapter';
 import { discoverLegacyAuthDeletion } from '../identity/legacy-auth-account-deletion.adapter';
+import { discoverVkAdsDeletion } from '../vk-ads-user/vk-ads-account-deletion.adapter';
 import { discoverLegacySmmDeletion } from '../misc/legacy-smm-account-deletion.adapter';
 import type {
   DeletionAccount,
@@ -438,6 +439,7 @@ const CANARY = 'CANARY_ACCOUNT_DELETION';
       discoverGuestDeletion,
       discoverLegacyAuthDeletion,
       discoverLegacySmmDeletion,
+      discoverVkAdsDeletion,
     ]);
     expect(DELETION_DEPENDENCIES['account.core.immediate']).toEqual({ allStop: true });
     expect(DELETION_DEPENDENCIES['account.core.purge']).toEqual({ allStop: true });

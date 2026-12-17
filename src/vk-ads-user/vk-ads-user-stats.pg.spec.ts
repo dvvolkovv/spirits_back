@@ -19,13 +19,15 @@ maybe('VkAdsUserStatsService (pg)', () => {
     svc = new VkAdsUserStatsService({ query: (s: string, p?: any[]) => pool.query(s, p) } as any, {} as any);
     await svc.migrate();
     await svc.migrate();
+    // Запись цифр идёт только при подключённом кабинете — нужна и таблица ключей.
+    await pool.query(`CREATE TABLE vk_ads_accounts (user_id text PRIMARY KEY)`);
   });
   afterAll(async () => {
     await pool?.end();
     await admin?.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`);
     await admin?.end();
   });
-  beforeEach(async () => { await pool.query('TRUNCATE vk_user_ads_stats, vk_user_ads_meta'); });
+  beforeEach(async () => { await pool.query('TRUNCATE vk_user_ads_stats, vk_user_ads_meta, vk_ads_accounts'); });
 
   async function seed(uid: string, planId: number, bannerId: number, rows: Array<[string, number, number, string]>) {
     await pool.query(
@@ -68,6 +70,7 @@ maybe('VkAdsUserStatsService (pg)', () => {
     const accounts = { credsFor: async () => ({ clientId: 'c', clientSecret: 's' }), markChecked: async () => undefined };
     const s = new VkAdsUserStatsService({ query: (q: string, p?: any[]) => pool.query(q, p) } as any, accounts as any);
     (s as any).makeClient = () => client;
+    await pool.query(`INSERT INTO vk_ads_accounts (user_id) VALUES ('u1')`);
     expect(await s.refreshFor('u1')).toEqual({ stored: 1 });
     plans = [plans[0]];
     expect(await s.refreshFor('u1')).toEqual({ stored: 1 });
