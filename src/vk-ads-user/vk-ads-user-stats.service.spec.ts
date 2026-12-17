@@ -1,3 +1,4 @@
+import { VkAdsDecryptError } from './vk-ads-account.service';
 import { VkAdsError } from './vk-ads.client';
 import { VkAdsUserStatsService } from './vk-ads-user-stats.service';
 
@@ -306,11 +307,39 @@ describe('VkAdsUserStatsService', () => {
       expect(Math.round(rows * 100)).toBe(Math.round(d.totals.spent * 100));
     });
 
-    it('сбой расшифровки (credsFor бросает) — {error: unavailable} и markChecked(false)', async () => {
+    it('сбой расшифровки ключей — bad_key («подключите заново»), а не «VK не отвечает»', async () => {
       const { svc, accounts } = setup(['u1']);
-      accounts.credsFor.mockRejectedValueOnce(new Error('bad decrypt'));
+      accounts.credsFor.mockRejectedValueOnce(new VkAdsDecryptError());
+      expect(await svc.refreshFor('u1')).toEqual({ error: 'bad_key' });
+      expect(accounts.markChecked).toHaveBeenCalledWith('u1', false, 'bad_key');
+      expect((svc as any).log.warn).toHaveBeenCalledTimes(1);
+    });
+
+    it('иной сбой credsFor (например, база) — по-прежнему unavailable: ключи тут ни при чём', async () => {
+      const { svc, accounts } = setup(['u1']);
+      accounts.credsFor.mockRejectedValueOnce(new Error('connection reset'));
       expect(await svc.refreshFor('u1')).toEqual({ error: 'unavailable' });
       expect(accounts.markChecked).toHaveBeenCalledWith('u1', false, 'unavailable');
+    });
+
+    describe('расход в неожиданном виде', () => {
+      const withSpent = (spent: unknown) => ({
+        ...DATA,
+        stat: [{ id: 100, rows: [{ date: TODAY, base: { shows: '1', clicks: '1', spent } }] }],
+      });
+
+      it.each([['1 234,56'], ['1,234.56'], ['abc']])('«%s» — не молча ноль: warn в журнал', async (raw) => {
+        const { svc } = setup(['u1'], { u1: vkClient(withSpent(raw)) });
+        await svc.refreshFor('u1');
+        const warns = (svc as any).log.warn.mock.calls.map((c: any[]) => String(c[0]));
+        expect(warns.some((w: string) => /spent|расход/i.test(w))).toBe(true);
+      });
+
+      it.each([['120.50'], ['0'], ['0.00'], [''], [null], [undefined], [7.25]])('«%s» — штатное значение, без warn', async (raw) => {
+        const { svc } = setup(['u1'], { u1: vkClient(withSpent(raw)) });
+        await svc.refreshFor('u1');
+        expect((svc as any).log.warn).not.toHaveBeenCalled();
+      });
     });
   });
 });

@@ -70,6 +70,23 @@ maybe('forget (pg)', () => {
     await expect(accounts.forget('u1')).resolves.toBeUndefined();
   });
 
+  it('повторное подключение ДРУГОГО кабинета не оставляет цифр прежнего; чужое цело', async () => {
+    await connect('u1');
+    await connect('u2');
+    expect((await stats.dashboardFor('u1')).totals.shows).toBe(5);
+    await accounts.save('u1', { clientId: 'c2', clientSecret: 's2' }, 'Другой кабинет');
+    expect(await count('vk_user_ads_stats', 'u1')).toBe(0);
+    expect(await count('vk_user_ads_meta', 'u1')).toBe(0);
+    expect(await stats.dashboardFor('u1')).toEqual({ campaigns: [], unassignedBanners: [], totals: { shows: 0, clicks: 0, spent: 0 }, updatedAt: null });
+    // ключи при этом новые, строка подключения жива
+    expect(await accounts.credsFor('u1')).toEqual({ clientId: 'c2', clientSecret: 's2' });
+    expect((await accounts.statusFor('u1')).cabinetName).toBe('Другой кабинет');
+    expect(await count('vk_user_ads_stats', 'u2')).toBeGreaterThan(0);
+    expect(await count('vk_user_ads_meta', 'u2')).toBeGreaterThan(0);
+    // и следующая выгрузка наполняет уже новый кабинет
+    expect(await stats.refreshFor('u1')).toEqual({ stored: 1 });
+  });
+
   it('строки в базе есть, кабинета нет — сводка пуста (гонку закрывает гейт в чтении)', async () => {
     // Выгрузка могла успеть вставить строки в узкое окно между проверкой и коммитом forget.
     await connect('u1');

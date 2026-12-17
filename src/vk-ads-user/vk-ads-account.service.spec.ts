@@ -1,6 +1,6 @@
 import { ConfigService } from '@nestjs/config';
 import { SecretsService } from '../products/secrets.service';
-import { VkAdsAccountService } from './vk-ads-account.service';
+import { VkAdsAccountService, VkAdsDecryptError } from './vk-ads-account.service';
 
 const KEY = 'ab'.repeat(32);
 const CREDS = { clientId: 'cid-12345', clientSecret: 'S3CR3T-never-in-db' };
@@ -15,7 +15,7 @@ function fakePg() {
   const query = jest.fn(async (sql: string, params: any[] = []) => {
     calls.push({ sql, params });
     const s = sql.trim().toUpperCase();
-    if (s.startsWith('INSERT')) {
+    if (s.startsWith('INSERT') || (s.startsWith('WITH') && s.includes('INSERT INTO VK_ADS_ACCOUNTS'))) {
       const [uid, box, name] = params;
       rows.set(uid, { user_id: uid, secrets_encrypted: box, cabinet_name: name, checked_at: null, last_error: null, created_at: rows.size });
       return { rows: [] };
@@ -47,6 +47,27 @@ function setup() {
 }
 
 describe('VkAdsAccountService', () => {
+  it('save чистит цифры и названия прежнего кабинета (CTE с DELETE по user_id), чтобы не складывать два кабинета', async () => {
+    const { svc, calls } = setup();
+    await svc.save('u1', CREDS, 'Второй кабинет');
+    const sql = calls.map((c) => c.sql).join('\n');
+    expect(sql).toMatch(/DELETE FROM vk_user_ads_stats WHERE user_id = \$1/);
+    expect(sql).toMatch(/DELETE FROM vk_user_ads_meta WHERE user_id = \$1/);
+    // и всё это — одним запросом с записью ключей: нет окна «ключи новые, цифры старые»
+    const save = calls.find((c) => /INSERT INTO vk_ads_accounts/.test(c.sql))!;
+    expect(save.sql).toMatch(/DELETE FROM vk_user_ads_stats/);
+    expect(save.params[0]).toBe('u1');
+  });
+
+  it('битая коробка (ротация PRODUCT_SECRETS_KEY) — VkAdsDecryptError без ключей и текста исходной ошибки', async () => {
+    const { svc, rows } = setup();
+    await svc.save('u1', CREDS, null);
+    rows.get('u1').secrets_encrypted = Buffer.from('garbage-not-a-box');
+    const e: any = await svc.credsFor('u1').then(() => null, (x) => x);
+    expect(e).toBeInstanceOf(VkAdsDecryptError);
+    expect(JSON.stringify([e.message, e.stack])).not.toContain(CREDS.clientSecret);
+  });
+
   it('сохранённые ключи читаются обратно', async () => {
     const { svc } = setup();
     await svc.save('u1', CREDS, 'Кабинет');

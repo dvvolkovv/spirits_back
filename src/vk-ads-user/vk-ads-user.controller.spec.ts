@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { Logger } from '@nestjs/common';
 import { BadRequestException, RequestMethod, UnauthorizedException } from '@nestjs/common';
 import { GUARDS_METADATA, HTTP_CODE_METADATA, METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 import { JwtGuard } from '../common/guards/jwt.guard';
@@ -50,6 +51,17 @@ describe('VkAdsUserController', () => {
     expect(calls).toEqual(['verify', 'save', 'markChecked']);
     expect(accounts.markChecked).toHaveBeenCalledWith('user-1', true, null);
     expect(r).toEqual({ connected: true, cabinetName: 'Кабинет' });
+  });
+
+  it('markChecked упал после удачного save — подключение удалось: ответ 200, сбой в журнале', async () => {
+    const { ctrl, accounts } = make();
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    accounts.markChecked.mockRejectedValueOnce(new Error('db down'));
+    await expect(ctrl.connect(U, body)).resolves.toEqual({ connected: true, cabinetName: 'Кабинет' });
+    expect(accounts.save).toHaveBeenCalled();
+    expect(warn).toHaveBeenCalled();
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('СЕКРЕТ-ЗНАЧЕНИЕ');
+    warn.mockRestore();
   });
 
   it('verify упал — save не звался', async () => {
