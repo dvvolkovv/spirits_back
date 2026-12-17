@@ -1,0 +1,154 @@
+import { ConfigService } from '@nestjs/config';
+import { SecretsService } from '../products/secrets.service';
+import { VkAdsAccountService } from './vk-ads-account.service';
+
+const KEY = 'ab'.repeat(32);
+const CREDS = { clientId: 'cid-12345', clientSecret: 'S3CR3T-never-in-db' };
+
+/**
+ * Поддельный pg: таблица в памяти, различает запросы по первому слову.
+ * Настоящий SecretsService — иначе тест шифрования проверял бы заглушку.
+ */
+function fakePg() {
+  const rows = new Map<string, any>();
+  const calls: Array<{ sql: string; params: any[] }> = [];
+  const query = jest.fn(async (sql: string, params: any[] = []) => {
+    calls.push({ sql, params });
+    const s = sql.trim().toUpperCase();
+    if (s.startsWith('INSERT')) {
+      const [uid, box, name] = params;
+      rows.set(uid, { user_id: uid, secrets_encrypted: box, cabinet_name: name, checked_at: null, last_error: null, created_at: rows.size });
+      return { rows: [] };
+    }
+    if (s.startsWith('UPDATE')) {
+      const [uid, err] = params;
+      const r = rows.get(uid);
+      if (r) { r.checked_at = '2026-12-17T00:00:00Z'; r.last_error = err; }
+      return { rows: [] };
+    }
+    if (s.startsWith('DELETE')) { rows.delete(params[0]); return { rows: [] }; }
+    if (s.includes('SECRETS_ENCRYPTED')) {
+      const r = rows.get(params[0]);
+      return { rows: r ? [{ secrets_encrypted: r.secrets_encrypted }] : [] };
+    }
+    if (s.includes('CABINET_NAME')) {
+      const r = rows.get(params[0]);
+      return { rows: r ? [{ cabinet_name: r.cabinet_name, checked_at: r.checked_at, last_error: r.last_error }] : [] };
+    }
+    return { rows: [...rows.values()].map((r) => ({ user_id: r.user_id })) };
+  });
+  return { pg: { query } as any, rows, calls };
+}
+
+function setup() {
+  const f = fakePg();
+  const secrets = new SecretsService({ get: () => KEY } as unknown as ConfigService);
+  return { ...f, secrets, svc: new VkAdsAccountService(f.pg, secrets) };
+}
+
+describe('VkAdsAccountService', () => {
+  it('сохранённые ключи читаются обратно', async () => {
+    const { svc } = setup();
+    await svc.save('u1', CREDS, 'Кабинет');
+    expect(await svc.credsFor('u1')).toEqual(CREDS);
+  });
+
+  it('credsFor без строки — null', async () => {
+    expect(await setup().svc.credsFor('nobody')).toBeNull();
+  });
+
+  it('в базу уходит шифртекст, а не ключ', async () => {
+    const { svc, calls } = setup();
+    await svc.save('u1', CREDS, null);
+    for (const c of calls) {
+      for (const p of c.params) {
+        const text = Buffer.isBuffer(p) ? p.toString('latin1') : String(p);
+        expect(text).not.toContain(CREDS.clientSecret);
+        expect(text).not.toContain(CREDS.clientId);
+      }
+    }
+  });
+
+  it('чужой AAD не расшифровывается', async () => {
+    const { svc, rows, secrets } = setup();
+    await svc.save('u1', CREDS, null);
+    const box = rows.get('u1').secrets_encrypted;
+    expect(() => secrets.decrypt(box, 'vk-ads:other')).toThrow();
+    expect(() => secrets.decrypt(box, 'u1')).toThrow();
+    expect(secrets.decrypt(box, 'vk-ads:u1')).toEqual(CREDS);
+  });
+
+  it('коробка другого пользователя в строке — credsFor падает, а не отдаёт чужое', async () => {
+    const { svc, rows } = setup();
+    await svc.save('u1', CREDS, null);
+    await svc.save('u2', { clientId: 'x', clientSecret: 'y' }, null);
+    rows.get('u2').secrets_encrypted = rows.get('u1').secrets_encrypted;
+    await expect(svc.credsFor('u2')).rejects.toThrow();
+  });
+
+  it('ошибка расшифровки не несёт ключей', async () => {
+    const { svc, rows } = setup();
+    await svc.save('u1', CREDS, null);
+    rows.get('u1').secrets_encrypted = Buffer.alloc(60, 1);
+    const err = await svc.credsFor('u1').catch((e) => e);
+    expect(String(err.message)).not.toContain(CREDS.clientSecret);
+  });
+
+  it('statusFor без строки — connected:false, без полей', async () => {
+    expect(await setup().svc.statusFor('nobody')).toEqual({
+      connected: false, cabinetName: null, checkedAt: null, lastError: null,
+    });
+  });
+
+  it('statusFor не отдаёт ни clientId, ни clientSecret', async () => {
+    const { svc } = setup();
+    await svc.save('u1', CREDS, 'Кабинет');
+    const status = await svc.statusFor('u1');
+    expect(status.connected).toBe(true);
+    expect(status.cabinetName).toBe('Кабинет');
+    const dump = JSON.stringify(Object.values(status));
+    expect(dump).not.toContain(CREDS.clientSecret);
+    expect(dump).not.toContain(CREDS.clientId);
+  });
+
+  it('markChecked пишет результат и ошибку; ok стирает прежнюю ошибку', async () => {
+    const { svc } = setup();
+    await svc.save('u1', CREDS, null);
+    await svc.markChecked('u1', false, 'invalid_client');
+    expect((await svc.statusFor('u1')).lastError).toBe('invalid_client');
+    await svc.markChecked('u1', true, null);
+    const st = await svc.statusFor('u1');
+    expect(st.lastError).toBeNull();
+    expect(st.checkedAt).not.toBeNull();
+  });
+
+  it('markChecked без строки не падает и строку не создаёт', async () => {
+    const { svc, rows } = setup();
+    await expect(svc.markChecked('ghost', true, null)).resolves.toBeUndefined();
+    await expect(svc.markChecked('ghost', false, 'x')).resolves.toBeUndefined();
+    expect(rows.size).toBe(0);
+  });
+
+  it('forget стирает строку и повторный forget безвреден', async () => {
+    const { svc } = setup();
+    await svc.save('u1', CREDS, null);
+    await svc.forget('u1');
+    expect(await svc.credsFor('u1')).toBeNull();
+    expect((await svc.statusFor('u1')).connected).toBe(false);
+    await expect(svc.forget('u1')).resolves.toBeUndefined();
+  });
+
+  it('connectedUserIds отдаёт только подключённых', async () => {
+    const { svc } = setup();
+    await svc.save('u1', CREDS, null);
+    await svc.save('u2', CREDS, null);
+    await svc.forget('u1');
+    expect(await svc.connectedUserIds()).toEqual(['u2']);
+  });
+
+  it('migrate исполняет .sql с таблицей vk_ads_accounts', async () => {
+    const { svc, pg } = setup();
+    await svc.migrate();
+    expect(pg.query.mock.calls[0][0]).toContain('vk_ads_accounts');
+  });
+});
