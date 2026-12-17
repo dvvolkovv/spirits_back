@@ -107,6 +107,40 @@ describe('VkAdsClient', () => {
     await expect(new VkAdsClient(CREDS).verify()).resolves.toEqual({ ok: false, reason: 'unavailable' });
   });
 
+  it('token_limit_exceeded и после чистки — unavailable, а не bad_key', async () => {
+    mocked.post
+      .mockRejectedValueOnce(axiosError(400, { error: 'token_limit_exceeded' }))
+      .mockResolvedValueOnce({ data: {} }) // token/delete.json
+      .mockRejectedValueOnce(axiosError(400, { error: 'token_limit_exceeded' }));
+    await expect(new VkAdsClient(CREDS).verify()).resolves.toEqual({ ok: false, reason: 'unavailable' });
+    expect(mocked.get).not.toHaveBeenCalled();
+  });
+
+  it('параллельные get() на холодном кэше — выпуск токена ровно один', async () => {
+    let release: (v: any) => void = () => undefined;
+    mocked.post.mockImplementation(() => new Promise((res) => { release = res; }));
+    mocked.get.mockResolvedValue({ data: { ok: 1 } });
+    const c = new VkAdsClient(CREDS);
+    const all = Promise.all([c.get('/a.json'), c.get('/b.json'), c.get('/c.json')]);
+    await new Promise((r) => setImmediate(r));
+    release(tokenOk());
+    await all;
+    expect(mocked.post).toHaveBeenCalledTimes(1);
+    expect(mocked.get).toHaveBeenCalledTimes(3);
+  });
+
+  it('параллельные 401 — один перевыпуск на всех', async () => {
+    mocked.post.mockResolvedValueOnce(tokenOk('old')).mockResolvedValueOnce(tokenOk('new'));
+    mocked.get.mockImplementation(async (_u: string, cfg: any) => {
+      if (cfg.headers.Authorization === 'Bearer old') throw axiosError(401);
+      return { data: { ok: 1 } };
+    });
+    const c = new VkAdsClient(CREDS);
+    await c.get('/warm.json').catch(() => undefined); // греем кэш токеном old
+    await Promise.all([c.get('/a.json'), c.get('/b.json'), c.get('/c.json')]);
+    expect(mocked.post).toHaveBeenCalledTimes(2);
+  });
+
   it('ключи не попадают в текст брошенной ошибки и в логи', async () => {
     const logs: string[] = [];
     const spies = (['log', 'warn', 'error', 'debug', 'verbose'] as const).map((m) =>
@@ -156,6 +190,7 @@ describe('vkErrorReason', () => {
   it('разбор причин', () => {
     expect(vkErrorReason(401, {})).toBe('bad_key');
     expect(vkErrorReason(400, { error: 'invalid_client' })).toBe('bad_key');
+    expect(vkErrorReason(400, { error: 'token_limit_exceeded' })).toBe('unavailable');
     expect(vkErrorReason(403, {})).toBe('no_rights');
     expect(vkErrorReason(429, {})).toBe('unavailable');
     expect(vkErrorReason(500, {})).toBe('unavailable');
