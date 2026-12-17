@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Delete, Get, HttpCode, Post, Query, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, HttpCode, Logger, Post, Query, UseGuards } from '@nestjs/common';
 import { CurrentUser } from '../common/decorators/user.decorator';
 import { JwtGuard } from '../common/guards/jwt.guard';
 import { VkAdsAccountService, VkAdsFailureReason } from './vk-ads-account.service';
@@ -39,6 +39,8 @@ function refuse(reason: VkAdsFailureReason): never {
 @Controller('vk-ads')
 @UseGuards(JwtGuard)
 export class VkAdsUserController {
+  private readonly log = new Logger(VkAdsUserController.name);
+
   constructor(
     private readonly accounts: VkAdsAccountService,
     private readonly stats: VkAdsUserStatsService,
@@ -67,7 +69,13 @@ export class VkAdsUserController {
 
     await this.accounts.save(u.userId, { clientId, clientSecret }, res.cabinetName);
     // После save: он обнуляет checked_at, а на экране «когда проверяли» должно быть заполнено.
-    await this.accounts.markChecked(u.userId, true, null);
+    // Отметка — украшение: ключи уже сохранены, и ради неё нельзя рушить успешный ответ.
+    // Текст ошибки не пишем: что бы ни бросила база, ключей в нём быть не должно, но и пользы нет.
+    try {
+      await this.accounts.markChecked(u.userId, true, null);
+    } catch {
+      this.log.warn('vk-ads-user: кабинет подключён, но отметку «проверено» записать не удалось');
+    }
     return { connected: true, cabinetName: res.cabinetName };
   }
 

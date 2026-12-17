@@ -3,7 +3,7 @@ import { Cron } from '@nestjs/schedule';
 import * as fs from 'fs';
 import * as path from 'path';
 import { PgService } from '../common/services/pg.service';
-import { VkAdsAccountService, VkAdsCreds, VkAdsFailureReason } from './vk-ads-account.service';
+import { VkAdsAccountService, VkAdsCreds, VkAdsDecryptError, VkAdsFailureReason } from './vk-ads-account.service';
 import { VkAdsClient, VkAdsError } from './vk-ads.client';
 
 export type UserAdsBanner = { bannerId: number; name: string; state: string; shows: number; clicks: number; spent: number };
@@ -155,7 +155,7 @@ export class VkAdsUserStatsService {
           for (const row of it.rows ?? []) {
             const b = row.base || row;
             sd.push(row.date); sb.push(bid); sp.push(planOf.get(bid) ?? null);
-            ss.push(Number(b.shows) || 0); sc.push(Number(b.clicks) || 0); sm.push(String(Number(b.spent) || 0));
+            ss.push(Number(b.shows) || 0); sc.push(Number(b.clicks) || 0); sm.push(this.spentOf(b.spent));
           }
         }
       }
@@ -208,17 +208,33 @@ export class VkAdsUserStatsService {
       return { stored: sd.length };
     } catch (e: any) {
       if (e instanceof VkAdsError) return this.failed(userId, e.reason, e.status);
+      // Ключи не расшифровываются (ротация общего ключа, порча): VK тут ни при чём, и
+      // «попробуем снова автоматически» не поможет — только повторное подключение, то есть bad_key.
+      if (e instanceof VkAdsDecryptError) return this.failed(userId, 'bad_key', null, 'сохранённые ключи не расшифровываются');
       // Ошибка базы или иная: текст не логируем, наружу — только «недоступно».
       return this.failed(userId, 'unavailable', null);
     }
   }
 
-  private async failed(userId: string, reason: VkAdsFailureReason, status: number | null) {
+  /**
+   * Расход из ответа VK — это деньги на экране: непустое значение, которое не
+   * превратилось в число («1 234,56», «1,234.56»), нельзя молча записать нулём.
+   * Пишем нулём по-прежнему (формат VK нам неизвестен точнее), но громко.
+   */
+  private spentOf(raw: unknown): string {
+    if (raw == null || (typeof raw === 'string' && raw.trim() === '')) return '0';
+    const n = Number(raw);
+    if (Number.isFinite(n)) return String(n);
+    this.log.warn(`vk-ads-user: расход (spent) в неожиданном виде, записан как 0: «${String(raw).slice(0, 40)}»`);
+    return '0';
+  }
+
+  private async failed(userId: string, reason: VkAdsFailureReason, status: number | null, note?: string) {
     await this.accounts.markChecked(userId, false, reason).catch(() => undefined);
     if (this.lastFailure.get(userId) !== reason) {
       this.lastFailure.set(userId, reason);
       // Без userId (у телефонных аккаунтов это номер) и без текста чужой ошибки.
-      this.log.warn(`vk-ads-user: выгрузка не удалась — ${reason} (HTTP ${status ?? 'нет ответа'})`);
+      this.log.warn(`vk-ads-user: выгрузка не удалась — ${reason} (${note ?? `HTTP ${status ?? 'нет ответа'}`})`);
     }
     return { error: reason } as const;
   }

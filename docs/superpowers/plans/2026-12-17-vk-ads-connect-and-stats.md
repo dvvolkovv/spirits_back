@@ -60,7 +60,7 @@ Tailwind (`spirits_front`).
   - `type VkAdsCreds = { clientId: string; clientSecret: string }`
   - `VkAdsAccountService.save(userId: string, creds: VkAdsCreds, cabinetName: string | null): Promise<void>`
   - `VkAdsAccountService.credsFor(userId: string): Promise<VkAdsCreds | null>`
-  - `VkAdsAccountService.statusFor(userId: string): Promise<{ connected: boolean; cabinetName: string | null; checkedAt: string | null; lastError: string | null }>`
+  - `VkAdsAccountService.statusFor(userId: string): Promise<{ connected: boolean; cabinetName: string | null; checkedAt: string | null; lastReason: VkAdsFailureReason | null }>`
   - `VkAdsAccountService.markChecked(userId: string, ok: boolean, error: string | null): Promise<void>`
   - `VkAdsAccountService.forget(userId: string): Promise<void>`
   - `VkAdsAccountService.connectedUserIds(): Promise<string[]>`
@@ -134,7 +134,7 @@ it('ключи не попадают в текстброшенной ошибк�
 - Consumes: `VkAdsAccountService` (задача 1), `VkAdsClient` (задача 2).
 - Produces (все под `JwtGuard`, пользователь — из токена, аргумента `userId` нет):
   - `POST /webhook/vk-ads/connect` `{ clientId, clientSecret }` → `200 { connected: true, cabinetName }` | `400 { error: 'bad_key' | 'no_rights' | 'unavailable', message }`
-  - `GET  /webhook/vk-ads/account` → `{ connected, cabinetName, checkedAt, lastError }`
+  - `GET  /webhook/vk-ads/account` → `{ connected, cabinetName, checkedAt, lastReason }`
   - `DELETE /webhook/vk-ads/account` → `204`
 
 Тексты ошибок человеку (ровно эти строки):

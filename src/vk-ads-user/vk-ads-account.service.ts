@@ -25,6 +25,19 @@ export type VkAdsStatus = {
 };
 
 /**
+ * Коробку с ключами не удалось расшифровать (ротация PRODUCT_SECRETS_KEY, порча
+ * строки). Отдельный тип, чтобы отличать это от сбоя базы или VK: помочь тут может
+ * только повторное подключение. Текст исходной ошибки не сохраняем: ему нечего
+ * делать в журнале, а ключей в нём нет, но и пользы нет.
+ */
+export class VkAdsDecryptError extends Error {
+  constructor() {
+    super('vk-ads: не удалось расшифровать сохранённые ключи');
+    this.name = 'VkAdsDecryptError';
+  }
+}
+
+/**
  * Подключённый рекламный кабинет пользователя: ключи лежат только шифртекстом.
  *
  * AAD = `vk-ads:<userId>`, а не голый userId: ключ шифрования (PRODUCT_SECRETS_KEY)
@@ -34,7 +47,7 @@ export type VkAdsStatus = {
  * отдать чужие ключи.
  *
  * Ключи наружу не уходят нигде, кроме credsFor: ни в статус, ни в тексты ошибок
- * (ошибка расшифровки пробрасывается как есть — в ней нет ни ключей, ни коробки);
+ * (ошибка расшифровки заменяется на VkAdsDecryptError без исходного текста);
  * причина отказа — закрытый код VkAdsFailureReason.
  */
 @Injectable()
@@ -66,8 +79,14 @@ export class VkAdsAccountService {
       this.aad(userId),
     );
     // Новые ключи — новая история проверки: старая ошибка к ним не относится.
+    // Цифры и названия кампаний прежнего кабинета стираются тем же запросом, что и
+    // запись ключей: человек мог подключить ДРУГОЙ кабинет поверх первого, и без
+    // этого до 30 дней видел бы сумму двух кабинетов (завышенный расход). Один
+    // запрос — атомарно, как и в forget(). Следующая выгрузка наполнит новый кабинет.
     await this.pg.query(
-      `INSERT INTO vk_ads_accounts (user_id, secrets_encrypted, cabinet_name)
+      `WITH s AS (DELETE FROM vk_user_ads_stats WHERE user_id = $1),
+            m AS (DELETE FROM vk_user_ads_meta WHERE user_id = $1)
+       INSERT INTO vk_ads_accounts (user_id, secrets_encrypted, cabinet_name)
        VALUES ($1, $2, $3)
        ON CONFLICT (user_id) DO UPDATE
          SET secrets_encrypted = EXCLUDED.secrets_encrypted,
@@ -85,7 +104,12 @@ export class VkAdsAccountService {
       [userId],
     );
     if (!rows[0]) return null;
-    const s = this.secrets.decrypt(rows[0].secrets_encrypted, this.aad(userId));
+    let s: any;
+    try {
+      s = this.secrets.decrypt(rows[0].secrets_encrypted, this.aad(userId));
+    } catch {
+      throw new VkAdsDecryptError();
+    }
     return { clientId: s.clientId, clientSecret: s.clientSecret };
   }
 
