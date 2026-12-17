@@ -131,8 +131,8 @@ describe('VkAdsClient', () => {
 
   it('параллельные 401 — один перевыпуск на всех', async () => {
     mocked.post.mockResolvedValueOnce(tokenOk('old')).mockResolvedValueOnce(tokenOk('new'));
-    mocked.get.mockImplementation(async (_u: string, cfg: any) => {
-      if (cfg.headers.Authorization === 'Bearer old') throw axiosError(401);
+    mocked.get.mockImplementation(async (u: string, cfg: any) => {
+      if (!u.includes('warm') && cfg.headers.Authorization === 'Bearer old') throw axiosError(401);
       return { data: { ok: 1 } };
     });
     const c = new VkAdsClient(CREDS);

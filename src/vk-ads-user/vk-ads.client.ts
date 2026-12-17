@@ -30,6 +30,8 @@ export class VkAdsError extends Error {
  */
 export function vkErrorReason(status: number, body: unknown): VkAdsFailureReason {
   const code = body && typeof body === 'object' ? (body as any).error : undefined;
+  // Лимит токенов — наша перегруженность слотов, а не вина ключей: раньше статуса.
+  if (code === 'token_limit_exceeded') return 'unavailable';
   if (status === 401 || code === 'invalid_client' || code === 'invalid_grant') return 'bad_key';
   if (status === 403) return 'no_rights';
   return 'unavailable';
@@ -48,6 +50,9 @@ export class VkAdsClient {
   private readonly log = new Logger(VkAdsClient.name);
   private token: string | null = null;
   private tokenExp = 0;
+  // Выпуск в полёте: параллельные get() делят один промис, иначе каждый чеканил бы токен
+  // и упирался в лимит VK (token_limit_exceeded).
+  private minting: Promise<string> | null = null;
 
   constructor(private readonly creds: VkAdsCreds) {}
 
@@ -92,7 +97,9 @@ export class VkAdsClient {
       if (e instanceof VkAdsError) throw e;
       const status = statusOf(e);
       // На выпуске токена 400 — это отказ по ключам (invalid_client), а не «сломался VK».
-      const reason: VkAdsFailureReason = status === 400 ? 'bad_key' : vkErrorReason(status, e?.response?.data);
+      const body = e?.response?.data;
+      const reason: VkAdsFailureReason =
+        body?.error === 'token_limit_exceeded' ? 'unavailable' : status === 400 ? 'bad_key' : vkErrorReason(status, body);
       this.log.error(`VK Ads: выпуск токена не удался — ${reason} (HTTP ${status || 'нет ответа'})`);
       throw new VkAdsError(reason, status || null);
     }
@@ -100,7 +107,12 @@ export class VkAdsClient {
 
   private async getToken(force = false): Promise<string> {
     if (!force && this.token && Date.now() < this.tokenExp) return this.token;
-    return this.mintToken();
+    if (!this.minting) {
+      this.minting = this.mintToken().finally(() => {
+        this.minting = null;
+      });
+    }
+    return this.minting;
   }
 
   private async fetch(path: string, token: string): Promise<any> {
@@ -116,7 +128,8 @@ export class VkAdsClient {
       } catch (e: any) {
         // Токен могли отозвать (в т.ч. чужой delete-all): один перевыпуск и один повтор.
         if (statusOf(e) !== 401) throw e;
-        token = await this.getToken(true);
+        // Если соседний запрос уже перевыпустил токен, берём его, а не чеканим ещё один.
+        token = this.token && this.token !== token && Date.now() < this.tokenExp ? this.token : await this.getToken(true);
         return await this.fetch(path, token);
       }
     } catch (e: any) {
