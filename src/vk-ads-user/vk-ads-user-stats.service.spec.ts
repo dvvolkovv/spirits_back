@@ -1,0 +1,212 @@
+import { VkAdsError } from './vk-ads.client';
+import { VkAdsUserStatsService } from './vk-ads-user-stats.service';
+
+const TODAY = new Date().toISOString().slice(0, 10);
+
+/**
+ * Поддельный pg в памяти. Запросы различаются ИМЕНОВАННЫМИ МАРКЕРАМИ в SQL
+ * комментариями-метками вида vk-user-stats:имя внутри SQL, а не первым словом: похожий будущий запрос иначе
+ * уехал бы не в ту ветку и дал зелёный тест на сломанном коде. Неизвестный
+ * маркер — исключение. Условие `user_id = $1` фейк применяет, только если оно
+ * есть в тексте SQL: снятая из WHERE проверка владельца тут же краснит тест.
+ */
+function fakePg() {
+  const stats = new Map<string, any>();
+  const meta = new Map<string, any>();
+  const query = jest.fn(async (sql: string, p: any[] = []) => {
+    const m = /vk-user-stats:([a-z-]+)/.exec(sql)?.[1];
+    const scoped = /user_id\s*=\s*\$1/.test(sql);
+    switch (m) {
+      case 'upsert-stats': {
+        const [uid, dates, bids, plans, shows, clicks, spent] = p;
+        dates.forEach((d: string, i: number) =>
+          stats.set(`${uid}|${d}|${bids[i]}`, { user_id: uid, date: d, banner_id: bids[i], ad_plan_id: plans[i], shows: shows[i], clicks: clicks[i], spent: spent[i], fetched_at: new Date('2026-12-17T10:00:00Z') }));
+        return { rows: [] };
+      }
+      case 'upsert-meta': {
+        const [uid, kinds, ids, plans, names, states] = p;
+        kinds.forEach((k: string, i: number) =>
+          meta.set(`${uid}|${k}|${ids[i]}`, { user_id: uid, kind: k, id: ids[i], plan_id: plans[i], name: names[i], state: states[i] }));
+        return { rows: [] };
+      }
+      case 'prune-meta': {
+        const [uid, kinds, ids] = p;
+        const keep = new Set(kinds.map((k: string, i: number) => `${uid}|${k}|${ids[i]}`));
+        for (const k of [...meta.keys()]) if (k.startsWith(`${uid}|`) && !keep.has(k)) meta.delete(k);
+        return { rows: [] };
+      }
+      case 'dash-meta':
+        return { rows: [...meta.values()].filter((r) => !scoped || r.user_id === p[0]) };
+      case 'dash-sums': {
+        const days = Number(p[1]);
+        const from = new Date(Date.now() - days * 86400_000).toISOString().slice(0, 10);
+        const agg = new Map<string, any>();
+        for (const r of stats.values()) {
+          if (scoped && r.user_id !== p[0]) continue;
+          if (r.date < from) continue;
+          const k = `${r.user_id}|${r.banner_id}`;
+          const a = agg.get(k) ?? { banner_id: r.banner_id, ad_plan_id: r.ad_plan_id, shows: 0, clicks: 0, spent: 0 };
+          a.shows += r.shows; a.clicks += r.clicks; a.spent += Number(r.spent);
+          agg.set(k, a);
+        }
+        return { rows: [...agg.values()].map((a) => ({ ...a, spent: a.spent.toFixed(2) })) };
+      }
+      case 'dash-fetched': {
+        const ts = [...stats.values()].filter((r) => !scoped || r.user_id === p[0]).map((r) => r.fetched_at.getTime());
+        return { rows: [{ last: ts.length ? new Date(Math.max(...ts)) : null }] };
+      }
+      default:
+        throw new Error(`fakePg: неизвестный запрос ${sql.slice(0, 60)}`);
+    }
+  });
+  return { pg: { query } as any, stats, meta };
+}
+
+type VkData = { plans?: any[]; banners?: any[]; stat?: any[] };
+function vkClient(d: VkData | Error) {
+  return {
+    get: jest.fn(async (path: string) => {
+      if (d instanceof Error) throw d;
+      if (path.includes('/ad_plans.json')) return { items: d.plans ?? [] };
+      if (path.includes('/banners.json')) return { items: d.banners ?? [] };
+      if (path.includes('/statistics/banners/day.json')) return { items: d.stat ?? [] };
+      throw new Error(`неожиданный путь ${path}`);
+    }),
+  };
+}
+
+const DATA: VkData = {
+  plans: [{ id: 10, name: 'Кампания А', status: 'active', delivery: 'delivering' }],
+  banners: [{ id: 100, name: 'Объявление 1', ad_plan_id: 10, status: 'active', delivery: 'delivering' }],
+  stat: [{ id: 100, rows: [{ date: TODAY, base: { shows: '1000', clicks: '50', spent: '120.50' } }] }],
+};
+
+function setup(ids: string[] = ['u1'], clients: Record<string, any> = {}) {
+  const f = fakePg();
+  const accounts = {
+    connectedUserIds: jest.fn(async () => ids),
+    credsFor: jest.fn(async (u: string) => ({ clientId: `c-${u}`, clientSecret: `s-${u}` })),
+    markChecked: jest.fn(async () => undefined),
+  };
+  const svc = new VkAdsUserStatsService(f.pg, accounts as any);
+  (svc as any).makeClient = (creds: any) => clients[creds.clientId.slice(2)];
+  (svc as any).log = { warn: jest.fn(), error: jest.fn(), log: jest.fn() };
+  return { ...f, accounts, svc };
+}
+
+describe('VkAdsUserStatsService', () => {
+  it('refreshFor складывает цифры с user_id владельца', async () => {
+    const { svc, stats, accounts } = setup(['u1'], { u1: vkClient(DATA) });
+    expect(await svc.refreshFor('u1')).toEqual({ stored: 1 });
+    const row = [...stats.values()][0];
+    expect(row).toMatchObject({ user_id: 'u1', banner_id: 100, ad_plan_id: 10, shows: 1000, clicks: 50 });
+    expect(Number(row.spent)).toBe(120.5);
+    expect(accounts.markChecked).toHaveBeenCalledWith('u1', true, null);
+  });
+
+  it.each([
+    ['429', new VkAdsError('unavailable', 429)],
+    ['5xx', new VkAdsError('unavailable', 503)],
+    ['таймаут', new VkAdsError('unavailable', null)],
+  ])('%s от VK — unavailable, прежние строки на месте', async (_n, err) => {
+    const ok = vkClient(DATA);
+    const { svc, stats, meta, accounts } = setup(['u1'], { u1: ok });
+    await svc.refreshFor('u1');
+    const before = JSON.stringify([...stats.values()]) + JSON.stringify([...meta.values()]);
+    (svc as any).makeClient = () => vkClient(err);
+    expect(await svc.refreshFor('u1')).toEqual({ error: 'unavailable' });
+    expect(JSON.stringify([...stats.values()]) + JSON.stringify([...meta.values()])).toBe(before);
+    expect(accounts.markChecked).toHaveBeenLastCalledWith('u1', false, 'unavailable');
+  });
+
+  it('отказ по сохранённым ключам отмечается в строке: markChecked(false, причина)', async () => {
+    const { svc, accounts } = setup(['u1'], { u1: vkClient(new VkAdsError('bad_key', 401)) });
+    expect(await svc.refreshFor('u1')).toEqual({ error: 'bad_key' });
+    expect(accounts.markChecked).toHaveBeenCalledWith('u1', false, 'bad_key');
+  });
+
+  it('нет строки подключения (forget между списком и обходом) — не падает, ничего не пишет', async () => {
+    const { svc, accounts, stats } = setup(['u1'], { u1: vkClient(DATA) });
+    accounts.credsFor.mockResolvedValueOnce(null as any);
+    expect(await svc.refreshFor('u1')).toEqual({ stored: 0 });
+    expect(stats.size).toBe(0);
+    expect(accounts.markChecked).not.toHaveBeenCalled();
+  });
+
+  it('любая иная ошибка (не VkAdsError) — unavailable, без текста наружу', async () => {
+    const { svc } = setup(['u1'], { u1: vkClient(new Error('client_secret=LEAK')) });
+    expect(await svc.refreshFor('u1')).toEqual({ error: 'unavailable' });
+    expect(JSON.stringify((svc as any).log.warn.mock.calls)).not.toContain('LEAK');
+  });
+
+  it('часовой тик с двумя подключёнными: сбой первого не мешает второму', async () => {
+    const { svc, stats } = setup(['u1', 'u2'], {
+      u1: vkClient(new VkAdsError('unavailable', 500)),
+      u2: vkClient(DATA),
+    });
+    await expect(svc.hourly()).resolves.toBeUndefined();
+    expect([...stats.values()].map((r) => r.user_id)).toEqual(['u2']);
+  });
+
+  it('тик не падает, даже если connectedUserIds или credsFor бросают', async () => {
+    const { svc, accounts } = setup(['u1', 'u2'], { u2: vkClient(DATA) });
+    accounts.credsFor.mockRejectedValueOnce(new Error('decrypt'));
+    await expect(svc.hourly()).resolves.toBeUndefined();
+    accounts.connectedUserIds.mockRejectedValueOnce(new Error('db'));
+    await expect(svc.hourly()).resolves.toBeUndefined();
+  });
+
+  it('повторный сбой с той же причиной не шумит в журнал', async () => {
+    const { svc } = setup(['u1'], { u1: vkClient(new VkAdsError('unavailable', 429)) });
+    await svc.refreshFor('u1'); await svc.refreshFor('u1'); await svc.refreshFor('u1');
+    expect((svc as any).log.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('dashboardFor отдаёт только свои кампании', async () => {
+    const { svc } = setup(['u1', 'u2'], {
+      u1: vkClient(DATA),
+      u2: vkClient({
+        plans: [{ id: 20, name: 'Чужая', status: 'active' }],
+        banners: [{ id: 200, name: 'Чужое', ad_plan_id: 20, status: 'active' }],
+        stat: [{ id: 200, rows: [{ date: TODAY, base: { shows: 9, clicks: 9, spent: '999' } }] }],
+      }),
+    });
+    await svc.refreshFor('u1'); await svc.refreshFor('u2');
+    const d = await svc.dashboardFor('u1');
+    expect(d.campaigns.map((c) => c.planId)).toEqual([10]);
+    expect(JSON.stringify(d)).not.toContain('Чужая');
+    expect(d.totals).toEqual({ shows: 1000, clicks: 50, spent: 120.5 });
+  });
+
+  it('состояния считаются правилами planState/bannerState: blocked = paused', async () => {
+    const { svc } = setup(['u1'], { u1: vkClient({
+      plans: [{ id: 1, name: 'P', status: 'blocked' }, { id: 2, name: 'Q', status: 'active', date_end: '2000-01-01' }],
+      banners: [{ id: 5, ad_plan_id: 1, name: 'B', status: 'active', moderation_status: 'pending' }],
+      stat: [],
+    }) });
+    await svc.refreshFor('u1');
+    const d = await svc.dashboardFor('u1');
+    expect(d.campaigns.find((c) => c.planId === 1)!.state).toBe('paused');
+    expect(d.campaigns.find((c) => c.planId === 2)!.state).toBe('finished');
+    expect(d.campaigns.find((c) => c.planId === 1)!.banners[0].state).toBe('moderation');
+  });
+
+  it('ctr и cpc считаются; при нуле показов/кликов — null', async () => {
+    const { svc } = setup(['u1'], { u1: vkClient(DATA) });
+    await svc.refreshFor('u1');
+    const c = (await svc.dashboardFor('u1')).campaigns[0];
+    expect(c.ctr).toBe(5);
+    expect(c.cpc).toBe(2.41);
+    const e = setup(['u1'], { u1: vkClient({ plans: DATA.plans, banners: DATA.banners, stat: [] }) });
+    await e.svc.refreshFor('u1');
+    const z = (await e.svc.dashboardFor('u1')).campaigns[0];
+    expect([z.ctr, z.cpc, z.shows]).toEqual([null, null, 0]);
+  });
+
+  it('пустой кабинет — campaigns:[] и updatedAt:null, без падения', async () => {
+    const { svc } = setup(['u1'], { u1: vkClient({}) });
+    expect(await svc.dashboardFor('u1')).toEqual({ campaigns: [], totals: { shows: 0, clicks: 0, spent: 0 }, updatedAt: null });
+    await svc.refreshFor('u1');
+    expect((await svc.dashboardFor('u1')).campaigns).toEqual([]);
+  });
+});
