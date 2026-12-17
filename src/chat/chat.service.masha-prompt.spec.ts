@@ -134,7 +134,7 @@ describe('системный промпт Маши', () => {
       const flat = (await mashaSystemPrompt()).system.replace(/\s+/g, ' ');
 
       expect(flat).toMatch(/Картинки и видео ты в этом чате не генерируешь/);
-      expect(flat).toMatch(/«Генератор изображений» или «Видео»/);
+      expect(flat).toMatch(/вкладки «Изображения» и «Видео» в разделе «Студия»/);
       expect(flat).toMatch(/переключиться на другого ассистента/);
     });
 

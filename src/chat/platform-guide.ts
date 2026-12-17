@@ -144,8 +144,8 @@ export function platformSections(lang: string, opts: { store?: boolean } = {}): 
       `встречи в Zoom, в «${l.settings}» подключается «${l.zoom}»${u('zoom')}.`,
     `• «${l.networking}»${u('networking')} — поиск людей по ценностям и навыкам, проверка совместимости, ` +
       'запросы на общение и чаты с другими пользователями.',
-    `• «${l.imageGen}»${u('imageGen')} и «${l.video}»${u('video')} — отдельные разделы для картинок и роликов.`,
-    `• «${l.studio}»${u('studio')}: «${l.studioAgents}» — свои ассистенты со своими инструкциями; ` +
+    `• «${l.studio}»${u('studio')}: «${l.imageGen}»${u('imageGen')} — картинки и баннеры, «${l.video}»${u('video')} — ролики; ` +
+      `«${l.studioAgents}»${u('studioAgents')} — свои ассистенты со своими инструкциями; ` +
       `«${l.studioBots}»${u('studioBots')} — бот с ассистентом для Telegram-группы пользователя; ` +
       `«${l.studioProducts}»${u('studioProducts')} — свой сайт или Telegram-бот, который Linkeon размещает ` +
       'и дорабатывает по просьбам обычными словами. Создать, удалить или вернуть продукт можно и попросив ассистента в чате.',

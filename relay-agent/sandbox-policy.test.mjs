@@ -28,6 +28,11 @@ const EXPECTED_ALLOWED_DOMAINS = [
   'image.pollinations.ai',
   'fonts.google.com',
   'fonts.gstatic.com',
+  // Настоящие фото для презентаций (решение владельца 16.12.2026): поиск по
+  // API Commons, файлы — с upload/thumb (thumburl отдаёт thumb.wikimedia.org).
+  'commons.wikimedia.org',
+  'upload.wikimedia.org',
+  'thumb.wikimedia.org',
 ];
 const PROXY_ENV_KEYS = ['http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY', 'no_proxy', 'NO_PROXY'];
 

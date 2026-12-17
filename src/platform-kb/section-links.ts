@@ -39,9 +39,12 @@ export const CABINET_ORIGIN = 'https://my.linkeon.io';
 export const SECTION_PATHS = {
   chat: '/chat',
   networking: '/search',
-  imageGen: '/image-gen',
-  video: '/video',
   studio: '/studio',
+  // Генераторы — вкладки Студии с 16.12.2026 (прежние /image-gen и /video
+  // кабинет переадресует, но давать их незачем).
+  imageGen: '/studio?tab=images',
+  video: '/studio?tab=video',
+  studioAgents: '/studio?tab=agents',
   studioBots: '/studio?tab=bots',
   studioProducts: '/studio?tab=products',
   profile: '/profile',
