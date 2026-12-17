@@ -3,7 +3,7 @@
 
 import type { SUPPORTED_LANGUAGES } from '../common/services/language.service';
 
-export const KB_LABEL_KEYS = ["chat","listen","voiceInput","fresh","clearChat","files","call","meetingJoin","networking","imageGen","redraw","video","studio","studioAgents","studioBots","studioProducts","profile","business","settings","automaticProfiling","discoverable","calendars","push","voices","android","partners","invite","help","support","zoom","routines","loginMethods","sectionPersonal","sectionBusiness","sectionGrowth","sectionMine","onboardingStart","uploadTitle","filesMedia","filesDocs","askCustom","askSubmit","sendAnyway","hangUp","callCard","meetingLeave","meetingOn","zoomConnect","searchPeople","compat","requests","peerChats","requestChat","requestContact","accept","decline","report","block","contactVisibility","visPublic","visMatch","visPrivate","contactRequests","modeImage","modeBanner","imgFormat","makeVideo","upload","videoCreate","myVideos","ownVoice","videoFormat","videoRes","videoLength","portraitPhotos","fromMyImages","uploadVoice","voicePreview","voiceDefault","tgGenLink","tgOpen","tgCheckBind","tgWhen","tgStrict","tgSmart","tgAlways","tgVoice","tgSubmit","tgReconnect","tgPrivate","prodNew","prodSite","prodBot","prodToken","prodSecrets","prodAsk","prodHistory","prodRevert","prodDomain","prodAttach","prodCheck","prodDetach","prodSleeping","prodFailed","prodRetry","prodWhy","writeSupport","edit","save","bizAddMore","calYandex","calOutlook","calIcs","talerid","taleridConnect","connect","routineEnergy","routineTest","pushTest","tokensNav","spending","topup","coupon","couponActivate","buy","receiptEmail","payCard","payCrypto","topupHistory","payoutTokens","withdrawMoney","link","unlink","mergeAccounts","language","logout","deleteAccount","deleteForever","account","loginPhone","apkDownload","tmaDay","tmaWallet","helpGuide","helpFaq","newTicket"] as const;
+export const KB_LABEL_KEYS = ["chat","listen","voiceInput","fresh","clearChat","files","call","meetingJoin","networking","imageGen","redraw","video","studio","studioAgents","studioBots","studioProducts","profile","business","settings","automaticProfiling","discoverable","calendars","push","voices","android","partners","ads","adsConnect","adsDisconnect","invite","help","support","zoom","routines","loginMethods","sectionPersonal","sectionBusiness","sectionGrowth","sectionMine","onboardingStart","uploadTitle","filesMedia","filesDocs","askCustom","askSubmit","sendAnyway","hangUp","callCard","meetingLeave","meetingOn","zoomConnect","searchPeople","compat","requests","peerChats","requestChat","requestContact","accept","decline","report","block","contactVisibility","visPublic","visMatch","visPrivate","contactRequests","modeImage","modeBanner","imgFormat","makeVideo","upload","videoCreate","myVideos","ownVoice","videoFormat","videoRes","videoLength","portraitPhotos","fromMyImages","uploadVoice","voicePreview","voiceDefault","tgGenLink","tgOpen","tgCheckBind","tgWhen","tgStrict","tgSmart","tgAlways","tgVoice","tgSubmit","tgReconnect","tgPrivate","prodNew","prodSite","prodBot","prodToken","prodSecrets","prodAsk","prodHistory","prodRevert","prodDomain","prodAttach","prodCheck","prodDetach","prodSleeping","prodFailed","prodRetry","prodWhy","writeSupport","edit","save","bizAddMore","calYandex","calOutlook","calIcs","talerid","taleridConnect","connect","routineEnergy","routineTest","pushTest","tokensNav","spending","topup","coupon","couponActivate","buy","receiptEmail","payCard","payCrypto","topupHistory","payoutTokens","withdrawMoney","link","unlink","mergeAccounts","language","logout","deleteAccount","deleteForever","account","loginPhone","apkDownload","tmaDay","tmaWallet","helpGuide","helpFaq","newTicket"] as const;
 export type KbLabelKey = (typeof KB_LABEL_KEYS)[number];
 
 export const KB_LABELS: Record<(typeof SUPPORTED_LANGUAGES)[number], Record<KbLabelKey, string>> = {
@@ -34,6 +34,9 @@ export const KB_LABELS: Record<(typeof SUPPORTED_LANGUAGES)[number], Record<KbLa
     voices: "Голоса ассистентов",
     android: "Мобильное приложение",
     partners: "Партнёры",
+    ads: "Реклама",
+    adsConnect: "Подключить",
+    adsDisconnect: "Отключить",
     invite: "Пригласи друга",
     help: "Помощь",
     support: "Связаться с поддержкой",
@@ -182,6 +185,9 @@ export const KB_LABELS: Record<(typeof SUPPORTED_LANGUAGES)[number], Record<KbLa
     voices: "Assistant voices",
     android: "Mobile app",
     partners: "Partners",
+    ads: "Advertising",
+    adsConnect: "Connect",
+    adsDisconnect: "Disconnect",
     invite: "Invite a friend",
     help: "Help",
     support: "Contact support",
@@ -330,6 +336,9 @@ export const KB_LABELS: Record<(typeof SUPPORTED_LANGUAGES)[number], Record<KbLa
     voices: "Voces de los asistentes",
     android: "Aplicación móvil",
     partners: "Partners",
+    ads: "Publicidad",
+    adsConnect: "Conectar",
+    adsDisconnect: "Desconectar",
     invite: "Invita a un amigo",
     help: "Ayuda",
     support: "Contactar con soporte",
@@ -478,6 +487,9 @@ export const KB_LABELS: Record<(typeof SUPPORTED_LANGUAGES)[number], Record<KbLa
     voices: "Stimmen der Assistenten",
     android: "Mobile App",
     partners: "Partner",
+    ads: "Werbung",
+    adsConnect: "Verbinden",
+    adsDisconnect: "Trennen",
     invite: "Lade einen Freund ein",
     help: "Hilfe",
     support: "Support kontaktieren",
@@ -626,6 +638,9 @@ export const KB_LABELS: Record<(typeof SUPPORTED_LANGUAGES)[number], Record<KbLa
     voices: "Voix des assistants",
     android: "Application mobile",
     partners: "Partenaires",
+    ads: "Publicité",
+    adsConnect: "Connecter",
+    adsDisconnect: "Déconnecter",
     invite: "Invite un ami",
     help: "Aide",
     support: "Contacter le support",
@@ -774,6 +789,9 @@ export const KB_LABELS: Record<(typeof SUPPORTED_LANGUAGES)[number], Record<KbLa
     voices: "助手语音",
     android: "移动应用",
     partners: "合伙人",
+    ads: "广告",
+    adsConnect: "连接",
+    adsDisconnect: "断开",
     invite: "邀请好友",
     help: "帮助",
     support: "联系客服",
@@ -922,6 +940,9 @@ export const KB_LABELS: Record<(typeof SUPPORTED_LANGUAGES)[number], Record<KbLa
     voices: "Vozes dos assistentes",
     android: "Aplicação móvel",
     partners: "Parceiros",
+    ads: "Publicidade",
+    adsConnect: "Conectar",
+    adsDisconnect: "Desconectar",
     invite: "Convida um amigo",
     help: "Ajuda",
     support: "Contactar o apoio ao cliente",
