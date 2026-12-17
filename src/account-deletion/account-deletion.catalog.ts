@@ -17,6 +17,7 @@ import { discoverAvatarDeletion } from '../avatar/avatar-account-deletion.adapte
 import { discoverVoiceAvatarDeletion } from '../voice-avatar/voice-account-deletion.adapter';
 import { discoverEventsDeletion } from '../events/events-account-deletion.adapter';
 import { discoverTasksDeletion } from '../tasks/tasks-account-deletion.adapter';
+import { discoverVkAdsDeletion } from '../vk-ads-user/vk-ads-account-deletion.adapter';
 import { discoverSupportDeletion } from '../support/support-account-deletion.adapter';
 import { discoverPeerDeletion } from '../peer/peer-account-deletion.adapter';
 import { discoverContactsDeletion } from '../contacts/contacts-account-deletion.adapter';
@@ -81,6 +82,8 @@ export const DELETION_DISCOVERERS: readonly DeletionDiscoverer[] = [
   // Task 17E: legacy SMM — чистый SQL (доменных сервисов нет), stop+purge
   // на каждую собственную не-official кампанию.
   discoverLegacySmmDeletion,
+  // Рекламный кабинет VK, подключённый человеком: ключи, цифры, названия кампаний.
+  discoverVkAdsDeletion,
 ];
 
 export interface DeletionDependencyRule {
@@ -141,4 +144,6 @@ export const DELETION_DEPENDENCIES: Readonly<Partial<Record<
   // credentials/oauth). Поэтому форма sameResourceKey (как
   // product.purge/voice.purge), а не allOf — она покрывает обе формы.
   'legacy-smm.purge': { sameResourceKey: ['legacy-smm.stop'] },
+  // Ключи уходят сразу (stop), цифры и названия — после retention; статический ключ.
+  'vk-ads.purge': { allOf: ['vk-ads.stop'] },
 };

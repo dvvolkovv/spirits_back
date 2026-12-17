@@ -120,8 +120,21 @@ export class VkAdsAccountService {
     );
   }
 
+  /**
+   * Отключение кабинета стирает всё, что мы о нём знаем: ключи, цифры и названия
+   * кампаний. Раньше уходили только ключи — сводка после отключения продолжала
+   * отдавать чужие по смыслу данные, а названия кампаний не убирал никто.
+   * Один запрос с CTE — атомарно: не бывает «ключи ушли, цифры остались».
+   * Таблицы статистики создаёт миграция 002 (модуль гонит обе при старте).
+   * vk_ads_stats — чужой контур, не трогаем.
+   */
   async forget(userId: string): Promise<void> {
-    await this.pg.query('DELETE FROM vk_ads_accounts WHERE user_id = $1', [userId]);
+    await this.pg.query(
+      `WITH s AS (DELETE FROM vk_user_ads_stats WHERE user_id = $1),
+            m AS (DELETE FROM vk_user_ads_meta WHERE user_id = $1)
+       DELETE FROM vk_ads_accounts WHERE user_id = $1`,
+      [userId],
+    );
   }
 
   async connectedUserIds(): Promise<string[]> {

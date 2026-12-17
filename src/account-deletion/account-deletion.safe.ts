@@ -62,6 +62,8 @@ const DELETION_RESOURCE_TYPE_LIST = [
   'legacy-auth.purge',
   'legacy-smm.stop',
   'legacy-smm.purge',
+  'vk-ads.stop',
+  'vk-ads.purge',
 ] as const satisfies readonly DeletionResourceType[];
 export const DELETION_RESOURCE_TYPES: ReadonlySet<DeletionResourceType> =
   new Set(DELETION_RESOURCE_TYPE_LIST);

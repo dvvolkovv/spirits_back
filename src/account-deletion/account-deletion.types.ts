@@ -62,7 +62,9 @@ export type DeletionResourceType =
   | 'auth-verification.stop'
   | 'legacy-auth.purge'
   | 'legacy-smm.stop'
-  | 'legacy-smm.purge';
+  | 'legacy-smm.purge'
+  | 'vk-ads.stop'
+  | 'vk-ads.purge';
 
 export interface DeletionJobSpec {
   resourceType: DeletionResourceType;

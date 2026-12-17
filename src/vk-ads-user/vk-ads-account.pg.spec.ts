@@ -2,6 +2,7 @@ import { Pool } from 'pg';
 import { ConfigService } from '@nestjs/config';
 import { SecretsService } from '../products/secrets.service';
 import { VkAdsAccountService } from './vk-ads-account.service';
+import { VkAdsUserStatsService } from './vk-ads-user-stats.service';
 
 const PG = process.env.PROVISIONING_PG_URL;
 const maybe = PG ? describe : describe.skip;
@@ -23,6 +24,8 @@ maybe('VkAdsAccountService (pg)', () => {
     svc = new VkAdsAccountService({ query: (sql: string, p?: any[]) => pool.query(sql, p) } as any, secrets);
     await svc.migrate();
     await svc.migrate(); // повторный старт не падает
+    // forget стирает и таблицы статистики — в проде их создаёт та же загрузка модуля.
+    await new VkAdsUserStatsService({ query: (sql: string, p?: any[]) => pool.query(sql, p) } as any, svc).migrate();
   });
   afterAll(async () => {
     await pool?.end();

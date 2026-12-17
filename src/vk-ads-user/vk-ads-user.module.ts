@@ -3,6 +3,8 @@ import { CommonModule } from '../common/common.module';
 import { SecretsService } from '../products/secrets.service';
 import { VkAdsAccountService } from './vk-ads-account.service';
 import { VkAdsUserStatsService } from './vk-ads-user-stats.service';
+import { AccountDeletionModule } from '../account-deletion/account-deletion.module';
+import { VkAdsAccountDeletionAdapter } from './vk-ads-account-deletion.adapter';
 import { VkAdsUserController } from './vk-ads-user.controller';
 
 /**
@@ -12,9 +14,9 @@ import { VkAdsUserController } from './vk-ads-user.controller';
  * приложение не поднимается (образец — ContextResetModule).
  */
 @Module({
-  imports: [CommonModule],
+  imports: [CommonModule, AccountDeletionModule],
   controllers: [VkAdsUserController],
-  providers: [VkAdsAccountService, SecretsService, VkAdsUserStatsService],
+  providers: [VkAdsAccountService, SecretsService, VkAdsUserStatsService, VkAdsAccountDeletionAdapter],
   exports: [VkAdsAccountService, VkAdsUserStatsService],
 })
 export class VkAdsUserModule implements OnModuleInit {

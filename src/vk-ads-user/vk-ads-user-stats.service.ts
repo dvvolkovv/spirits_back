@@ -159,10 +159,13 @@ export class VkAdsUserStatsService {
       const mname = [...plans, ...banners].map((x) => String(x.name ?? ''));
       const mstate = [...plans.map((p) => planState(p, today)), ...banners.map(bannerState)];
 
+      // Записи — только пока кабинет подключён (WHERE EXISTS): выгрузка, начатая до
+      // отключения или удаления аккаунта, иначе вернула бы стёртые цифры и названия.
       await this.pg.query(
         `/* vk-user-stats:upsert-meta */
          INSERT INTO vk_user_ads_meta (user_id, kind, id, plan_id, name, state)
          SELECT $1, k, i, p, n, s FROM unnest($2::text[], $3::bigint[], $4::bigint[], $5::text[], $6::text[]) AS t(k, i, p, n, s)
+          WHERE EXISTS (SELECT 1 FROM vk_ads_accounts WHERE user_id = $1)
          ON CONFLICT (user_id, kind, id) DO UPDATE
            SET plan_id = EXCLUDED.plan_id, name = EXCLUDED.name, state = EXCLUDED.state, updated_at = now()`,
         [userId, kinds, mids, mplan, mname, mstate],
@@ -173,6 +176,7 @@ export class VkAdsUserStatsService {
            INSERT INTO vk_user_ads_stats (user_id, date, banner_id, ad_plan_id, shows, clicks, spent, fetched_at)
            SELECT $1, d, b, p, s, c, m, now()
              FROM unnest($2::date[], $3::bigint[], $4::bigint[], $5::int[], $6::int[], $7::numeric[]) AS t(d, b, p, s, c, m)
+            WHERE EXISTS (SELECT 1 FROM vk_ads_accounts WHERE user_id = $1)
            ON CONFLICT (user_id, date, banner_id) DO UPDATE
              SET ad_plan_id = EXCLUDED.ad_plan_id, shows = EXCLUDED.shows, clicks = EXCLUDED.clicks,
                  spent = EXCLUDED.spent, fetched_at = now()`,

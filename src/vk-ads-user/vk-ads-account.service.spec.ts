@@ -26,7 +26,7 @@ function fakePg() {
       if (r) { r.checked_at = '2026-12-17T00:00:00Z'; r.last_error = err; }
       return { rows: [] };
     }
-    if (s.startsWith('DELETE')) { rows.delete(params[0]); return { rows: [] }; }
+    if (s.startsWith('DELETE') || s.startsWith('WITH')) { rows.delete(params[0]); return { rows: [] }; }
     if (s.includes('SECRETS_ENCRYPTED')) {
       const r = rows.get(params[0]);
       return { rows: r ? [{ secrets_encrypted: r.secrets_encrypted }] : [] };

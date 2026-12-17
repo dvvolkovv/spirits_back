@@ -66,6 +66,8 @@ const ALL_DELETION_RESOURCE_TYPES = [
   'tasks.purge',
   'support.stop',
   'support.purge',
+  'vk-ads.stop',
+  'vk-ads.purge',
   'peer.stop',
   'peer.purge',
   'contacts.stop',
