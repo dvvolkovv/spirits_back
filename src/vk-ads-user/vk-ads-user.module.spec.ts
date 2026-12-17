@@ -1,0 +1,37 @@
+import 'reflect-metadata';
+import { MODULE_METADATA } from '@nestjs/common/constants';
+import { CommonModule } from '../common/common.module';
+import { PgService } from '../common/services/pg.service';
+import { SecretsService } from '../products/secrets.service';
+import { VkAdsAccountService } from './vk-ads-account.service';
+import { VkAdsUserModule } from './vk-ads-user.module';
+
+/**
+ * Сборка модуля нестандартная: свой провайдер SecretsService и неявная опора
+ * на глобальный ConfigModule. Спеки сервиса строят его руками и DI не видят.
+ * Образец — context-reset.module.spec.ts.
+ */
+describe('VkAdsUserModule: состав и жизненный цикл', () => {
+  it('объявляет сервис и SecretsService, экспортирует сервис, импортирует CommonModule', () => {
+    expect(Reflect.getMetadata(MODULE_METADATA.IMPORTS, VkAdsUserModule)).toContain(CommonModule);
+    const providers = Reflect.getMetadata(MODULE_METADATA.PROVIDERS, VkAdsUserModule);
+    expect(providers).toContain(VkAdsAccountService);
+    expect(providers).toContain(SecretsService);
+    expect(Reflect.getMetadata(MODULE_METADATA.EXPORTS, VkAdsUserModule)).toContain(VkAdsAccountService);
+  });
+
+  it('design:paramtypes сервиса — настоящие PgService и SecretsService (не Object)', () => {
+    expect(Reflect.getMetadata('design:paramtypes', VkAdsAccountService)).toEqual([PgService, SecretsService]);
+  });
+
+  it('onModuleInit применяет миграцию', async () => {
+    const accounts = { migrate: jest.fn(async () => {}) };
+    await new VkAdsUserModule(accounts as any).onModuleInit();
+    expect(accounts.migrate).toHaveBeenCalledTimes(1);
+  });
+
+  it('сбой миграции прокидывается — приложение не стартует без таблицы', async () => {
+    const accounts = { migrate: jest.fn(async () => { throw new Error('db down'); }) };
+    await expect(new VkAdsUserModule(accounts as any).onModuleInit()).rejects.toThrow('db down');
+  });
+});

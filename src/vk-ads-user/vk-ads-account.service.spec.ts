@@ -96,7 +96,7 @@ describe('VkAdsAccountService', () => {
 
   it('statusFor без строки — connected:false, без полей', async () => {
     expect(await setup().svc.statusFor('nobody')).toEqual({
-      connected: false, cabinetName: null, checkedAt: null, lastError: null,
+      connected: false, cabinetName: null, checkedAt: null, lastReason: null,
     });
   });
 
@@ -111,21 +111,39 @@ describe('VkAdsAccountService', () => {
     expect(dump).not.toContain(CREDS.clientId);
   });
 
-  it('markChecked пишет результат и ошибку; ok стирает прежнюю ошибку', async () => {
+  it('markChecked с кодом bad_key — statusFor отдаёт lastReason и ни одного поля со свободным текстом', async () => {
+    const { svc } = setup();
+    await svc.save('u1', CREDS, 'Кабинет');
+    await svc.markChecked('u1', false, 'bad_key');
+    const st = await svc.statusFor('u1');
+    expect(st.lastReason).toBe('bad_key');
+    expect(Object.keys(st).sort()).toEqual(['cabinetName', 'checkedAt', 'connected', 'lastReason']);
+    expect(st).not.toHaveProperty('lastError');
+  });
+
+  it('markChecked не пропускает свободный текст (в рантайме типы стёрты)', async () => {
+    const { svc, rows } = setup();
+    await svc.save('u1', CREDS, null);
+    await svc.markChecked('u1', false, `AxiosError data={"client_secret":"${CREDS.clientSecret}"}` as any);
+    expect(rows.get('u1').last_error).toBe('unavailable');
+    expect(JSON.stringify(await svc.statusFor('u1'))).not.toContain(CREDS.clientSecret);
+  });
+
+  it('ok стирает прежнюю причину', async () => {
     const { svc } = setup();
     await svc.save('u1', CREDS, null);
-    await svc.markChecked('u1', false, 'invalid_client');
-    expect((await svc.statusFor('u1')).lastError).toBe('invalid_client');
+    await svc.markChecked('u1', false, 'no_rights');
+    expect((await svc.statusFor('u1')).lastReason).toBe('no_rights');
     await svc.markChecked('u1', true, null);
     const st = await svc.statusFor('u1');
-    expect(st.lastError).toBeNull();
+    expect(st.lastReason).toBeNull();
     expect(st.checkedAt).not.toBeNull();
   });
 
   it('markChecked без строки не падает и строку не создаёт', async () => {
     const { svc, rows } = setup();
     await expect(svc.markChecked('ghost', true, null)).resolves.toBeUndefined();
-    await expect(svc.markChecked('ghost', false, 'x')).resolves.toBeUndefined();
+    await expect(svc.markChecked('ghost', false, 'bad_key')).resolves.toBeUndefined();
     expect(rows.size).toBe(0);
   });
 

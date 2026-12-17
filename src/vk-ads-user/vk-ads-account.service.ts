@@ -7,18 +7,22 @@ import { SecretsService } from '../products/secrets.service';
 /** Ключи рекламного кабинета пользователя (OAuth client_credentials VK Ads). */
 export type VkAdsCreds = { clientId: string; clientSecret: string };
 
+/**
+ * Причина отказа проверки — закрытый код, а не текст. Свободная строка была бы
+ * щелью: String(err) / JSON.stringify(err) от HTTP-клиента несёт тело запроса, а
+ * client_secret у VK Ads уходит именно в теле OAuth-запроса; такой текст осел бы
+ * в last_error и ушёл человеку через statusFor.
+ */
+export type VkAdsFailureReason = 'bad_key' | 'no_rights' | 'unavailable';
+
+const FAILURE_REASONS: readonly string[] = ['bad_key', 'no_rights', 'unavailable'];
+
 export type VkAdsStatus = {
   connected: boolean;
   cabinetName: string | null;
   checkedAt: string | null;
-  lastError: string | null;
+  lastReason: VkAdsFailureReason | null;
 };
-
-/**
- * Текст последней ошибки — для показа пользователю в статусе, не для журнала;
- * обрезаем, чтобы ответ чужого API не раздул строку.
- */
-const LAST_ERROR_MAX = 300;
 
 /**
  * Подключённый рекламный кабинет пользователя: ключи лежат только шифртекстом.
@@ -30,7 +34,8 @@ const LAST_ERROR_MAX = 300;
  * отдать чужие ключи.
  *
  * Ключи наружу не уходят нигде, кроме credsFor: ни в статус, ни в тексты ошибок
- * (ошибка расшифровки пробрасывается как есть — в ней нет ни ключей, ни коробки).
+ * (ошибка расшифровки пробрасывается как есть — в ней нет ни ключей, ни коробки);
+ * причина отказа — закрытый код VkAdsFailureReason.
  */
 @Injectable()
 export class VkAdsAccountService {
@@ -91,12 +96,12 @@ export class VkAdsAccountService {
       [userId],
     );
     const r = rows[0];
-    if (!r) return { connected: false, cabinetName: null, checkedAt: null, lastError: null };
+    if (!r) return { connected: false, cabinetName: null, checkedAt: null, lastReason: null };
     return {
       connected: true,
       cabinetName: r.cabinet_name ?? null,
       checkedAt: r.checked_at ? new Date(r.checked_at).toISOString() : null,
-      lastError: r.last_error ?? null,
+      lastReason: FAILURE_REASONS.includes(r.last_error) ? r.last_error : null,
     };
   }
 
@@ -104,8 +109,10 @@ export class VkAdsAccountService {
    * Зовут и контроллер подключения, и часовой тик: оба вправе прийти после
    * forget, поэтому голый UPDATE — нет строки, нет и эффекта, без ошибки.
    */
-  async markChecked(userId: string, ok: boolean, error: string | null): Promise<void> {
-    const err = ok || !error ? null : error.slice(0, LAST_ERROR_MAX);
+  async markChecked(userId: string, ok: boolean, reason: VkAdsFailureReason | null): Promise<void> {
+    // Типы стираются в рантайме: вызов из JS или через any не должен протащить
+    // текст — неизвестное значение сводим к 'unavailable', а не пишем как есть.
+    const err = ok || !reason ? null : FAILURE_REASONS.includes(reason) ? reason : 'unavailable';
     await this.pg.query(
       `UPDATE vk_ads_accounts SET checked_at = now(), last_error = $2, updated_at = now()
        WHERE user_id = $1`,
