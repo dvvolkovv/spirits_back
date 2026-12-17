@@ -82,6 +82,7 @@ const ALL_STOP_TYPES = [
   'support.stop',
   'tasks.stop',
   'telegram.stop',
+  'vk-ads.stop',
   'voice.stop',
 ];
 
