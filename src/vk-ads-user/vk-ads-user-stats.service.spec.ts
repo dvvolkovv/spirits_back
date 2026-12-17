@@ -127,6 +127,15 @@ describe('VkAdsUserStatsService', () => {
     expect(accounts.markChecked).toHaveBeenLastCalledWith('u1', false, 'unavailable');
   });
 
+  it('отключение сбрасывает память о сбое: после повторного подключения первый сбой снова виден в журнале', async () => {
+    const { svc, accounts } = setup(['u1'], { u1: vkClient(new VkAdsError('bad_key', 401)) });
+    await svc.refreshFor('u1');
+    accounts.credsFor.mockResolvedValueOnce(null as any); // кабинет отключён между тиками
+    expect(await svc.refreshFor('u1')).toEqual({ stored: 0 });
+    await svc.refreshFor('u1'); // подключил снова, ключи снова плохие
+    expect((svc as any).log.warn).toHaveBeenCalledTimes(2);
+  });
+
   it('отказ по сохранённым ключам отмечается в строке: markChecked(false, причина)', async () => {
     const { svc, accounts } = setup(['u1'], { u1: vkClient(new VkAdsError('bad_key', 401)) });
     expect(await svc.refreshFor('u1')).toEqual({ error: 'bad_key' });

@@ -70,6 +70,15 @@ maybe('forget (pg)', () => {
     await expect(accounts.forget('u1')).resolves.toBeUndefined();
   });
 
+  it('строки в базе есть, кабинета нет — сводка пуста (гонку закрывает гейт в чтении)', async () => {
+    // Выгрузка могла успеть вставить строки в узкое окно между проверкой и коммитом forget.
+    await connect('u1');
+    await pool.query('DELETE FROM vk_ads_accounts WHERE user_id = $1', ['u1']);
+    expect(await count('vk_user_ads_stats', 'u1')).toBeGreaterThan(0);
+    expect(await count('vk_user_ads_meta', 'u1')).toBeGreaterThan(0);
+    expect(await stats.dashboardFor('u1')).toEqual({ campaigns: [], unassignedBanners: [], totals: { shows: 0, clicks: 0, spent: 0 }, updatedAt: null });
+  });
+
   it('выгрузка, начатая до отключения, не возвращает данные после него', async () => {
     // Часовой тик взял ключи, человек нажал «отключить», тик дописал ответ VK.
     await accounts.save('u1', { clientId: 'c', clientSecret: 's' }, null);
