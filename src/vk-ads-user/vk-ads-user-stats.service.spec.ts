@@ -59,14 +59,22 @@ function fakePg() {
         throw new Error(`fakePg: неизвестный запрос ${sql.slice(0, 60)}`);
     }
   });
-  return { pg: { query } as any, stats, meta };
+  // Advisory-лок как в PgService.tryAdvisoryLock: занятый — null; общий на «процессы».
+  const lockState = { held: false, taken: 0 };
+  const tryAdvisoryLock = jest.fn(async () => {
+    if (lockState.held) return null;
+    lockState.held = true; lockState.taken++;
+    return { release: jest.fn(async () => { lockState.held = false; }) };
+  });
+  return { pg: { query, tryAdvisoryLock } as any, stats, meta, lockState };
 }
 
-type VkData = { plans?: any[]; banners?: any[]; stat?: any[] };
+type VkData = { plans?: any[]; banners?: any[]; stat?: any[]; raw?: any };
 function vkClient(d: VkData | Error) {
   return {
     get: jest.fn(async (path: string) => {
       if (d instanceof Error) throw d;
+      if (d.raw !== undefined) return d.raw;
       if (path.includes('/ad_plans.json')) return { items: d.plans ?? [] };
       if (path.includes('/banners.json')) return { items: d.banners ?? [] };
       if (path.includes('/statistics/banners/day.json')) return { items: d.stat ?? [] };
@@ -205,8 +213,95 @@ describe('VkAdsUserStatsService', () => {
 
   it('пустой кабинет — campaigns:[] и updatedAt:null, без падения', async () => {
     const { svc } = setup(['u1'], { u1: vkClient({}) });
-    expect(await svc.dashboardFor('u1')).toEqual({ campaigns: [], totals: { shows: 0, clicks: 0, spent: 0 }, updatedAt: null });
+    expect(await svc.dashboardFor('u1')).toEqual({ campaigns: [], unassignedBanners: [], totals: { shows: 0, clicks: 0, spent: 0 }, updatedAt: null });
     await svc.refreshFor('u1');
     expect((await svc.dashboardFor('u1')).campaigns).toEqual([]);
+  });
+
+  describe('защита от стирания и потери', () => {
+    const queries = (pg: any, marker: string) =>
+      pg.query.mock.calls.filter((c: any[]) => c[0].includes(`vk-user-stats:${marker}`));
+
+    it('200 без items (страница шлюза, {error}) — unavailable, метаданные целы', async () => {
+      const { svc, meta, pg } = setup(['u1'], { u1: vkClient(DATA) });
+      await svc.refreshFor('u1');
+      const before = meta.size;
+      expect(before).toBe(2);
+      for (const raw of [{ error: 'gateway' }, '<html>', null]) {
+        (svc as any).makeClient = () => vkClient({ raw });
+        expect(await svc.refreshFor('u1')).toEqual({ error: 'unavailable' });
+      }
+      expect(meta.size).toBe(before);
+      expect(queries(pg, 'prune-meta')).toHaveLength(1); // только от первого, удачного прохода
+    });
+
+    it('кампании пусты, а объявления есть — prune не зовётся, строки кампаний на месте', async () => {
+      const { svc, meta, pg } = setup(['u1'], { u1: vkClient(DATA) });
+      await svc.refreshFor('u1');
+      (svc as any).makeClient = () => vkClient({ plans: [], banners: DATA.banners, stat: DATA.stat });
+      await svc.refreshFor('u1');
+      expect([...meta.values()].filter((m) => m.kind === 'plan')).toHaveLength(1);
+      expect(queries(pg, 'prune-meta')).toHaveLength(1);
+    });
+
+    it('prune идёт ПОСЛЕ upsert-stats; упавшая запись статистики не доходит до prune', async () => {
+      const { svc, pg } = setup(['u1'], { u1: vkClient(DATA) });
+      await svc.refreshFor('u1');
+      const order = pg.query.mock.calls.map((c: any[]) => /vk-user-stats:([a-z-]+)/.exec(c[0])![1]);
+      expect(order.indexOf('upsert-stats')).toBeLessThan(order.indexOf('prune-meta'));
+
+      const g = setup(['u1'], { u1: vkClient(DATA) });
+      const orig = g.pg.query.getMockImplementation()!;
+      g.pg.query.mockImplementation(async (sql: string, p?: any[]) => {
+        if (sql.includes('vk-user-stats:upsert-stats')) throw new Error('db');
+        return orig(sql, p);
+      });
+      expect(await g.svc.refreshFor('u1')).toEqual({ error: 'unavailable' });
+      expect(queries(g.pg, 'prune-meta')).toHaveLength(0);
+    });
+
+    it('второй одновременный проход не начинается: лок занят — VK не трогаем', async () => {
+      const client = vkClient(DATA);
+      const { svc, lockState, accounts } = setup(['u1'], { u1: client });
+      lockState.held = true; // «другой процесс PM2» уже обходит
+      await svc.hourly();
+      expect(accounts.connectedUserIds).not.toHaveBeenCalled();
+      expect(client.get).not.toHaveBeenCalled();
+      lockState.held = false;
+      await svc.hourly();
+      expect(client.get).toHaveBeenCalled();
+      expect(lockState.held).toBe(false); // лок снят и после обхода
+    });
+
+    it('лок снимается и когда обход падает', async () => {
+      const { svc, lockState, accounts } = setup(['u1']);
+      accounts.connectedUserIds.mockRejectedValueOnce(new Error('db'));
+      await svc.hourly();
+      expect(lockState.held).toBe(false);
+    });
+
+    it('баннер без кампании виден в unassignedBanners, итоги сходятся с суммой строк', async () => {
+      const { svc } = setup(['u1'], { u1: vkClient({
+        plans: DATA.plans,
+        banners: [...DATA.banners!, { id: 101, name: 'Сирота', ad_plan_id: 99, status: 'active' }],
+        stat: [
+          ...DATA.stat!,
+          { id: 101, rows: [{ date: TODAY, base: { shows: '10', clicks: '1', spent: '7.25' } }] },
+        ],
+      }) });
+      await svc.refreshFor('u1');
+      const d = await svc.dashboardFor('u1');
+      expect(d.unassignedBanners).toEqual([expect.objectContaining({ bannerId: 101, spent: 7.25 })]);
+      expect(d.totals).toEqual({ shows: 1010, clicks: 51, spent: 127.75 });
+      const rows = d.campaigns.reduce((a, c) => a + c.spent, 0) + d.unassignedBanners.reduce((a, b) => a + b.spent, 0);
+      expect(Math.round(rows * 100)).toBe(Math.round(d.totals.spent * 100));
+    });
+
+    it('сбой расшифровки (credsFor бросает) — {error: unavailable} и markChecked(false)', async () => {
+      const { svc, accounts } = setup(['u1']);
+      accounts.credsFor.mockRejectedValueOnce(new Error('bad decrypt'));
+      expect(await svc.refreshFor('u1')).toEqual({ error: 'unavailable' });
+      expect(accounts.markChecked).toHaveBeenCalledWith('u1', false, 'unavailable');
+    });
   });
 });

@@ -56,7 +56,7 @@ maybe('VkAdsUserStatsService (pg)', () => {
 
   it('пользователь без данных — пусто, а не чужое', async () => {
     await seed('u2', 20, 200, [[TODAY, 1, 1, '1']]);
-    expect(await svc.dashboardFor('u1')).toEqual({ campaigns: [], totals: { shows: 0, clicks: 0, spent: 0 }, updatedAt: null });
+    expect(await svc.dashboardFor('u1')).toEqual({ campaigns: [], unassignedBanners: [], totals: { shows: 0, clicks: 0, spent: 0 }, updatedAt: null });
   });
 
   it('refreshFor на живой базе: повтор обновляет строки, а не копит; устаревшие метаданные уходят', async () => {
@@ -74,5 +74,14 @@ maybe('VkAdsUserStatsService (pg)', () => {
     expect((await pool.query('SELECT count(*)::int n FROM vk_user_ads_stats')).rows[0].n).toBe(1);
     expect((await pool.query(`SELECT count(*)::int n FROM vk_user_ads_meta WHERE kind='plan'`)).rows[0].n).toBe(1);
     expect((await s.dashboardFor('u1')).campaigns[0]).toMatchObject({ planId: 10, name: 'A', shows: 3, spent: 1.5 });
+  });
+
+  it('баннер без кампании на живой базе: виден отдельно, итоги = сумма строк', async () => {
+    await seed('u1', 10, 100, [[TODAY, 100, 10, '1.10']]);
+    await pool.query(`INSERT INTO vk_user_ads_meta (user_id, kind, id, plan_id, name, state) VALUES ('u1','banner',101,99,'Сирота','idle')`);
+    await pool.query(`INSERT INTO vk_user_ads_stats (user_id, date, banner_id, ad_plan_id, shows, clicks, spent) VALUES ('u1',$1,101,99,5,1,'2.20')`, [TODAY]);
+    const d = await svc.dashboardFor('u1');
+    expect(d.unassignedBanners.map((b) => b.bannerId)).toEqual([101]);
+    expect(d.totals).toEqual({ shows: 105, clicks: 11, spent: 3.3 });
   });
 });

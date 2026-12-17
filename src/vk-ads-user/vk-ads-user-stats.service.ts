@@ -13,10 +13,14 @@ export type UserAdsCampaign = {
 };
 export type UserAdsDashboard = {
   campaigns: UserAdsCampaign[];
+  /** Расход по объявлениям, чьей кампании нет в метаданных: итог обязан сходиться с суммой строк. */
+  unassignedBanners: UserAdsBanner[];
   totals: { shows: number; clicks: number; spent: number };
   updatedAt: string | null;
 };
 
+// Ключ advisory-лока часового обхода: прод — кластер PM2 из двух процессов, @Cron сработает в обоих.
+const HOURLY_LOCK_KEY = 1947433931;
 const PAGE = 100;
 const MAX_PAGES = 10;
 // Статистику берём за несколько последних дней, а не за «сегодня»: VK досчитывает
@@ -82,7 +86,13 @@ export class VkAdsUserStatsService {
   async hourly(): Promise<void> {
     if (this.ticking) return; // прошлый обход ещё идёт — не накладываемся
     this.ticking = true;
+    // Флаг ticking живёт в памяти одного процесса; от второго процесса защищает лок в базе.
+    // Без него два обхода делили бы токен VK (deleteAllTokens одного гасит токен другого)
+    // и переплетали prune с upsert.
+    let lock: Awaited<ReturnType<PgService['tryAdvisoryLock']>> = null;
     try {
+      lock = await this.pg.tryAdvisoryLock(HOURLY_LOCK_KEY);
+      if (!lock) return; // обход уже идёт в другом процессе
       const ids = await this.accounts.connectedUserIds();
       // По одному: общий лимит VK и общий пул соединений; сбой одного не касается остальных.
       for (const id of ids) {
@@ -97,6 +107,7 @@ export class VkAdsUserStatsService {
       this.log.warn('vk-ads-user: не удалось получить список подключённых');
     } finally {
       this.ticking = false;
+      await lock?.release().catch(() => undefined);
     }
   }
 
@@ -104,7 +115,10 @@ export class VkAdsUserStatsService {
     const out: any[] = [];
     for (let page = 0; page < MAX_PAGES; page++) {
       const r: any = await client.get(`${base}&limit=${PAGE}&offset=${page * PAGE}`);
-      const items: any[] = r?.items ?? [];
+      // 200 с телом без items (страница шлюза, {"error":…}) — не «пустой кабинет», а сбой:
+      // иначе пустой список дошёл бы до prune и стёр метаданные пользователя.
+      if (!Array.isArray(r?.items)) throw new VkAdsError('unavailable', null);
+      const items: any[] = r.items;
       out.push(...items);
       if (items.length < PAGE) break;
     }
@@ -112,11 +126,13 @@ export class VkAdsUserStatsService {
   }
 
   async refreshFor(userId: string): Promise<{ stored: number } | { error: VkAdsFailureReason }> {
-    const creds = await this.accounts.credsFor(userId);
-    if (!creds) return { stored: 0 }; // отключился между списком и обходом
-    const client = this.makeClient(creds);
     const today = new Date().toISOString().slice(0, 10);
     try {
+      // credsFor внутри try: ошибка расшифровки (сменили ключ, битая коробка) — такой же отказ
+      // по сохранённым ключам, он обязан попасть в отметку, а не вылететь исключением.
+      const creds = await this.accounts.credsFor(userId);
+      if (!creds) return { stored: 0 }; // отключился между списком и обходом
+      const client = this.makeClient(creds);
       // Сначала всё читаем у VK и только потом пишем: сбой на полпути не оставит
       // половину новых цифр и не сотрёт прежние.
       const plans = await this.fetchAll(client, '/ad_plans.json?fields=id,name,status,delivery,date_end');
@@ -151,13 +167,6 @@ export class VkAdsUserStatsService {
            SET plan_id = EXCLUDED.plan_id, name = EXCLUDED.name, state = EXCLUDED.state, updated_at = now()`,
         [userId, kinds, mids, mplan, mname, mstate],
       );
-      await this.pg.query(
-        `/* vk-user-stats:prune-meta */
-         DELETE FROM vk_user_ads_meta
-          WHERE user_id = $1
-            AND (kind, id) NOT IN (SELECT k, i FROM unnest($2::text[], $3::bigint[]) AS t(k, i))`,
-        [userId, kinds, mids],
-      );
       if (sd.length) {
         await this.pg.query(
           `/* vk-user-stats:upsert-stats */
@@ -168,6 +177,18 @@ export class VkAdsUserStatsService {
              SET ad_plan_id = EXCLUDED.ad_plan_id, shows = EXCLUDED.shows, clicks = EXCLUDED.clicks,
                  spent = EXCLUDED.spent, fetched_at = now()`,
           [userId, sd, sb, sp, ss, sc, sm],
+        );
+      }
+      // Прореживание — последним и только по заведомо полному ответу: пустой/неполный
+      // список (кампании пусты, а объявления нет) не должен стирать то, что мы уже знаем.
+      // `NOT IN (пустое множество)` — TRUE для всех строк.
+      if (plans.length > 0 && banners.length > 0) {
+        await this.pg.query(
+          `/* vk-user-stats:prune-meta */
+           DELETE FROM vk_user_ads_meta
+            WHERE user_id = $1
+              AND (kind, id) NOT IN (SELECT k, i FROM unnest($2::text[], $3::bigint[]) AS t(k, i))`,
+          [userId, kinds, mids],
         );
       }
       // Отметка — по ЭТОЙ строке и по сохранённым ключам: иначе мёртвый кабинет
@@ -217,13 +238,25 @@ export class VkAdsUserStatsService {
     for (const r of sums.rows) {
       sumOf.set(Number(r.banner_id), { shows: Number(r.shows), clicks: Number(r.clicks), cents: cents(r.spent) });
     }
+    const planIds = new Set<number>(meta.rows.filter((m: any) => m.kind === 'plan').map((m: any) => Number(m.id)));
     const bannersOf = new Map<number, UserAdsBanner[]>();
+    const unassigned: UserAdsBanner[] = [];
+    const seen = new Set<number>();
     for (const r of meta.rows.filter((m: any) => m.kind === 'banner')) {
       const s = sumOf.get(Number(r.id)) ?? { shows: 0, clicks: 0, cents: 0 };
-      const list = bannersOf.get(Number(r.plan_id)) ?? [];
-      list.push({ bannerId: Number(r.id), name: r.name, state: r.state, shows: s.shows, clicks: s.clicks, spent: s.cents / 100 });
-      bannersOf.set(Number(r.plan_id), list);
+      seen.add(Number(r.id));
+      const b = { bannerId: Number(r.id), name: r.name, state: r.state, shows: s.shows, clicks: s.clicks, spent: s.cents / 100 };
+      if (r.plan_id != null && planIds.has(Number(r.plan_id))) {
+        const list = bannersOf.get(Number(r.plan_id)) ?? [];
+        list.push(b);
+        bannersOf.set(Number(r.plan_id), list);
+      } else unassigned.push(b);
     }
+    // Расход по объявлению, которого нет в метаданных вовсе, — тоже на виду, а не потерян.
+    for (const [bid, s] of sumOf) {
+      if (!seen.has(bid)) unassigned.push({ bannerId: bid, name: '', state: 'unknown', shows: s.shows, clicks: s.clicks, spent: s.cents / 100 });
+    }
+    unassigned.sort((a, b) => b.spent - a.spent || a.bannerId - b.bannerId);
     const campaigns: UserAdsCampaign[] = meta.rows.filter((m: any) => m.kind === 'plan').map((p: any) => {
       const banners = bannersOf.get(Number(p.id)) ?? [];
       const shows = banners.reduce((a, b) => a + b.shows, 0);
@@ -237,15 +270,14 @@ export class VkAdsUserStatsService {
       };
     }).sort((a, b) => b.spent - a.spent || a.planId - b.planId);
 
-    const totalCents = campaigns.reduce((a, c) => a + cents(c.spent), 0);
+    // Итоги — из сумм по базе, а не из campaigns: что бы ни выпало из группировки, деньги не теряются.
+    let totalCents = 0, totalShows = 0, totalClicks = 0;
+    for (const s of sumOf.values()) { totalCents += s.cents; totalShows += s.shows; totalClicks += s.clicks; }
     const last = fetched.rows[0]?.last;
     return {
       campaigns,
-      totals: {
-        shows: campaigns.reduce((a, c) => a + c.shows, 0),
-        clicks: campaigns.reduce((a, c) => a + c.clicks, 0),
-        spent: totalCents / 100,
-      },
+      unassignedBanners: unassigned,
+      totals: { shows: totalShows, clicks: totalClicks, spent: totalCents / 100 },
       updatedAt: last ? new Date(last).toISOString() : null,
     };
   }
