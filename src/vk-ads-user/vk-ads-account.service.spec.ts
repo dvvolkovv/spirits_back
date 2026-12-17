@@ -156,6 +156,21 @@ describe('VkAdsAccountService', () => {
     await expect(svc.forget('u1')).resolves.toBeUndefined();
   });
 
+  it('forget стирает все три таблицы человека и каждую — по user_id', async () => {
+    // Отключение кабинета обязано унести и цифры, и названия кампаний: иначе сводка
+    // после отключения продолжит их отдавать. Одним запросом — чтобы не было
+    // половинного состояния «ключи ушли, цифры остались».
+    const { svc, calls } = setup();
+    await svc.forget('u1');
+    expect(calls).toHaveLength(1);
+    const sql = calls[0].sql.replace(/\s+/g, ' ');
+    for (const t of ['vk_ads_accounts', 'vk_user_ads_stats', 'vk_user_ads_meta']) {
+      expect(sql).toMatch(new RegExp(`DELETE FROM ${t} WHERE user_id = \\$1`));
+    }
+    expect(sql).not.toMatch(/vk_ads_stats/);
+    expect(calls[0].params).toEqual(['u1']);
+  });
+
   it('connectedUserIds отдаёт только подключённых', async () => {
     const { svc } = setup();
     await svc.save('u1', CREDS, null);
