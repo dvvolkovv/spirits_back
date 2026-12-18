@@ -77,3 +77,61 @@ describe('vk-ads удаление аккаунта', () => {
     expect(registry.register).toHaveBeenCalledWith(a);
   });
 });
+
+// Удаление аккаунта обязано сначала ОСТАНОВИТЬ идущие кампании и только потом
+// стереть ключи: без ключей мы ни остановить, ни даже увидеть кампанию не можем,
+// а она продолжает тратить деньги человека (§5 спеки).
+describe('vk-ads.stop: идущие кампании', () => {
+  const job = { resourceType: 'vk-ads.stop', userId: 'u1', deletionId: 'del-1' } as any;
+  const ctx = () => ({ assertCurrent: jest.fn(async () => undefined), db: { query: jest.fn(async () => ({ rowCount: 1 })) } }) as any;
+
+  it('останавливает кампании перед удалением ключей', async () => {
+    const order: string[] = [];
+    const drafts = { runningFor: jest.fn(async () => [{ id: 'd1' }, { id: 'd2' }]) };
+    const launcher = { stop: jest.fn(async () => { order.push('stop'); }) };
+    const c = ctx();
+    c.db.query = jest.fn(async () => { order.push('sql'); return { rowCount: 1 }; });
+    const a = new VkAdsAccountDeletionAdapter({ register: jest.fn() } as any, drafts as any, launcher as any);
+
+    await a.execute(job, c);
+
+    expect(launcher.stop).toHaveBeenCalledTimes(2);
+    expect(order).toEqual(['stop', 'stop', 'sql']);
+  });
+
+  it('VK не ответил — шаг уходит на повтор, ключи остаются', async () => {
+    const drafts = { runningFor: jest.fn(async () => [{ id: 'd1' }]) };
+    const launcher = { stop: jest.fn(async () => { throw new Error('vk down'); }) };
+    const c = ctx();
+    const a = new VkAdsAccountDeletionAdapter({ register: jest.fn() } as any, drafts as any, launcher as any);
+
+    await expect(a.execute(job, c)).rejects.toBeTruthy();
+
+    expect(c.db.query).not.toHaveBeenCalled();
+  });
+
+  it('нечего останавливать — ключи стираются как раньше', async () => {
+    const drafts = { runningFor: jest.fn(async () => []) };
+    const launcher = { stop: jest.fn() };
+    const c = ctx();
+    const a = new VkAdsAccountDeletionAdapter({ register: jest.fn() } as any, drafts as any, launcher as any);
+
+    await a.execute(job, c);
+
+    expect(launcher.stop).not.toHaveBeenCalled();
+    expect(c.db.query).toHaveBeenCalledTimes(1);
+  });
+
+  it('purge уносит и черновики кампаний', async () => {
+    const c = ctx();
+    const a = new VkAdsAccountDeletionAdapter({ register: jest.fn() } as any, { runningFor: jest.fn(async () => []) } as any, { stop: jest.fn() } as any);
+
+    await a.execute({ ...job, resourceType: 'vk-ads.purge' }, c);
+
+    const sqls = c.db.query.mock.calls.map((x: any[]) => x[0]).join(' ');
+    expect(sqls).toContain('vk_ad_drafts');
+    expect(sqls).toContain('vk_ads_accounts');
+    expect(sqls).toContain('vk_user_ads_stats');
+    expect(sqls).toContain('vk_user_ads_meta');
+  });
+});
