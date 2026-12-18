@@ -185,16 +185,8 @@ describe('VkAdsLaunchService.launch', () => {
     expect(drafts.setState).toHaveBeenCalledWith('d1', 'failed', 'no_money');
   });
 
-  it('создали план, но не смогли запустить — план остаётся на паузе, состояние failed', async () => {
-    const client = fakeClient({ setStatus: jest.fn(async () => { throw new VkAdsError('unavailable', 500); }) });
-    const drafts = fakeDrafts(draft());
-
-    await expect(make(client, drafts).launch(draft())).rejects.toBeInstanceOf(VkAdsError);
-
-    // Идентификаторы сохранены: повтор не пересоздаст кампанию.
-    expect(drafts.setVkIds).toHaveBeenCalled();
-    expect(drafts.setState).toHaveBeenCalledWith('d1', 'failed', 'unavailable');
-  });
+  // Сценарий «создали план, но не смогли запустить» разобран подробнее в
+  // vk-ads-launch.safety.spec.ts: там же проверено, что план гасится обратно.
 
   it('успех переводит черновик в running', async () => {
     const drafts = fakeDrafts(draft());

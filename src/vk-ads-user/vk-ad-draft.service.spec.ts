@@ -122,7 +122,8 @@ describe('VkAdDraftService', () => {
     await expect(s.confirm('u1', 'd1', 1, 3000)).rejects.toThrow(/изменил/i);
 
     const sql = pg.calls[0].sql.replace(/\s+/g, ' ');
-    expect(sql).toMatch(/state\s*=\s*'awaiting'/);
+    // Состояния два: подтверждение возможно и после осечки запуска (повтор).
+    expect(sql).toMatch(/state IN \('awaiting', 'failed'\)/);
     expect(sql).toMatch(/version\s*=\s*\$/);
     expect(sql).toMatch(/amount_rub\s*=\s*\$/);
     expect(pg.calls[0].params).toEqual(expect.arrayContaining(['u1', 'd1', 1, 3000]));
@@ -143,7 +144,7 @@ describe('VkAdDraftService', () => {
     const s = new VkAdDraftService(pg);
 
     await expect(s.confirm('u1', 'd1', 1, 3000)).rejects.toThrow();
-    expect(pg.calls[0].sql).not.toMatch(/state\s*=\s*'running'/);
+    expect(pg.calls[0].sql).not.toMatch(/'running'/);
   });
 
   it('runningFor отдаёт только идущие кампании этого человека', async () => {
