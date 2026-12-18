@@ -1,9 +1,25 @@
-import { BadRequestException, Body, Controller, Delete, Get, HttpCode, Logger, Post, Query, UseGuards } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  ConflictException,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  Logger,
+  NotFoundException,
+  Param,
+  Post,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
 import { CurrentUser } from '../common/decorators/user.decorator';
 import { JwtGuard } from '../common/guards/jwt.guard';
 import { VkAdsAccountService, VkAdsFailureReason } from './vk-ads-account.service';
 import { VkAdsClient } from './vk-ads.client';
 import { VkAdsUserStatsService } from './vk-ads-user-stats.service';
+import { VkAdDraftConflictError, VkAdDraftService, type AdDraft } from './vk-ad-draft.service';
+import { VkAdsLaunchService } from './vk-ads-launch.service';
 
 /** Тексты человеку — по коду причины; свободный текст VK наружу не идёт никогда. */
 const MESSAGES: Record<VkAdsFailureReason, string> = {
@@ -11,6 +27,51 @@ const MESSAGES: Record<VkAdsFailureReason, string> = {
   no_rights: 'Ключ принят, но у него нет доступа к статистике кабинета. Проверьте права приложения в кабинете VK.',
   unavailable: 'VK сейчас не отвечает. Попробуйте ещё раз через несколько минут.',
 };
+
+/**
+ * Отказ VK человеческой фразой. Код наружу не отдаём: «no_money» человеку не
+ * говорит ничего, а текст самого VK может нести тело запроса с ключами.
+ */
+const LAUNCH_MESSAGES: Record<string, string> = {
+  no_money: 'На рекламном счёте VK не хватает денег. Пополните баланс кабинета VK и запустите снова.',
+  bad_creative: 'VK не принял макет. Попросите ассистента сделать картинку заново.',
+  bad_draft: 'VK не принял кампанию: что-то в ней его не устроило. Попросите ассистента пересобрать черновик.',
+  rate_limited: 'VK сейчас отвечает слишком часто отказом по частоте обращений. Попробуйте через минуту.',
+  bad_key: 'VK не принял ключ кабинета. Подключите кабинет заново.',
+  no_rights: 'У ключа нет права создавать кампании. Проверьте права приложения в кабинете VK.',
+  unavailable: 'VK сейчас не отвечает. Попробуйте ещё раз через несколько минут.',
+};
+
+/** Состояния, из которых черновик можно удалить: идущую кампанию сначала останавливают. */
+const DELETABLE = ['draft', 'awaiting', 'stopped', 'rejected', 'failed'];
+
+/** Черновик наружу: явный перебор полей, ни user_id, ни внутренних отметок. */
+function draftView(d: AdDraft, missing: string[]) {
+  return {
+    id: d.id,
+    state: d.state,
+    objective: d.objective,
+    title: d.title,
+    targetUrl: d.targetUrl,
+    amountRub: d.amountRub,
+    dateStart: d.dateStart,
+    dateEnd: d.dateEnd,
+    geoRegions: d.geoRegions,
+    ageFrom: d.ageFrom,
+    ageTo: d.ageTo,
+    sex: d.sex,
+    headline: d.headline,
+    body: d.body,
+    cta: d.cta,
+    creatives: d.creatives.map((c) => ({ url: c.url })),
+    version: d.version,
+    confirmedAmountRub: d.confirmedAmountRub,
+    confirmedAt: d.confirmedAt,
+    lastReason: d.lastReason,
+    updatedAt: d.updatedAt,
+    missing,
+  };
+}
 
 const DEFAULT_WINDOW_DAYS = 30;
 const MAX_WINDOW_DAYS = 365;
@@ -44,6 +105,8 @@ export class VkAdsUserController {
   constructor(
     private readonly accounts: VkAdsAccountService,
     private readonly stats: VkAdsUserStatsService,
+    private readonly drafts: VkAdDraftService,
+    private readonly launcher: VkAdsLaunchService,
   ) {}
 
   @Post('connect')
@@ -90,6 +153,84 @@ export class VkAdsUserController {
   @Get('dashboard')
   async dashboard(@CurrentUser() u: any, @Query('windowDays') windowDays?: unknown) {
     return this.stats.dashboardFor(u.userId, windowDaysOf(windowDays));
+  }
+
+
+  @Get('drafts')
+  async listDrafts(@CurrentUser() u: any) {
+    const all = await this.drafts.list(u.userId);
+    return { drafts: all.map((d) => draftView(d, this.drafts.missingFields(d))) };
+  }
+
+  @Get('drafts/:id')
+  async getDraft(@CurrentUser() u: any, @Param('id') id: string) {
+    const d = await this.drafts.get(u.userId, id);
+    // Чужой и несуществующий неотличимы: иначе по кодам ответа перебирается чужое.
+    if (!d) throw new NotFoundException('Черновик не найден');
+    return draftView(d, this.drafts.missingFields(d));
+  }
+
+  /**
+   * Запуск кампании — ЕДИНСТВЕННОЕ место, где тратятся деньги человека.
+   *
+   * Заслон целиком серверный: действие приходит из кабинета, с версией и суммой
+   * ровно теми, что были на экране, а подтверждение — атомарный запрос в базе.
+   * У модели такого инструмента нет и быть не может (сторож — chat-tools.ad-draft.spec.ts).
+   */
+  @Post('drafts/:id/launch')
+  @HttpCode(200)
+  async launchDraft(@CurrentUser() u: any, @Param('id') id: string, @Body() body: { version?: unknown; amountRub?: unknown }) {
+    const version = body?.version;
+    const amountRub = body?.amountRub;
+    if (!Number.isInteger(version) || (version as number) < 1) {
+      throw new BadRequestException('Не передана версия черновика, которую видел человек');
+    }
+    if (!Number.isInteger(amountRub) || (amountRub as number) <= 0) {
+      throw new BadRequestException('Не передана подтверждённая сумма в рублях');
+    }
+
+    let confirmed: AdDraft;
+    try {
+      confirmed = await this.drafts.confirm(u.userId, id, version as number, amountRub as number);
+    } catch (e) {
+      if (e instanceof VkAdDraftConflictError) {
+        throw new ConflictException('Черновик изменился после того, как его показали. Откройте его заново и подтвердите ещё раз.');
+      }
+      throw e;
+    }
+
+    try {
+      await this.launcher.launch(confirmed);
+    } catch (e: any) {
+      const reason = e?.name === 'VkAdsError' ? String(e.reason) : 'unavailable';
+      this.log.warn(`vk-ads: запуск кампании не удался — ${reason}`);
+      throw new BadRequestException({ error: reason, message: LAUNCH_MESSAGES[reason] ?? LAUNCH_MESSAGES.unavailable });
+    }
+    return { state: 'running' };
+  }
+
+  @Post('drafts/:id/stop')
+  @HttpCode(200)
+  async stopDraft(@CurrentUser() u: any, @Param('id') id: string) {
+    try {
+      await this.launcher.stop(u.userId, id);
+    } catch (e: any) {
+      if (e instanceof NotFoundException) throw e;
+      const reason = e?.name === 'VkAdsError' ? String(e.reason) : 'unavailable';
+      throw new BadRequestException({ error: reason, message: LAUNCH_MESSAGES[reason] ?? LAUNCH_MESSAGES.unavailable });
+    }
+    return { state: 'stopped' };
+  }
+
+  @Delete('drafts/:id')
+  @HttpCode(204)
+  async deleteDraft(@CurrentUser() u: any, @Param('id') id: string): Promise<void> {
+    const d = await this.drafts.get(u.userId, id);
+    if (!d) throw new NotFoundException('Черновик не найден');
+    if (!DELETABLE.includes(d.state)) {
+      throw new ConflictException('Кампания ещё идёт. Сначала остановите её, потом удаляйте.');
+    }
+    await this.drafts.remove(u.userId, id);
   }
 
   // Мы лишь забываем ключи у себя; приложение в кабинете VK остаётся и отзывается там.

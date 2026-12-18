@@ -329,6 +329,12 @@ export class VkAdDraftService {
     return rows.map(toDraft);
   }
 
+  /** Удаление одного черновика владельцем. Чужой id не трогается. */
+  async remove(userId: string, id: string): Promise<boolean> {
+    const r = await this.pg.query('DELETE FROM vk_ad_drafts WHERE user_id = $1 AND id = $2', [userId, id]);
+    return (r.rowCount ?? 0) > 0;
+  }
+
   async purgeForUser(userId: string): Promise<void> {
     await this.pg.query('DELETE FROM vk_ad_drafts WHERE user_id = $1', [userId]);
   }
