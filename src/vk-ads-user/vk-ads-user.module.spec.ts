@@ -6,6 +6,7 @@ import { SecretsService } from '../products/secrets.service';
 import { VkAdsAccountService } from './vk-ads-account.service';
 import { VkAdsUserStatsService } from './vk-ads-user-stats.service';
 import { VkAdDraftService } from './vk-ad-draft.service';
+import { VkAdsLaunchService } from './vk-ads-launch.service';
 import { VkAdsUserModule } from './vk-ads-user.module';
 
 /**
@@ -28,7 +29,12 @@ describe('VkAdsUserModule: состав и жизненный цикл', () => {
 
   it('сервис статистики объявлен и получает настоящие PgService и VkAdsAccountService', () => {
     expect(Reflect.getMetadata(MODULE_METADATA.PROVIDERS, VkAdsUserModule)).toContain(VkAdsUserStatsService);
-    expect(Reflect.getMetadata('design:paramtypes', VkAdsUserStatsService)).toEqual([PgService, VkAdsAccountService]);
+    expect(Reflect.getMetadata('design:paramtypes', VkAdsUserStatsService)).toEqual([PgService, VkAdsAccountService, VkAdsLaunchService]);
+  });
+
+  it('сервис запуска объявлен и получает настоящие VkAdsAccountService и VkAdDraftService', () => {
+    expect(Reflect.getMetadata(MODULE_METADATA.PROVIDERS, VkAdsUserModule)).toContain(VkAdsLaunchService);
+    expect(Reflect.getMetadata('design:paramtypes', VkAdsLaunchService)).toEqual([VkAdsAccountService, VkAdDraftService]);
   });
 
   it('сервис черновиков объявлен и получает настоящий PgService', () => {

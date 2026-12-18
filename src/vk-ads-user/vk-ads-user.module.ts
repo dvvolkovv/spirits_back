@@ -4,6 +4,7 @@ import { SecretsService } from '../products/secrets.service';
 import { VkAdsAccountService } from './vk-ads-account.service';
 import { VkAdsUserStatsService } from './vk-ads-user-stats.service';
 import { VkAdDraftService } from './vk-ad-draft.service';
+import { VkAdsLaunchService } from './vk-ads-launch.service';
 import { AccountDeletionModule } from '../account-deletion/account-deletion.module';
 import { VkAdsAccountDeletionAdapter } from './vk-ads-account-deletion.adapter';
 import { VkAdsUserController } from './vk-ads-user.controller';
@@ -17,8 +18,8 @@ import { VkAdsUserController } from './vk-ads-user.controller';
 @Module({
   imports: [CommonModule, AccountDeletionModule],
   controllers: [VkAdsUserController],
-  providers: [VkAdsAccountService, SecretsService, VkAdsUserStatsService, VkAdDraftService, VkAdsAccountDeletionAdapter],
-  exports: [VkAdsAccountService, VkAdsUserStatsService, VkAdDraftService],
+  providers: [VkAdsAccountService, SecretsService, VkAdsUserStatsService, VkAdDraftService, VkAdsLaunchService, VkAdsAccountDeletionAdapter],
+  exports: [VkAdsAccountService, VkAdsUserStatsService, VkAdDraftService, VkAdsLaunchService],
 })
 export class VkAdsUserModule implements OnModuleInit {
   constructor(

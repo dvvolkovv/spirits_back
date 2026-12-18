@@ -5,6 +5,7 @@ import * as path from 'path';
 import { PgService } from '../common/services/pg.service';
 import { VkAdsAccountService, VkAdsCreds, VkAdsDecryptError, VkAdsFailureReason } from './vk-ads-account.service';
 import { VkAdsClient, VkAdsError, toFailureReason } from './vk-ads.client';
+import { VkAdsLaunchService } from './vk-ads-launch.service';
 
 export type UserAdsBanner = { bannerId: number; name: string; state: string; shows: number; clicks: number; spent: number };
 export type UserAdsCampaign = {
@@ -64,6 +65,7 @@ export class VkAdsUserStatsService {
   constructor(
     private readonly pg: PgService,
     private readonly accounts: VkAdsAccountService,
+    private readonly launch: VkAdsLaunchService,
   ) {}
 
   /** Шов для тестов: в проде всегда настоящий клиент. */
@@ -205,6 +207,14 @@ export class VkAdsUserStatsService {
       // навсегда остался бы «подключённым».
       await this.accounts.markChecked(userId, true, null);
       this.lastFailure.delete(userId);
+      // Состояния кампаний сверяются ТЕМ ЖЕ клиентом и в том же проходе: второй
+      // опрос упёрся бы в те же лимиты VK. Сбой сверки статистику не отменяет —
+      // цифры уже сохранены, а состояния подтянутся следующим часом.
+      try {
+        await this.launch.syncStates(userId, client);
+      } catch {
+        this.log.warn('vk-ads-user: сверка состояний кампаний не удалась');
+      }
       return { stored: sd.length };
     } catch (e: any) {
       // Клиент умеет и причины записи (нет денег, не тот макет): для статуса кабинета

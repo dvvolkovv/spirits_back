@@ -97,10 +97,11 @@ function setup(ids: string[] = ['u1'], clients: Record<string, any> = {}) {
     credsFor: jest.fn(async (u: string) => ({ clientId: `c-${u}`, clientSecret: `s-${u}` })),
     markChecked: jest.fn(async () => undefined),
   };
-  const svc = new VkAdsUserStatsService(f.pg, accounts as any);
+  const launch = { syncStates: jest.fn(async () => undefined) };
+  const svc = new VkAdsUserStatsService(f.pg, accounts as any, launch as any);
   (svc as any).makeClient = (creds: any) => clients[creds.clientId.slice(2)];
   (svc as any).log = { warn: jest.fn(), error: jest.fn(), log: jest.fn() };
-  return { ...f, accounts, svc };
+  return { ...f, accounts, svc, launch };
 }
 
 describe('VkAdsUserStatsService', () => {
@@ -341,5 +342,37 @@ describe('VkAdsUserStatsService', () => {
         expect((svc as any).log.warn).not.toHaveBeenCalled();
       });
     });
+  });
+});
+
+// Состояния кампаний сверяет тот же часовой проход: своего опроса VK заводить
+// нельзя — лимиты обращений общие на кабинет (§12 спеки).
+describe('сверка состояний кампаний в том же проходе', () => {
+  it('refreshFor зовёт сверку тем же клиентом, что и статистику', async () => {
+    const client = vkClient(DATA);
+    const { svc, launch } = setup(['u1'], { u1: client });
+
+    await svc.refreshFor('u1');
+
+    expect(launch.syncStates).toHaveBeenCalledTimes(1);
+    expect(launch.syncStates.mock.calls[0][0]).toBe('u1');
+    expect(launch.syncStates.mock.calls[0][1]).toBe(client);
+  });
+
+  it('упавшая сверка не роняет статистику: цифры уже сохранены', async () => {
+    const { svc, launch, stats } = setup(['u1'], { u1: vkClient(DATA) });
+    launch.syncStates.mockRejectedValueOnce(new Error('сверка упала'));
+
+    await expect(svc.refreshFor('u1')).resolves.toEqual({ stored: 1 });
+    expect([...stats.values()]).toHaveLength(1);
+  });
+
+  it('без подключённого кабинета сверка не зовётся вовсе', async () => {
+    const { svc, launch, accounts } = setup(['u1'], {});
+    accounts.credsFor.mockResolvedValueOnce(null as any);
+
+    await svc.refreshFor('u1');
+
+    expect(launch.syncStates).not.toHaveBeenCalled();
   });
 });

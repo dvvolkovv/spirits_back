@@ -213,7 +213,7 @@ export class VkAdsLaunchService {
    * объявление — забраковать на модерации. Зовётся из часового тика статистики,
    * своего опроса не заводит: лимиты обращений общие на кабинет.
    */
-  async syncStates(userId: string, client: VkAdsClient): Promise<void> {
+  async syncStates(userId: string, client: Pick<VkAdsClient, 'get'>): Promise<void> {
     const live = await this.drafts.liveWithVkIds(userId);
     if (!live.length) return;
     let plans: any[] = [];
