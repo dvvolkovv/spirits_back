@@ -124,11 +124,16 @@ if [[ "$LAYER" == "all" ]]; then
     node smoke/stand-quiet.js
 fi
 
+# Локальный playwright, а не npx: деплой, запущенный через `ssh host 'bash
+# scripts/deploy.sh'`, не читает nvm — на ноде симлинком выставлен только
+# /usr/local/bin/node, npx там нет. 18.12.2026 весь слой лёг на «npx: command
+# not found» после зелёных сборки, тестов и API-дыма. Тот же довод, что у
+# студии в deploy.sh: npx ещё и поставил бы молча свежую версию мимо пакета.
 if [[ "$LAYER" == "browser" || "$LAYER" == "all" ]]; then
   print_header "LAYER 3/3 — Browser smoke (Playwright)"
   if ! BASE_URL="$BASE_URL" TEST_PHONE="$TEST_PHONE" \
        BASIC_AUTH="$BASIC_AUTH" SSH_TARGET="$SSH_TARGET" \
-       npx playwright test --config=playwright/playwright.config.js --reporter=list; then
+       node_modules/.bin/playwright test --config=playwright/playwright.config.js --reporter=list; then
     echo "  ✗ browser failed"
     FAILED=1
   fi
