@@ -1,10 +1,13 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import axios from 'axios';
-import sharp from 'sharp';
 import { VkAdsAccountService } from './vk-ads-account.service';
 import { VkAdDraftService, type AdDraft } from './vk-ad-draft.service';
 import { VkAdsClient, VkAdsError } from './vk-ads.client';
 import { isOwnImageUrl } from './vk-ad-creatives';
+
+// sharp — CommonJS: default-импорт приезжает undefined. Тот же приём, что в
+// chat-uploads/upload-thumb.ts и tg-bot.service.ts.
+const sharp = require('sharp') as unknown as typeof import('sharp/lib/index');
 
 /**
  * Пакет VK для цели «сайт», который МОЖНО создавать через API: у соседних по
