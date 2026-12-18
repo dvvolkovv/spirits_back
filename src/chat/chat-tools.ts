@@ -461,6 +461,13 @@ export type ToolResult =
       tokensSpent: number;
       cached: boolean;
     }
+  | {
+      ok: true;
+      kind: 'ad_draft';
+      /** null — черновика ещё нет; форму строки задаёт adDraftView ниже. */
+      draft: ReturnType<typeof adDraftView> | null;
+      hint?: string;
+    }
   | { ok: false; error: string; [k: string]: any };
 
 /**
