@@ -609,6 +609,43 @@ Synthetic-раннер шлёт отчёты на `SYNTHETIC_PUSH_URL` — на 
 
 Дизайн — `docs/superpowers/specs/2026-11-11-alert-bot-repair-design.md` (включая раздел «Фиксация расхождений реализации»).
 
+### Реклама в VK у пользователя (`src/vk-ads-user`)
+
+Человек подключает СВОЙ рекламный кабинет VK, ассистенты собирают черновик
+кампании, а **в работу её переводит только нажатие человека** в кабинете
+(Студия → вкладка «Реклама»). Спека — `docs/superpowers/specs/2026-12-17-vk-ads-for-users-design.md`
+(в §12 — всё, что проверено живыми вызовами к VK), планы —
+`docs/superpowers/plans/2026-12-1*-vk-ads-*.md`. Контур `src/vk-ads` (наш
+собственный кабинет и Виртуальный маркетолог) к этому отношения не имеет.
+
+- Ручки (JWT, пользователь только из подписи): `POST/GET/DELETE /webhook/vk-ads/account`
+  (`?stopRunning=1` — остановить идущие кампании и отключить), `GET /webhook/vk-ads/dashboard`,
+  `GET /webhook/vk-ads/drafts`, `GET /webhook/vk-ads/drafts/:id`,
+  `POST /webhook/vk-ads/drafts/:id/launch` `{version, amountRub}`,
+  `POST /webhook/vk-ads/drafts/:id/stop`, `DELETE /webhook/vk-ads/drafts/:id`
+- Таблицы: `vk_ads_accounts` (ключи шифртекстом), `vk_user_ads_stats`,
+  `vk_user_ads_meta`, `vk_ad_drafts` (черновик и его версия). Миграции 001–003
+  применяет `VkAdsUserModule` при старте
+- **Заслон запуска серверный.** `VkAdDraftService.confirm` — ОДИН `UPDATE … WHERE
+  state='awaiting' AND version=$ AND amount_rub=$`: любая правка черновика
+  поднимает `version` и стирает подтверждение, так что запустить можно только
+  ровно то, что человек видел. Инструмента запуска у модели нет и быть не может
+  — сторож `src/chat/chat-tools.ad-draft.spec.ts`
+- **Деньги.** Потолок ставит сам VK полем `budget_limit` (= подтверждённая
+  сумма). ⚠️ VK не принимает `budget_limit` и `budget_limit_day` одновременно
+  («Can't set both…»), поэтому дневного предела нет вовсе
+- **Всё создаётся со `status: 'blocked'`**; единственный платный переход —
+  `blocked → active`, он отдельным и последним вызовом (`VkAdsLaunchService.launch`)
+- ⚠️ Лимиты VK разные по ручкам (объявления — 4/мин, группы — 5/мин и 300/ч):
+  сборка строго последовательная, с паузами. Три размера макета (256×256,
+  1080×607, 607×1080) сервер делает сам из картинки агента через `sharp`
+- Состояния кампаний сверяет ТОТ ЖЕ часовой тик статистики (`syncStates`):
+  второй опрос упёрся бы в те же лимиты
+- Инструмент агентам — `manage_ad_draft` (`show|set|add_creative|submit`), имя
+  в белом списке релея `relay-agent/linkeon-mcp.mjs` (правка релея катится
+  отдельно — `scripts/deploy-relay.sh`)
+
+
 ### Misc
 - `POST /webhook/imagegen` — генерация изображений (заглушка)
 - `POST /webhook/scan-document` — сканирование документа (заглушка)
