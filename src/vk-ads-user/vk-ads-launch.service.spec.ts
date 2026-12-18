@@ -2,7 +2,8 @@ import { VkAdsLaunchService } from './vk-ads-launch.service';
 import { VkAdsError } from './vk-ads.client';
 import type { AdDraft } from './vk-ad-draft.service';
 
-jest.mock('axios', () => ({ get: jest.fn(async () => ({ data: Buffer.from('jpeg-bytes') })) }));
+// default-импорт в сервисе: без __esModule мок приедет пустым объектом.
+jest.mock('axios', () => ({ __esModule: true, default: { get: jest.fn(async () => ({ data: Buffer.from('jpeg-bytes') })) } }));
 
 const draft = (over: Partial<AdDraft> = {}): AdDraft => ({
   id: 'd1',
