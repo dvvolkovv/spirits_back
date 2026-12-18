@@ -54,8 +54,10 @@ describe('справка «Реклама»: запуск объяснён че�
 
   it('в сборке из стора о деньгах ни слова — но запуск всё равно объяснён', () => {
     for (const v of variants().filter((x) => x.where.endsWith('/store'))) {
-      expect(v.text, v.where).not.toMatch(/токен|баланс|пополн/i);
-      expect(v.text, v.where).toContain('в работу кампанию переводит только ваше нажатие');
+      // jest (в отличие от vitest) второго аргумента у expect не принимает —
+      // поэтому вариант называем в самом сообщении.
+      expect(`${v.where}: ${v.text}`).not.toMatch(/токен|баланс|пополн/i);
+      expect(`${v.where}: ${v.text}`).toContain('в работу кампанию переводит только ваше нажатие');
     }
   });
 

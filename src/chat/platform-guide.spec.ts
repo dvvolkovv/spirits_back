@@ -51,7 +51,7 @@ describe('текст блока', () => {
   it('«Реклама»: раздел назван, с адресом, и сказано, кто запускает (в сторе — без адреса)', () => {
     const s = flat(platformSections('ru'));
     // Адрес раздела — вкладка Студии с 18.12.2026; берётся из SECTION_PATHS, не пишется руками.
-    expect(s).toContain('«Реклама» (https://my.linkeon.io/studio?tab=ads) — подключить свой рекламный кабинет VK');
+    expect(s).toContain('«Реклама» (https://my.linkeon.io/studio?tab=ads) — реклама в VK: подключить свой рекламный кабинет');
     expect(s).toContain('Запускает кампанию сам человек нажатием в кабинете');
     expect(s).toContain('а не токены Linkeon');
     const store = flat(platformSections('ru', { store: true }));
