@@ -3,6 +3,7 @@ import { CommonModule } from '../common/common.module';
 import { SecretsService } from '../products/secrets.service';
 import { VkAdsAccountService } from './vk-ads-account.service';
 import { VkAdsUserStatsService } from './vk-ads-user-stats.service';
+import { VkAdDraftService } from './vk-ad-draft.service';
 import { AccountDeletionModule } from '../account-deletion/account-deletion.module';
 import { VkAdsAccountDeletionAdapter } from './vk-ads-account-deletion.adapter';
 import { VkAdsUserController } from './vk-ads-user.controller';
@@ -16,17 +17,19 @@ import { VkAdsUserController } from './vk-ads-user.controller';
 @Module({
   imports: [CommonModule, AccountDeletionModule],
   controllers: [VkAdsUserController],
-  providers: [VkAdsAccountService, SecretsService, VkAdsUserStatsService, VkAdsAccountDeletionAdapter],
-  exports: [VkAdsAccountService, VkAdsUserStatsService],
+  providers: [VkAdsAccountService, SecretsService, VkAdsUserStatsService, VkAdDraftService, VkAdsAccountDeletionAdapter],
+  exports: [VkAdsAccountService, VkAdsUserStatsService, VkAdDraftService],
 })
 export class VkAdsUserModule implements OnModuleInit {
   constructor(
     private readonly accounts: VkAdsAccountService,
     private readonly stats: VkAdsUserStatsService,
+    private readonly drafts: VkAdDraftService,
   ) {}
 
   async onModuleInit(): Promise<void> {
     await this.accounts.migrate();
     await this.stats.migrate();
+    await this.drafts.migrate();
   }
 }
