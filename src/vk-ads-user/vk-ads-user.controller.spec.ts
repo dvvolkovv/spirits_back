@@ -28,7 +28,10 @@ function make() {
   verify.mockImplementation(async () => { calls.push('verify'); return { ok: true, cabinetName: 'Кабинет' }; });
   const dash = { campaigns: [], unassignedBanners: [], totals: { shows: 0, clicks: 0, spent: 0 }, updatedAt: null };
   const stats = { dashboardFor: jest.fn(async () => dash) };
-  return { ctrl: new VkAdsUserController(accounts as any, stats as any), accounts, stats, dash, calls };
+    // Черновиков у этих сценариев нет: они про подключение и статистику.
+  const drafts = { runningFor: jest.fn(async () => []) };
+  const launcher = { stop: jest.fn() };
+  return { ctrl: new VkAdsUserController(accounts as any, stats as any, drafts as any, launcher as any), accounts, stats, dash, calls };
 }
 
 const U = { userId: 'user-1' };

@@ -4,6 +4,10 @@ import type { DeletionJobRow } from '../account-deletion/account-deletion.types'
 import { DeletionRetryError } from '../account-deletion/account-deletion.safe';
 import { discoverVkAdsDeletion, VkAdsAccountDeletionAdapter } from './vk-ads-account-deletion.adapter';
 
+/** Нечего останавливать: эти сценарии про SQL, а не про VK. */
+const NO_DRAFTS = { runningFor: jest.fn(async () => []) } as any;
+const NO_LAUNCHER = { stop: jest.fn() } as any;
+
 const TABLES = ['vk_ads_accounts', 'vk_user_ads_stats', 'vk_user_ads_meta'];
 
 function job(resourceType: string): DeletionJobRow {
@@ -45,7 +49,7 @@ describe('vk-ads удаление аккаунта', () => {
 
   it('purge стирает все три таблицы, каждый DELETE — по user_id и поколению', async () => {
     const c = ctx();
-    await new VkAdsAccountDeletionAdapter({ register: jest.fn() } as any).execute(job('vk-ads.purge'), c);
+    await new VkAdsAccountDeletionAdapter({ register: jest.fn() } as any, NO_DRAFTS, NO_LAUNCHER).execute(job('vk-ads.purge'), c);
     expect(c.assertCurrent).toHaveBeenCalled();
     for (const t of TABLES) {
       const q = c.queries.find((x: any) => x.sql.startsWith(`DELETE FROM ${t} `));
@@ -59,20 +63,20 @@ describe('vk-ads удаление аккаунта', () => {
 
   it('stop стирает только ключи — тик перестаёт ходить в VK по ним', async () => {
     const c = ctx();
-    await new VkAdsAccountDeletionAdapter({ register: jest.fn() } as any).execute(job('vk-ads.stop'), c);
+    await new VkAdsAccountDeletionAdapter({ register: jest.fn() } as any, NO_DRAFTS, NO_LAUNCHER).execute(job('vk-ads.stop'), c);
     expect(c.queries).toHaveLength(1);
     expect(c.queries[0].sql).toMatch(/^DELETE FROM vk_ads_accounts WHERE user_id = \$1/);
   });
 
   it('сбой базы — повторяемая ошибка; чужой тип — отказ', async () => {
-    const a = new VkAdsAccountDeletionAdapter({ register: jest.fn() } as any);
+    const a = new VkAdsAccountDeletionAdapter({ register: jest.fn() } as any, NO_DRAFTS, NO_LAUNCHER);
     await expect(a.execute(job('vk-ads.purge'), ctx(true))).rejects.toBeInstanceOf(DeletionRetryError);
     await expect(a.execute(job('other.purge'), ctx())).rejects.toThrow('unsupported_deletion_resource');
   });
 
   it('onModuleInit регистрирует адаптер', () => {
     const registry = { register: jest.fn() };
-    const a = new VkAdsAccountDeletionAdapter(registry as any);
+    const a = new VkAdsAccountDeletionAdapter(registry as any, NO_DRAFTS, NO_LAUNCHER);
     a.onModuleInit();
     expect(registry.register).toHaveBeenCalledWith(a);
   });
