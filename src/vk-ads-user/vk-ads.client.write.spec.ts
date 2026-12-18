@@ -96,7 +96,7 @@ describe('VkAdsClient: запись', () => {
     mocked.post.mockResolvedValueOnce(tokenOk()).mockRejectedValueOnce(axiosError(500));
     const c = new VkAdsClient(CREDS);
 
-    const e = await c.post('/ad_plans.json', {}).catch((x: any) => x);
+    const e: any = await c.post('/ad_plans.json', {}).catch((x: any) => x);
     expect(e).toBeInstanceOf(VkAdsError);
     const dump = `${e.message}${e.stack}${JSON.stringify(e)}${JSON.stringify(Object.getOwnPropertyNames(e).map((k) => (e as any)[k]))}`;
     expect(dump).not.toContain(CREDS.clientSecret);
@@ -107,7 +107,7 @@ describe('VkAdsClient: запись', () => {
     mocked.post.mockResolvedValueOnce(tokenOk()).mockRejectedValueOnce(axiosError(400, validationFailed('bad_width')));
     const c = new VkAdsClient(CREDS);
 
-    const e = await c.upload(Buffer.from([1]), 'i.jpg').catch((x: any) => x);
+    const e: any = await c.upload(Buffer.from([1]), 'i.jpg').catch((x: any) => x);
     expect(e).toBeInstanceOf(VkAdsError);
     expect(e.reason).toBe('bad_creative');
   });
