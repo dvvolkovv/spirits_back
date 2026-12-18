@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { PgService } from '../common/services/pg.service';
 import { VkAdsAccountService, VkAdsCreds, VkAdsDecryptError, VkAdsFailureReason } from './vk-ads-account.service';
-import { VkAdsClient, VkAdsError } from './vk-ads.client';
+import { VkAdsClient, VkAdsError, toFailureReason } from './vk-ads.client';
 
 export type UserAdsBanner = { bannerId: number; name: string; state: string; shows: number; clicks: number; spent: number };
 export type UserAdsCampaign = {
@@ -207,7 +207,9 @@ export class VkAdsUserStatsService {
       this.lastFailure.delete(userId);
       return { stored: sd.length };
     } catch (e: any) {
-      if (e instanceof VkAdsError) return this.failed(userId, e.reason, e.status);
+      // Клиент умеет и причины записи (нет денег, не тот макет): для статуса кабинета
+      // они все значат «сейчас недоступно» — чинить человеку в них нечего.
+      if (e instanceof VkAdsError) return this.failed(userId, toFailureReason(e.reason), e.status);
       // Ключи не расшифровываются (ротация общего ключа, порча): VK тут ни при чём, и
       // «попробуем снова автоматически» не поможет — только повторное подключение, то есть bad_key.
       if (e instanceof VkAdsDecryptError) return this.failed(userId, 'bad_key', null, 'сохранённые ключи не расшифровываются');
