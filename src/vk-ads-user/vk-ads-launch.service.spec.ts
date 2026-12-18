@@ -72,6 +72,9 @@ function make(client: any, drafts: any) {
   const svc = new VkAdsLaunchService(accounts as any, drafts);
   (svc as any).clientFor = jest.fn(async () => client);
   svc.sleep = jest.fn(async () => undefined);
+  // Настоящий sharp здесь не нужен: эти тесты про форму вызовов к VK, а не про
+  // картинки. Точность размеров проверяется отдельно, на настоящем изображении.
+  svc.resize = jest.fn(async () => Buffer.from('resized'));
   return svc;
 }
 
@@ -283,5 +286,21 @@ describe('VkAdsLaunchService.syncStates', () => {
     await make(client, drafts).syncStates('u1', client as any);
 
     expect(drafts.setState).not.toHaveBeenCalled();
+  });
+});
+
+describe('VkAdsLaunchService.resize (настоящий sharp)', () => {
+  it('делает ровно тот размер, которого требует роль VK', async () => {
+    const sharp = require('sharp');
+    const src = await sharp({ create: { width: 800, height: 800, channels: 3, background: '#4488cc' } })
+      .jpeg()
+      .toBuffer();
+    const svc = new VkAdsLaunchService({} as any, {} as any);
+
+    for (const [w, h] of [[256, 256], [1080, 607], [607, 1080]] as const) {
+      const out = await svc.resize(src, w, h);
+      const meta = await sharp(out).metadata();
+      expect([meta.width, meta.height]).toEqual([w, h]);
+    }
   });
 });
