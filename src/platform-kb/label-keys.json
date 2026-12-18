@@ -147,5 +147,7 @@
   "tmaWallet": "tma.nav.wallet",
   "helpGuide": "help.quick_title",
   "helpFaq": "help.faq_title",
-  "newTicket": "support.open_new_ticket"
+  "newTicket": "support.open_new_ticket",
+  "adsLaunch": "ads.launch_button",
+  "adsStop": "ads.stop_button"
 }
