@@ -7,6 +7,7 @@ import { VkAdsAccountService } from './vk-ads-account.service';
 import { VkAdsUserStatsService } from './vk-ads-user-stats.service';
 import { VkAdDraftService } from './vk-ad-draft.service';
 import { VkAdsLaunchService } from './vk-ads-launch.service';
+import { VkAdsUserController } from './vk-ads-user.controller';
 import { VkAdsUserModule } from './vk-ads-user.module';
 
 /**
@@ -35,6 +36,15 @@ describe('VkAdsUserModule: состав и жизненный цикл', () => {
   it('сервис запуска объявлен и получает настоящие VkAdsAccountService и VkAdDraftService', () => {
     expect(Reflect.getMetadata(MODULE_METADATA.PROVIDERS, VkAdsUserModule)).toContain(VkAdsLaunchService);
     expect(Reflect.getMetadata('design:paramtypes', VkAdsLaunchService)).toEqual([VkAdsAccountService, VkAdDraftService]);
+  });
+
+  it('контроллер получает все четыре зависимости настоящими типами', () => {
+    expect(Reflect.getMetadata('design:paramtypes', VkAdsUserController)).toEqual([
+      VkAdsAccountService,
+      VkAdsUserStatsService,
+      VkAdDraftService,
+      VkAdsLaunchService,
+    ]);
   });
 
   it('сервис черновиков объявлен и получает настоящий PgService', () => {
