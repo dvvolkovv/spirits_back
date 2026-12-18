@@ -561,10 +561,13 @@ export class ChatToolsService {
     private readonly vkAccounts: VkAdsAccountService,
   ) {}
 
-  /** Правится только тот черновик, который ещё не ушёл в VK. */
+  /**
+   * Правится только тот черновик, который ещё не ушёл в VK. Запросом, а не
+   * поиском в первых 50 строках списка: у человека с полусотней кампаний
+   * «показать» говорило бы «черновика нет», а «задать» молча правило старый.
+   */
   private async editableDraft(userId: string): Promise<AdDraft | null> {
-    const all = await this.adDrafts.list(userId);
-    return all.find((d) => d.state === 'draft' || d.state === 'awaiting') ?? null;
+    return this.adDrafts.editableFor(userId);
   }
 
   async executeTool(userId: string, name: string, input: any): Promise<ToolResult> {

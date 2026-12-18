@@ -92,9 +92,14 @@ export class VkAdsAccountDeletionAdapter implements OnModuleInit, AccountDeletio
         for (const d of await this.drafts.runningFor(job.userId)) {
           await this.launcher.stop(job.userId, d.id);
         }
-      } catch (error) {
+      } catch (error: any) {
         if (error instanceof DeletionCancelledError) throw error;
-        throw new DeletionRetryError(deletionErrorKind(error));
+        // Отозванный ключ — отказ навсегда, а не временный: повторять нечем.
+        // Ровно так же поступает ручка отключения кабинета (контроллер).
+        const reason = error?.name === 'VkAdsError' ? String(error.reason) : '';
+        if (reason !== 'bad_key' && reason !== 'no_rights') {
+          throw new DeletionRetryError(deletionErrorKind(error));
+        }
       }
     }
     try {

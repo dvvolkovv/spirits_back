@@ -39,6 +39,7 @@ function fakeDrafts(initial: any = {}) {
       return { ...state };
     }),
     list: jest.fn(async () => [{ ...state }]),
+    editableFor: jest.fn(async () => ({ ...state })),
     get: jest.fn(async () => ({ ...state })),
     submit: jest.fn(async () => ({ ...state, state: 'awaiting' })),
     missingFields: jest.fn((d: any) => (d.targetUrl ? [] : ['ссылка'])),

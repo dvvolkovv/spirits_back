@@ -45,6 +45,7 @@ import { VoiceAvatarAccountDeletionAdapter } from '../voice-avatar/voice-account
 import { EventsAccountDeletionAdapter } from '../events/events-account-deletion.adapter';
 import { TasksAccountDeletionAdapter } from '../tasks/tasks-account-deletion.adapter';
 import { VkAdsAccountDeletionAdapter } from '../vk-ads-user/vk-ads-account-deletion.adapter';
+import { VkAdDraftService } from '../vk-ads-user/vk-ad-draft.service';
 import { SupportAccountDeletionAdapter } from '../support/support-account-deletion.adapter';
 import { PeerAccountDeletionAdapter } from '../peer/peer-account-deletion.adapter';
 import { ContactsAccountDeletionAdapter } from '../contacts/contacts-account-deletion.adapter';
@@ -573,7 +574,9 @@ export function createSyntheticStack(pg: PgService): SyntheticStack {
     new GuestAccountDeletionAdapter(redis as any, registry),
     new LegacyAuthAccountDeletionAdapter(redis as any, registry),
     new LegacySmmAccountDeletionAdapter(pg, registry),
-    new VkAdsAccountDeletionAdapter(registry),
+    // Живой сервис черновиков (его SQL и проверяется), остановка — заглушка:
+    // в синтетике к VK никто не ходит.
+    new VkAdsAccountDeletionAdapter(registry, new VkAdDraftService(pg), { stop: async () => undefined } as any),
   ];
   for (const adapter of adapters) adapter.onModuleInit();
 

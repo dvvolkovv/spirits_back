@@ -1,4 +1,4 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import axios from 'axios';
 import { VkAdsAccountService } from './vk-ads-account.service';
 import { VkAdDraftService, type AdDraft } from './vk-ad-draft.service';
@@ -122,7 +122,7 @@ export class VkAdsLaunchService {
       // Потолок денег ставит сам VK. Дневного предела нет намеренно: VK не
       // принимает оба сразу («Can't set both budget_limit and budget_limit_day»),
       // а твёрдое обещание человеку — именно общая сумма.
-      budget_limit: d.confirmedAmountRub ?? d.amountRub,
+      budget_limit: d.confirmedAmountRub,
       date_start: d.dateStart,
       date_end: d.dateEnd,
       autobidding_mode: BIDDING,
@@ -151,6 +151,9 @@ export class VkAdsLaunchService {
     };
   }
 
+  /** Состояния, из которых остановка осмысленна: кампания уже дошла до VK или идёт к нему. */
+  private static readonly STOPPABLE = ['launching', 'running', 'stopping', 'failed', 'rejected'];
+
   private async createInVk(client: VkAdsClient, d: AdDraft): Promise<{ planId: number; groupId: number; bannerId?: number }> {
     const content = await this.uploadCreatives(client, d);
     const urlId = await client.registerUrl(d.targetUrl as string);
@@ -177,20 +180,70 @@ export class VkAdsLaunchService {
    * после атомарного `confirm`: у модели такого инструмента нет.
    */
   async launch(d: AdDraft): Promise<void> {
+    // Потолок денег берётся ТОЛЬКО из подтверждённого. Пустое поле значит, что
+    // запуск пришёл мимо подтверждения, — такой путь обязан падать, а не
+    // подставлять сумму из черновика, которую человек мог и не видеть.
+    if (!d.confirmedAmountRub || d.confirmedAmountRub <= 0) {
+      await this.drafts.setState(d.id, 'failed', 'bad_draft');
+      throw new VkAdsError('bad_draft', null);
+    }
     const client = await this.clientFor(d.userId);
+    let planId = d.vkPlanId;
     try {
-      let planId = d.vkPlanId;
       if (!planId) {
         const made = await this.createInVk(client, d);
         planId = made.planId;
         await this.drafts.setVkIds(d.id, made);
       }
+
+      // Пока шла сборка (десятки секунд), человек мог нажать «Остановить» в
+      // другой вкладке. Перечитываем состояние ПЕРЕД единственным платным
+      // вызовом: иначе остановка отвечает «остановлено», а кампания уходит в
+      // работу — прямое нарушение анти-цели спеки.
+      const now = await this.drafts.get(d.userId, d.id);
+      if (!now || now.state !== 'launching') {
+        this.log.warn('vk-ads: запуск отменён — черновик больше не в состоянии launching');
+        await this.drafts.setState(d.id, 'stopped');
+        return;
+      }
+
+      // Включаем снизу вверх: объявление и группа сами по себе не крутятся,
+      // пока план на паузе. Деньги начинает тратить только последний вызов.
+      const made = now;
+      if (made.vkBannerId) await this.setActiveQuietly(client, `/banners/${made.vkBannerId}.json`);
+      if (made.vkGroupId) await this.setActiveQuietly(client, `/campaigns/${made.vkGroupId}.json`);
       await client.setStatus(`/ad_plans/${planId}.json`, 'active');
       await this.drafts.setState(d.id, 'running');
     } catch (e) {
-      await this.drafts.setState(d.id, 'failed', reasonOf(e));
-      this.log.warn(`vk-ads: кампания не запустилась — ${reasonOf(e)}`);
+      const reason = reasonOf(e);
+      // Кампания могла остаться включённой: гасим её обратно, и только если это
+      // удалось — говорим «не запустилась». Иначе состояние остаётся живым
+      // (stopping), чтобы её видели и часовая сверка, и кнопка «Остановить».
+      let blocked = true;
+      if (planId) {
+        try {
+          await client.setStatus(`/ad_plans/${planId}.json`, 'blocked');
+        } catch {
+          blocked = false;
+        }
+      }
+      await this.drafts.setState(d.id, blocked ? 'failed' : 'stopping', reason);
+      this.log.warn(`vk-ads: кампания не запустилась — ${reason}${blocked ? '' : ', погасить не удалось'}`);
       throw e;
+    }
+  }
+
+  /**
+   * Включение объявления или группы. Отказ здесь не фатален: при выключенном
+   * плане ни то, ни другое не крутится, а часовая сверка покажет настоящее
+   * состояние. Падать тут значило бы ронять запуск из-за мелочи.
+   */
+  private async setActiveQuietly(client: VkAdsClient, path: string): Promise<void> {
+    try {
+      await client.setStatus(path, 'active');
+      await this.sleep(PAUSE_MS);
+    } catch (e) {
+      this.log.warn(`vk-ads: не удалось включить ${path.split('/')[1]} — ${reasonOf(e)}`);
     }
   }
 
@@ -198,6 +251,11 @@ export class VkAdsLaunchService {
   async stop(userId: string, draftId: string): Promise<void> {
     const d = await this.drafts.get(userId, draftId);
     if (!d) throw new NotFoundException('Кампания не найдена');
+    // Черновик, который никогда не запускали, останавливать нечего: иначе он
+    // уедет в stopped, перестанет правиться агентом и повиснет мёртвым.
+    if (!VkAdsLaunchService.STOPPABLE.includes(d.state)) {
+      throw new ConflictException('Эту кампанию нечего останавливать: она ещё не запускалась');
+    }
     if (!d.vkPlanId) {
       await this.drafts.setState(d.id, 'stopped');
       return;
@@ -234,6 +292,9 @@ export class VkAdsLaunchService {
     }
 
     for (const d of live) {
+      // Кампания прямо сейчас собирается: план в VK ещё на паузе по построению,
+      // и «остановлено» здесь было бы ложью на несколько секунд.
+      if (d.state === 'launching') continue;
       const plan = plans.find((p) => Number(p.id) === d.vkPlanId);
       const banner = banners.find((b) => Number(b.id) === d.vkBannerId);
       if (banner?.moderation_status === 'banned') {

@@ -42,6 +42,9 @@ const LAUNCH_MESSAGES: Record<string, string> = {
   unavailable: 'VK сейчас не отвечает. Попробуйте ещё раз через несколько минут.',
 };
 
+/** Кривой id не должен доходить до колонки uuid: Postgres ответит 22P02, а человек — 500. */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /** Состояния, из которых черновик можно удалить: идущую кампанию сначала останавливают. */
 const DELETABLE = ['draft', 'awaiting', 'stopped', 'rejected', 'failed'];
 
@@ -65,6 +68,9 @@ function draftView(d: AdDraft, missing: string[]) {
     cta: d.cta,
     creatives: d.creatives.map((c) => ({ url: c.url })),
     version: d.version,
+    // Есть ли у кампании объекты в VK: по этому признаку кабинет решает, можно
+    // ли её ещё остановить, даже если у нас записано «не запустилась».
+    inVk: d.vkPlanId !== null,
     confirmedAmountRub: d.confirmedAmountRub,
     confirmedAt: d.confirmedAt,
     lastReason: d.lastReason,
@@ -164,7 +170,7 @@ export class VkAdsUserController {
 
   @Get('drafts/:id')
   async getDraft(@CurrentUser() u: any, @Param('id') id: string) {
-    const d = await this.drafts.get(u.userId, id);
+    const d = UUID_RE.test(id) ? await this.drafts.get(u.userId, id) : null;
     // Чужой и несуществующий неотличимы: иначе по кодам ответа перебирается чужое.
     if (!d) throw new NotFoundException('Черновик не найден');
     return draftView(d, this.drafts.missingFields(d));
@@ -188,6 +194,7 @@ export class VkAdsUserController {
     if (!Number.isInteger(amountRub) || (amountRub as number) <= 0) {
       throw new BadRequestException('Не передана подтверждённая сумма в рублях');
     }
+    if (!UUID_RE.test(id)) throw new NotFoundException('Черновик не найден');
 
     let confirmed: AdDraft;
     try {
@@ -212,10 +219,11 @@ export class VkAdsUserController {
   @Post('drafts/:id/stop')
   @HttpCode(200)
   async stopDraft(@CurrentUser() u: any, @Param('id') id: string) {
+    if (!UUID_RE.test(id)) throw new NotFoundException('Кампания не найдена');
     try {
       await this.launcher.stop(u.userId, id);
     } catch (e: any) {
-      if (e instanceof NotFoundException) throw e;
+      if (e instanceof NotFoundException || e instanceof ConflictException) throw e;
       const reason = e?.name === 'VkAdsError' ? String(e.reason) : 'unavailable';
       throw new BadRequestException({ error: reason, message: LAUNCH_MESSAGES[reason] ?? LAUNCH_MESSAGES.unavailable });
     }
@@ -225,7 +233,7 @@ export class VkAdsUserController {
   @Delete('drafts/:id')
   @HttpCode(204)
   async deleteDraft(@CurrentUser() u: any, @Param('id') id: string): Promise<void> {
-    const d = await this.drafts.get(u.userId, id);
+    const d = UUID_RE.test(id) ? await this.drafts.get(u.userId, id) : null;
     if (!d) throw new NotFoundException('Черновик не найден');
     if (!DELETABLE.includes(d.state)) {
       throw new ConflictException('Кампания ещё идёт. Сначала остановите её, потом удаляйте.');

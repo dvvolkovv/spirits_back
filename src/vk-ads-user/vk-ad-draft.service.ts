@@ -83,8 +83,16 @@ const COLUMNS = `id, user_id, state, objective, title, target_url, amount_rub, d
   confirmed_version, confirmed_amount_rub, confirmed_at, vk_plan_id, vk_group_id, vk_banner_id,
   last_reason, updated_at`;
 
-/** Состояния, в которых кампания живёт у VK и может тратить деньги. */
-const LIVE_STATES = ['launching', 'running', 'stopping'];
+/**
+ * Состояния, при которых у кампании есть объекты в VK и она МОЖЕТ тратить.
+ * `failed` и `rejected` тут не по недосмотру: после сбоя мы не знаем наверняка,
+ * погашена ли кампания, и слепая зона здесь означала бы «мы говорим „не
+ * запустилась“, а деньги идут» (находка рецензии 18.12.2026).
+ */
+const LIVE_STATES = ['launching', 'running', 'stopping', 'failed', 'rejected'];
+
+/** Состояния, в которых черновик ещё правится агентом. */
+const EDITABLE_STATES = ['draft', 'awaiting', 'failed'];
 
 function iso(v: unknown): string | null {
   if (!v) return null;
@@ -176,11 +184,12 @@ export class VkAdDraftService {
       patch.body ?? null,
       patch.cta ?? null,
       patch.creatives ? JSON.stringify(patch.creatives) : null,
+      EDITABLE_STATES,
     ];
     const { rows } = await this.pg.query(
       `WITH existing AS (
          SELECT id FROM vk_ad_drafts
-          WHERE user_id = $1 AND state IN ('draft', 'awaiting')
+          WHERE user_id = $1 AND state = ANY($16::text[])
           ORDER BY updated_at DESC LIMIT 1
        ), upd AS (
          UPDATE vk_ad_drafts SET
@@ -243,11 +252,24 @@ export class VkAdDraftService {
   async runningFor(userId: string): Promise<AdDraft[]> {
     const { rows } = await this.pg.query(
       `SELECT ${COLUMNS} FROM vk_ad_drafts
-        WHERE user_id = $1 AND state IN ('launching', 'running', 'stopping')
+        WHERE user_id = $1
+          AND (state IN ('launching', 'running', 'stopping')
+               OR (vk_plan_id IS NOT NULL AND state IN ('failed', 'rejected')))
         ORDER BY updated_at DESC`,
       [userId],
     );
     return rows.map(toDraft);
+  }
+
+  /** Черновик, который сейчас правится: его и показывает агенту инструмент. */
+  async editableFor(userId: string): Promise<AdDraft | null> {
+    const { rows } = await this.pg.query(
+      `SELECT ${COLUMNS} FROM vk_ad_drafts
+        WHERE user_id = $1 AND state = ANY($2::text[])
+        ORDER BY updated_at DESC LIMIT 1`,
+      [userId, EDITABLE_STATES],
+    );
+    return rows[0] ? toDraft(rows[0]) : null;
   }
 
   /** Чего не хватает, чтобы собрать кампанию. Пустой список — можно показывать человеку. */
@@ -270,9 +292,9 @@ export class VkAdDraftService {
     if (miss.length) throw new VkAdDraftIncompleteError(miss);
     const { rows } = await this.pg.query(
       `UPDATE vk_ad_drafts SET state = 'awaiting', updated_at = now()
-        WHERE user_id = $1 AND id = $2 AND state IN ('draft', 'awaiting')
+        WHERE user_id = $1 AND id = $2 AND state = ANY($3::text[])
         RETURNING ${COLUMNS}`,
-      [userId, id],
+      [userId, id, EDITABLE_STATES],
     );
     if (!rows[0]) throw new VkAdDraftConflictError();
     return toDraft(rows[0]);
@@ -291,7 +313,7 @@ export class VkAdDraftService {
          confirmed_at = now(),
          last_reason = NULL,
          updated_at = now()
-        WHERE user_id = $1 AND id = $2 AND state = 'awaiting' AND version = $3 AND amount_rub = $4
+        WHERE user_id = $1 AND id = $2 AND state IN ('awaiting', 'failed') AND version = $3 AND amount_rub = $4
         RETURNING ${COLUMNS}`,
       [userId, id, version, amountRub],
     );
