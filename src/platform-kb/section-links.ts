@@ -60,7 +60,7 @@ export const SECTION_PATHS = {
   partners: '/profile?open=partners',
   help: '/help',
   support: '/support',
-  ads: '/ads',
+  ads: '/studio?tab=ads',
 } as const;
 
 export type SectionKey = keyof typeof SECTION_PATHS;

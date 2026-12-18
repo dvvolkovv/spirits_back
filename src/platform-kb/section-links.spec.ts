@@ -16,7 +16,6 @@ import { SUPPORTED_LANGUAGES } from '../common/services/language.service';
  */
 // <<< АДРЕСА РАЗДЕЛОВ — общая таблица бэка и фронта, менять в обоих репозиториях
 const SECTION_TABLE = [
-  '/ads',
   '/chat',
   '/help',
   '/profile',
@@ -32,6 +31,7 @@ const SECTION_TABLE = [
   '/profile?settings=1',
   '/search',
   '/studio',
+  '/studio?tab=ads',
   '/studio?tab=agents',
   '/studio?tab=bots',
   '/studio?tab=images',

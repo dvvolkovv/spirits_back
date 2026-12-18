@@ -25,7 +25,7 @@
   "voices": "settings.voices.title",
   "android": "settings.android.title",
   "partners": "nav.referral",
-  "ads": "ads.nav",
+  "ads": "studio.tabs.ads",
   "adsConnect": "ads.connect_button",
   "adsDisconnect": "ads.disconnect_button",
   "invite": "profile.invite_friend_title",
