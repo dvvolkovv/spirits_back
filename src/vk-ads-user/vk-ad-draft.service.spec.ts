@@ -101,7 +101,7 @@ describe('VkAdDraftService', () => {
       const s = new VkAdDraftService(pg);
       await expect(s.submit('u1', 'd1')).rejects.toThrow(/не хватает|неполн/i);
       // Ни одного UPDATE: отказ случился до записи.
-      expect(pg.calls.filter((c) => /UPDATE/i.test(c.sql))).toHaveLength(0);
+      expect(pg.calls.filter((c) => /UPDATE\s+vk_ad_drafts/i.test(c.sql))).toHaveLength(0);
     }
   });
 

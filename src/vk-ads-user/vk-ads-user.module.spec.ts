@@ -5,6 +5,7 @@ import { PgService } from '../common/services/pg.service';
 import { SecretsService } from '../products/secrets.service';
 import { VkAdsAccountService } from './vk-ads-account.service';
 import { VkAdsUserStatsService } from './vk-ads-user-stats.service';
+import { VkAdDraftService } from './vk-ad-draft.service';
 import { VkAdsUserModule } from './vk-ads-user.module';
 
 /**
@@ -30,16 +31,24 @@ describe('VkAdsUserModule: состав и жизненный цикл', () => {
     expect(Reflect.getMetadata('design:paramtypes', VkAdsUserStatsService)).toEqual([PgService, VkAdsAccountService]);
   });
 
-  it('onModuleInit применяет миграцию', async () => {
+  it('сервис черновиков объявлен и получает настоящий PgService', () => {
+    expect(Reflect.getMetadata(MODULE_METADATA.PROVIDERS, VkAdsUserModule)).toContain(VkAdDraftService);
+    expect(Reflect.getMetadata('design:paramtypes', VkAdDraftService)).toEqual([PgService]);
+  });
+
+  it('onModuleInit применяет все миграции модуля', async () => {
     const accounts = { migrate: jest.fn(async () => {}) };
     const stats = { migrate: jest.fn(async () => {}) };
-    await new VkAdsUserModule(accounts as any, stats as any).onModuleInit();
+    const drafts = { migrate: jest.fn(async () => {}) };
+    await new VkAdsUserModule(accounts as any, stats as any, drafts as any).onModuleInit();
     expect(accounts.migrate).toHaveBeenCalledTimes(1);
     expect(stats.migrate).toHaveBeenCalledTimes(1);
+    expect(drafts.migrate).toHaveBeenCalledTimes(1);
   });
 
   it('сбой миграции прокидывается — приложение не стартует без таблицы', async () => {
     const accounts = { migrate: jest.fn(async () => { throw new Error('db down'); }) };
-    await expect(new VkAdsUserModule(accounts as any, { migrate: jest.fn() } as any).onModuleInit()).rejects.toThrow('db down');
+    const ok = { migrate: jest.fn() };
+    await expect(new VkAdsUserModule(accounts as any, ok as any, ok as any).onModuleInit()).rejects.toThrow('db down');
   });
 });
