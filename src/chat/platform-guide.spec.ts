@@ -55,7 +55,7 @@ describe('текст блока', () => {
     expect(s).toContain('Запускает кампанию сам человек нажатием в кабинете');
     expect(s).toContain('а не токены Linkeon');
     const store = flat(platformSections('ru', { store: true }));
-    expect(store).toContain('«Реклама» — подключить');
+    expect(store).toContain('«Реклама» — реклама в VK: подключить');
     expect(store).not.toContain('?tab=ads');
   });
 
