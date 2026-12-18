@@ -19,6 +19,7 @@ const TOOL_ACTIONS: Record<string, string> = {
   upscale_image: 'улучшить картинку',
   generate_video: 'создать видео',
   generate_speech: 'озвучить текст',
+  manage_ad_draft: 'собрать черновик рекламы',
   manage_routine: 'настроить рутину',
   propose_calendar_event: 'предложить событие в календарь',
   read_calendar: 'прочитать календарь',

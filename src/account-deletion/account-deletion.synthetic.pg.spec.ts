@@ -580,6 +580,7 @@ maybe('synthetic deletion lifecycle — полная цепочка против
     await migration('support/migrations/002_support_sla.sql');
     await migration('vk-ads-user/migrations/001_vk_ads_accounts.sql');
     await migration('vk-ads-user/migrations/002_vk_user_ads_stats.sql');
+    await migration('vk-ads-user/migrations/003_vk_ad_drafts.sql');
     // support.purge стирает черновики тикетов алерт-бота — таблица из его
     // миграции (самодостаточна, без FK на support_tickets).
     await migration('alert-bot/migrations/001_alert_bot.sql');
