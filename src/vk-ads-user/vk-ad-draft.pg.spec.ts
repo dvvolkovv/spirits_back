@@ -104,10 +104,11 @@ maybe('VkAdDraftService (pg)', () => {
 
   it('чужой черновик не виден и не подтверждается', async () => {
     const d = await svc.upsert('u1', FULL);
-    await svc.submit('u1', d.id);
+    const sub = await svc.submit('u1', d.id);
 
     await expect(svc.get('u2', d.id)).resolves.toBeNull();
-    await expect(svc.confirm('u2', d.id, 2, 3000)).rejects.toBeInstanceOf(VkAdDraftConflictError);
+    // Версия и сумма верные — единственная причина отказа в том, что это чужой черновик.
+    await expect(svc.confirm('u2', d.id, sub.version, 3000)).rejects.toBeInstanceOf(VkAdDraftConflictError);
   });
 
   it('setVkIds и setState пишут, не трогая version', async () => {
@@ -126,8 +127,8 @@ maybe('VkAdDraftService (pg)', () => {
 
   it('запущенная кампания больше не правится: upsert заводит новый черновик', async () => {
     const d = await svc.upsert('u1', FULL);
-    await svc.submit('u1', d.id);
-    await svc.confirm('u1', d.id, 2, 3000);
+    const sub = await svc.submit('u1', d.id);
+    await svc.confirm('u1', d.id, sub.version, 3000);
     await svc.setState(d.id, 'running');
 
     const next = await svc.upsert('u1', { title: 'Вторая кампания' });
