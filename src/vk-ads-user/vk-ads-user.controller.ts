@@ -236,7 +236,28 @@ export class VkAdsUserController {
   // Мы лишь забываем ключи у себя; приложение в кабинете VK остаётся и отзывается там.
   @Delete('account')
   @HttpCode(204)
-  async disconnect(@CurrentUser() u: any): Promise<void> {
+  async disconnect(@CurrentUser() u: any, @Query('stopRunning') stopRunning?: unknown): Promise<void> {
+    // Пока кампания идёт, стирать ключи нельзя: после этого мы не можем ни
+    // остановить её, ни прочитать по ней цифры, а деньги она тратит (§5 спеки).
+    const live = await this.drafts.runningFor(u.userId);
+    if (live.length && String(stopRunning ?? '') !== '1') {
+      throw new ConflictException({
+        error: 'campaigns_running',
+        count: live.length,
+        message: 'Сейчас идёт реклама. Её нужно остановить — тогда отключим кабинет.',
+      });
+    }
+    for (const d of live) {
+      try {
+        await this.launcher.stop(u.userId, d.id);
+      } catch (e: any) {
+        // Ключ уже отозван у самого VK: остановить мы всё равно не можем, и
+        // держать у себя мёртвую копию ключа незачем — отключаем.
+        const reason = e?.name === 'VkAdsError' ? String(e.reason) : 'unavailable';
+        if (reason !== 'bad_key' && reason !== 'no_rights') throw e;
+        this.log.warn('vk-ads: кампанию не остановить — доступ отозван в VK');
+      }
+    }
     await this.accounts.forget(u.userId);
   }
 }

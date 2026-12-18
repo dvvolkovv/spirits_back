@@ -13,6 +13,8 @@ import type {
   DeletionPlan,
   DeletionResourceType,
 } from '../account-deletion/account-deletion.types';
+import { VkAdDraftService } from './vk-ad-draft.service';
+import { VkAdsLaunchService } from './vk-ads-launch.service';
 
 /**
  * Удаление аккаунта уносит рекламный кабинет, который человек подключил сам.
@@ -42,6 +44,7 @@ const PURGE_SQL: readonly string[] = [
   `DELETE FROM vk_ads_accounts WHERE user_id = $1 AND ${GEN}`,
   `DELETE FROM vk_user_ads_stats WHERE user_id = $1 AND ${GEN}`,
   `DELETE FROM vk_user_ads_meta WHERE user_id = $1 AND ${GEN}`,
+  `DELETE FROM vk_ad_drafts WHERE user_id = $1 AND ${GEN}`,
 ];
 
 export async function discoverVkAdsDeletion(ctx: DeletionDiscovery): Promise<DeletionPlan> {
@@ -66,7 +69,11 @@ export async function discoverVkAdsDeletion(ctx: DeletionDiscovery): Promise<Del
 export class VkAdsAccountDeletionAdapter implements OnModuleInit, AccountDeletionAdapter {
   readonly resourceTypes: readonly DeletionResourceType[] = ['vk-ads.stop', 'vk-ads.purge'];
 
-  constructor(private readonly registry: AccountDeletionRegistry) {}
+  constructor(
+    private readonly registry: AccountDeletionRegistry,
+    private readonly drafts: VkAdDraftService,
+    private readonly launcher: VkAdsLaunchService,
+  ) {}
 
   onModuleInit(): void {
     this.registry.register(this);
@@ -77,6 +84,19 @@ export class VkAdsAccountDeletionAdapter implements OnModuleInit, AccountDeletio
       throw new Error('unsupported_deletion_resource');
     }
     await ctx.assertCurrent(job);
+    // Сначала останавливаем то, что крутится: после удаления ключей кампанию
+    // не остановить и не увидеть, а тратить она продолжит. Сбой — повтор шага,
+    // ключи при этом остаются на месте.
+    if (job.resourceType === 'vk-ads.stop') {
+      try {
+        for (const d of await this.drafts.runningFor(job.userId)) {
+          await this.launcher.stop(job.userId, d.id);
+        }
+      } catch (error) {
+        if (error instanceof DeletionCancelledError) throw error;
+        throw new DeletionRetryError(deletionErrorKind(error));
+      }
+    }
     try {
       const sqls = job.resourceType === 'vk-ads.stop' ? [STOP_SQL] : PURGE_SQL;
       for (const sql of sqls) await ctx.db.query(sql, [job.userId, job.deletionId]);
