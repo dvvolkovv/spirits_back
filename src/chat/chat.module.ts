@@ -24,9 +24,10 @@ import { AccountDeletionModule } from '../account-deletion/account-deletion.modu
 import { ChatFileAccountDeletionAdapter } from './chat-files/chat-file-account-deletion.adapter';
 import { ChatUploadsModule } from './chat-uploads/chat-uploads.module';
 import { ContextResetModule } from './context-reset/context-reset.module';
+import { VkAdsUserModule } from '../vk-ads-user/vk-ads-user.module';
 
 @Module({
-  imports: [MiscModule, CommonModule, RoomModule, VideoModule, CalendarModule, TalerIdModule, SpeechModule, TokensModule, HumanDesignModule, ProductsModule, AccountDeletionModule, ChatUploadsModule, ContextResetModule],
+  imports: [MiscModule, CommonModule, RoomModule, VideoModule, CalendarModule, TalerIdModule, SpeechModule, TokensModule, HumanDesignModule, ProductsModule, AccountDeletionModule, ChatUploadsModule, ContextResetModule, VkAdsUserModule],
   controllers: [ChatController, ChatFilesController, ChatThumbController, ActionPlansController],
   providers: [ChatService, ChatToolsService, ChatFileStore, ChatFilesService, ThumbnailService, CostGrowthService, ActionPlansService, ChatFileAccountDeletionAdapter],
   // ContextResetModule реэкспортируется: точку «Чистого листа» читают и модули,

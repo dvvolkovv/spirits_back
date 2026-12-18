@@ -12,6 +12,9 @@ import { SpeechService } from '../speech/speech.service';
 import { TOP_UP_URL } from '../tokens/balance-context.service';
 import { HumanDesignToolService, type HdToolResult } from '../human-design/hd-tool.service';
 import { IMAGE_TOKENS_HD, imageTokens } from '../misc/image-pricing';
+import { VkAdDraftService, type AdDraft } from '../vk-ads-user/vk-ad-draft.service';
+import { VkAdsAccountService } from '../vk-ads-user/vk-ads-account.service';
+import { isOwnImageUrl } from '../vk-ads-user/vk-ad-creatives';
 
 /**
  * Подсказка ассистенту к отказу по балансу (бэклог faa0d127, 16.11.2026):
@@ -371,6 +374,36 @@ export const CHAT_TOOLS = [
       required: ['date', 'time', 'city'],
     },
   },
+  {
+    name: 'manage_ad_draft',
+    description:
+      'Собрать ЧЕРНОВИК рекламной кампании VK для человека: куда ведём, кому показываем, сколько готов потратить, ' +
+      'заголовок, текст и макеты. Этот инструмент НЕ запускает рекламу и не тратит деньги: запустить кампанию ' +
+      'может только сам человек нажатием в кабинете (Студия → Реклама). Твоё дело — собрать черновик и действием ' +
+      'submit показать его на подтверждение. Действия: show — что уже собрано и чего не хватает; set — задать поля; ' +
+      'add_creative — добавить готовый макет (адрес картинки, которую ты сделал generate_image или generate_banner); ' +
+      'submit — показать человеку на подтверждение. Заголовок не длиннее 40 знаков, текст — 90: длиннее обрежется.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['show', 'set', 'add_creative', 'submit'] },
+        title: { type: 'string', description: 'Название кампании для самого человека.' },
+        targetUrl: { type: 'string', description: 'Куда ведёт объявление: https-адрес сайта или страницы человека.' },
+        amountRub: { type: 'integer', description: 'ПОТОЛОК расхода в рублях: больше этой суммы VK не спишет.' },
+        dateStart: { type: 'string', description: 'Первый день показов, YYYY-MM-DD.' },
+        dateEnd: { type: 'string', description: 'Последний день показов, YYYY-MM-DD.' },
+        geo: { type: 'array', items: { type: 'integer' }, description: 'Регионы показа номерами VK (188 — Россия).' },
+        ageFrom: { type: 'integer' },
+        ageTo: { type: 'integer' },
+        sex: { type: 'string', enum: ['any', 'female', 'male'] },
+        headline: { type: 'string', description: 'Заголовок объявления, до 40 знаков.' },
+        body: { type: 'string', description: 'Текст объявления, до 90 знаков.' },
+        cta: { type: 'string', description: 'Надпись на кнопке по словарю VK: learnMore, signUp, book, enroll, call, buy.' },
+        imageUrl: { type: 'string', description: 'Для add_creative: адрес картинки, сделанной тобой же в Linkeon.' },
+      },
+      required: ['action'],
+    },
+  },
 ];
 
 export type ToolResult =
@@ -477,6 +510,41 @@ export function validateProposedEvent(input: {
   return { ok: true };
 }
 
+/** Целое из того, что прислала модель: '3000' и 3000 одинаковы, мусор — undefined. */
+function intOrNull(v: unknown): number | undefined {
+  if (v === null || v === undefined || v === '') return undefined;
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.trunc(n) : undefined;
+}
+
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Черновик рекламы наружу: без userId и без внутренних отметок. Модель видит
+ * ровно то, что увидит человек на экране подтверждения, — и ничего сверх.
+ */
+export function adDraftView(d: AdDraft, missing: string[]) {
+  return {
+    id: d.id,
+    state: d.state,
+    title: d.title,
+    targetUrl: d.targetUrl,
+    amountRub: d.amountRub,
+    dateStart: d.dateStart,
+    dateEnd: d.dateEnd,
+    geoRegions: d.geoRegions,
+    ageFrom: d.ageFrom,
+    ageTo: d.ageTo,
+    sex: d.sex,
+    headline: d.headline,
+    body: d.body,
+    cta: d.cta,
+    creatives: d.creatives.map((c) => ({ url: c.url })),
+    version: d.version,
+    missing,
+  };
+}
+
 @Injectable()
 export class ChatToolsService {
   private readonly logger = new Logger(ChatToolsService.name);
@@ -489,7 +557,15 @@ export class ChatToolsService {
     private readonly calendar: CalendarService,
     private readonly speech: SpeechService,
     private readonly humanDesign: HumanDesignToolService,
+    private readonly adDrafts: VkAdDraftService,
+    private readonly vkAccounts: VkAdsAccountService,
   ) {}
+
+  /** Правится только тот черновик, который ещё не ушёл в VK. */
+  private async editableDraft(userId: string): Promise<AdDraft | null> {
+    const all = await this.adDrafts.list(userId);
+    return all.find((d) => d.state === 'draft' || d.state === 'awaiting') ?? null;
+  }
 
   async executeTool(userId: string, name: string, input: any): Promise<ToolResult> {
     try {
@@ -760,6 +836,98 @@ export class ChatToolsService {
         });
         const totalDurationMin = mapped.reduce((s, e) => s + (e.durationMin || 0), 0);
         return { ok: true, kind: 'calendar_read', from, to, connected, count: mapped.length, totalDurationMin, events: mapped };
+      }
+
+      if (name === 'manage_ad_draft') {
+        const action = String(input?.action ?? 'show');
+        if (!['show', 'set', 'add_creative', 'submit'].includes(action)) {
+          return {
+            ok: false,
+            error: `Неизвестное действие «${action}». Запустить рекламу этот инструмент не может: кампанию запускает сам человек кнопкой в кабинете.`,
+          };
+        }
+
+        if (action === 'show') {
+          const d = await this.editableDraft(userId);
+          if (!d) return { ok: true, kind: 'ad_draft', draft: null, hint: 'Черновика ещё нет: задай поля действием set.' };
+          return { ok: true, kind: 'ad_draft', draft: adDraftView(d, this.adDrafts.missingFields(d)) };
+        }
+
+        if (action === 'set') {
+          const patch: Record<string, unknown> = {};
+          const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+          const title = str(input?.title);
+          if (title) patch.title = title;
+          const url = str(input?.targetUrl);
+          if (url) {
+            if (!/^https:\/\//i.test(url)) return { ok: false, error: 'Ссылка должна начинаться с https://' };
+            patch.targetUrl = url;
+          }
+          const amount = intOrNull(input?.amountRub);
+          if (amount !== undefined) {
+            if (amount <= 0) return { ok: false, error: 'Сумма должна быть больше нуля' };
+            patch.amountRub = amount;
+          }
+          for (const [key, field] of [['dateStart', 'dateStart'], ['dateEnd', 'dateEnd']] as const) {
+            const v = str(input?.[key]);
+            if (v) {
+              if (!DAY_RE.test(v)) return { ok: false, error: `Дата ${key} должна быть вида 2026-12-20` };
+              patch[field] = v;
+            }
+          }
+          if (Array.isArray(input?.geo)) {
+            const geo = input.geo.map(intOrNull).filter((n: number | undefined): n is number => n !== undefined);
+            if (geo.length) patch.geoRegions = geo;
+          }
+          const ageFrom = intOrNull(input?.ageFrom);
+          if (ageFrom !== undefined) patch.ageFrom = ageFrom;
+          const ageTo = intOrNull(input?.ageTo);
+          if (ageTo !== undefined) patch.ageTo = ageTo;
+          const sex = str(input?.sex);
+          if (sex && ['any', 'female', 'male'].includes(sex)) patch.sex = sex;
+          // Длина — требование VK к ролям title_40_vkads и text_90: длиннее объявление не создастся.
+          const headline = str(input?.headline);
+          if (headline) patch.headline = headline.slice(0, 40);
+          const body = str(input?.body);
+          if (body) patch.body = body.slice(0, 90);
+          const cta = str(input?.cta);
+          if (cta) patch.cta = cta;
+          if (!Object.keys(patch).length) return { ok: false, error: 'Нечего менять: ни одно поле не передано' };
+
+          const d = await this.adDrafts.upsert(userId, patch as any);
+          return { ok: true, kind: 'ad_draft', draft: adDraftView(d, this.adDrafts.missingFields(d)) };
+        }
+
+        if (action === 'add_creative') {
+          const imageUrl = input?.imageUrl;
+          if (!isOwnImageUrl(imageUrl)) {
+            return { ok: false, error: 'Макет берётся только из картинок, сделанных здесь же (generate_image или generate_banner).' };
+          }
+          const cur = await this.editableDraft(userId);
+          const creatives = [...(cur?.creatives ?? []), { url: String(imageUrl) }];
+          const d = await this.adDrafts.upsert(userId, { creatives } as any);
+          return { ok: true, kind: 'ad_draft', draft: adDraftView(d, this.adDrafts.missingFields(d)) };
+        }
+
+        // submit
+        const acc = await this.vkAccounts.statusFor(userId);
+        if (!acc.connected) {
+          return {
+            ok: false,
+            error: 'Рекламный кабинет VK ещё не подключён. Человеку нужно подключить его в кабинете: Студия → Реклама.',
+          };
+        }
+        const d = await this.editableDraft(userId);
+        if (!d) return { ok: false, error: 'Черновика ещё нет: сначала задай поля действием set.' };
+        const missing = this.adDrafts.missingFields(d);
+        if (missing.length) return { ok: false, error: `Черновику не хватает: ${missing.join(', ')}`, missing };
+        const sent = await this.adDrafts.submit(userId, d.id);
+        return {
+          ok: true,
+          kind: 'ad_draft',
+          draft: adDraftView(sent, []),
+          hint: 'Черновик ждёт человека в разделе Студия → Реклама. Запустить его можешь не ты: человек сам нажимает «Запустить», и только тогда тратятся его деньги.',
+        };
       }
 
       return { ok: false, error: `unknown tool: ${name}` };

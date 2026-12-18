@@ -22,6 +22,7 @@ export const LINKEON_TOOLS = [
   "mcp__linkeon__generate_speech",
   "mcp__linkeon__read_calendar",
   "mcp__linkeon__calculate_human_design",
+  "mcp__linkeon__manage_ad_draft",
 ].join(",");
 
 // Поле multipart как пришло: повторённое приходит массивом — поэтому

@@ -48,9 +48,9 @@ test("isHttpsUrl: строка https — да; http и не-строка — н�
   assert.equal(isHttpsUrl(null), false);
 });
 
-test("LINKEON_TOOLS — 11 имён mcp__linkeon__* через запятую", () => {
+test("LINKEON_TOOLS — 12 имён mcp__linkeon__* через запятую", () => {
   const names = LINKEON_TOOLS.split(",");
-  assert.equal(names.length, 11);
+  assert.equal(names.length, 12);
   for (const n of names) assert.match(n, /^mcp__linkeon__[a-z_]+$/);
 });
 
