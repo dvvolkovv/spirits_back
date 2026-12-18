@@ -51,7 +51,7 @@ maybe('VkAdsAccountDeletionAdapter (pg)', () => {
     await admin?.end();
   });
   beforeEach(async () => {
-    await pool.query('TRUNCATE vk_ads_accounts, vk_user_ads_stats, vk_user_ads_meta, user_id, vk_ads_stats');
+    await pool.query('TRUNCATE vk_ads_accounts, vk_user_ads_stats, vk_user_ads_meta, vk_ad_drafts, user_id, vk_ads_stats');
     await pool.query(`INSERT INTO user_id VALUES ('u1','deleted',$1), ('u2','active',NULL)`, [GEN]);
     for (const u of ['u1', 'u2']) {
       await pool.query(`INSERT INTO vk_ads_accounts (user_id, secrets_encrypted) VALUES ($1, '\\x00')`, [u]);
