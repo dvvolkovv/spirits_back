@@ -11,6 +11,7 @@ import { TgConfigService, TgBotConfigRow } from './tg-config.service';
 import { TgRouterService, isForeignBotCommand } from './tg-router.service';
 import { isPrivateConfig } from './tg-chat-kind';
 import { escapeHtml } from './tg-html';
+import { splitForTelegram, TELEGRAM_TEXT_LIMIT } from './tg-text-split';
 import { tgText, formatTgNumber, ownerTgLanguage, linkedTgLanguage, pickTgLanguage, TgLang, TgTextKey } from './tg-i18n';
 import { TgClaimFailure } from './tg-claim.service';
 import { TgMeetingService } from './tg-meeting.service';
@@ -265,8 +266,14 @@ const CLAIM_FAILURE_TEXT: Record<TgClaimFailure, TgTextKey> = {
   own_bot_here: 'claim_own_bot_here',
 };
 
-/** Эхо расшифровки голосового — подсказка «что я услышал», не стенограмма. */
-const ECHO_MAX_CHARS = 1024;
+/**
+ * Кусок эха расшифровки голосового. Эхо показывается целиком: раньше оно
+ * резалось на 1024 символах, и человек, надиктовавший длинное сообщение,
+ * видел «…» посреди слова и думал, что бот его не дослушал (жалоба владельца
+ * 19.12.2026), хотя ассистент получал всё. Кусок меньше лимита Telegram с
+ * запасом на обёртку и HTML-экранирование — см. TgBotService.echoMessages.
+ */
+const ECHO_CHUNK_CHARS = 3500;
 
 /**
  * Кнопки блога приходят тем же вебхуком, что и кнопки ассистентов.
@@ -1142,15 +1149,14 @@ export class TgBotService implements OnModuleInit {
         try {
           // HTML с экранированием: в legacy-Markdown любой из _ * [ ` в
           // расшифровке ронял сообщение, и эха просто не было.
-          // Режем по символам, а не по UTF-16: slice посреди эмодзи оставлял
-          // половинку суррогатной пары.
-          const chars = Array.from(workingText);
-          const heard = chars.length > ECHO_MAX_CHARS ? chars.slice(0, ECHO_MAX_CHARS).join('') + '…' : workingText;
-          await this.grammy.sendMessage(
-            msg.chat.id,
-            `🎙️ <i>«${escapeHtml(heard)}»</i>`,
-            { reply_to_message_id: msg.message_id, parse_mode: 'HTML' },
-          );
+          // Цитата — только у первого куска, как в sendMessage.
+          for (const [i, html] of TgBotService.echoMessages(workingText).entries()) {
+            await this.grammy.sendMessage(
+              msg.chat.id,
+              html,
+              i === 0 ? { reply_to_message_id: msg.message_id, parse_mode: 'HTML' } : { parse_mode: 'HTML' },
+            );
+          }
         } catch { /* эхо — подсказка, не повод ронять ход */ }
       }
 
@@ -1305,13 +1311,20 @@ export class TgBotService implements OnModuleInit {
       if (speech) {
         try {
           this.grammy.sendChatAction(msg.chat.id, 'record_voice').catch(() => {});
-          const tts = await this.voice.synthesize(speech);
-          voiceTtsCostUsd = tts.costUsd;
-          const plan = TgBotService.voiceCaptionPlan(textToSend);
-          await this.grammy.sendVoice(msg.chat.id, tts.buffer, {
-            reply_to_message_id: msg.message_id,
-            ...(plan.caption !== undefined ? { caption: plan.caption } : {}),
-          });
+          // Длинный ответ — несколькими голосовыми (TTS_INPUT_LIMIT). Все куски
+          // синтезируются до отправки первого: если один не вышел, ответ уходит
+          // текстом целиком, без обрывка голоса.
+          const voices = await Promise.all(TgBotService.speechParts(speech).map((part) => this.voice.synthesize(part)));
+          voiceTtsCostUsd = voices.reduce((sum, v) => sum + v.costUsd, 0);
+          const plan: { caption?: string; needsSeparateText: boolean } = voices.length === 1
+            ? TgBotService.voiceCaptionPlan(textToSend)
+            : { needsSeparateText: true };
+          for (const [i, v] of voices.entries()) {
+            await this.grammy.sendVoice(msg.chat.id, v.buffer, {
+              ...(i === 0 ? { reply_to_message_id: msg.message_id } : {}),
+              ...(i === 0 && plan.caption !== undefined ? { caption: plan.caption } : {}),
+            });
+          }
           if (plan.needsSeparateText) {
             replyChatId = await this.deliverReplyText(msg.chat.id, msg.message_id, textToSend, turnLang, cfg);
           }
@@ -1425,6 +1438,38 @@ export class TgBotService implements OnModuleInit {
    * Длинный ответ отправляем отдельным сообщением — там нарезка работает.
    */
   static readonly VOICE_CAPTION_LIMIT = 1024;
+
+  /**
+   * OpenAI TTS принимает не больше 4096 символов за запрос и на длинном
+   * отвечает 400 string_too_long. Весь ответ уходил одним куском — и всё, что
+   * длиннее, молча приходило текстом: «через раз отвечает голосом» (жалоба
+   * владельца 19.12.2026, четыре таких ответа за день). splitForTelegram
+   * считает UTF-16, это не меньше числа символов, так что кусок в лимите.
+   */
+  static readonly TTS_INPUT_LIMIT = 4096;
+
+  static speechParts(speech: string): string[] {
+    return splitForTelegram(speech, TgBotService.TTS_INPUT_LIMIT);
+  }
+
+  /**
+   * Эхо расшифровки голосового — целиком, сколько нужно сообщений. Каждое —
+   * готовый HTML не длиннее лимита Telegram: иначе sendMessage нарезал бы
+   * разметку посреди тега. Кусок, который после экранирования не влез
+   * (много & и < в речи), делится пополам ещё раз.
+   */
+  static echoMessages(transcript: string): string[] {
+    const wrap = (part: string) => `🎙️ <i>«${escapeHtml(part)}»</i>`;
+    const out: string[] = [];
+    const queue = splitForTelegram(transcript, ECHO_CHUNK_CHARS);
+    while (queue.length) {
+      const part = queue.shift() as string;
+      const html = wrap(part);
+      if (html.length <= TELEGRAM_TEXT_LIMIT || part.length < 2) out.push(html);
+      else queue.unshift(...splitForTelegram(part, Math.ceil(part.length / 2)));
+    }
+    return out;
+  }
 
   static voiceCaptionPlan(text: string): { caption?: string; needsSeparateText: boolean } {
     return text.length <= TgBotService.VOICE_CAPTION_LIMIT
