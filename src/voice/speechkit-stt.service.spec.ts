@@ -102,6 +102,17 @@ describe('SpeechKit: опции сессии', () => {
     expect(writes[0].session_options.recognition_model.language_restriction.language_code).toEqual(['ru-RU']);
   });
 
+  it('после end аудио в стрим не пишется — иначе gRPC роняет сессию «write after end» раньше финала', () => {
+    const { service, writes } = makeService();
+    const cb = callbacks();
+    const handle = service.openStream(cb, 'ru');
+    handle.push(Buffer.from([1, 2]));
+    handle.end();
+    handle.push(Buffer.from([3, 4]));
+    expect(writes.filter((w) => w.chunk).map((w) => [...w.chunk.data])).toEqual([[1, 2]]);
+    expect(cb.onError).not.toHaveBeenCalled();
+  });
+
   it('неподдерживаемый язык — ошибка, gRPC-клиент не создаётся и в Яндекс ничего не уходит', () => {
     const { service, writes, created } = makeService();
     const cb = callbacks();

@@ -180,6 +180,151 @@ describe('голосовой WebSocket: язык из профиля', () => {
   });
 });
 
+/// Клиент после stop ещё шлёт кадры, пока сервер не закроет сокет. Раньше они
+/// шли в уже завершённый стрим, gRPC отвечал «write after end», и сессия
+/// закрывалась с stt_error до финала SpeechKit: обрезался хвост фразы, а
+/// короткая фраза без partial пропадала целиком.
+describe('голосовой WebSocket: после stop', () => {
+  it('аудио после stop в стрим не идёт', async () => {
+    const ws = fakeWs();
+    const { stt, handle } = fakeStt();
+    await handleConnection(ws, 'u-1', stt, langs('ru'));
+    const a = Buffer.from([1, 0]);
+    ws.emit('message', a, true);
+    ws.emit('message', Buffer.from(JSON.stringify({ type: 'stop' })), false);
+    ws.emit('message', Buffer.from([2, 0]), true);
+    expect(handle.push.mock.calls.map((c) => c[0])).toEqual([a]);
+    expect(handle.end).toHaveBeenCalledTimes(1);
+  });
+
+  it('stop до открытия стрима — кадры после него не копятся', async () => {
+    const ws = fakeWs();
+    const { stt, handle } = fakeStt();
+    let release!: (l: string) => void;
+    const done = handleConnection(ws, 'u-1', stt, langs(new Promise<string>((r) => { release = r; })));
+    const a = Buffer.from([1, 0]);
+    ws.emit('message', a, true);
+    ws.emit('message', Buffer.from(JSON.stringify({ type: 'stop' })), false);
+    ws.emit('message', Buffer.from([2, 0]), true);
+    release('ru');
+    await done;
+    expect(handle.push.mock.calls.map((c) => c[0])).toEqual([a]);
+    expect(handle.end).toHaveBeenCalledTimes(1);
+  });
+});
+
+/// Жалоба 19.12.2026: на Android Chrome диктовка «через раз» — микрофон горит,
+/// текста нет. По логу нельзя было отличить тишину с телефона от молчания
+/// SpeechKit. Теперь на каждую сессию — одна строка итога.
+describe('голосовой WebSocket: итог сессии в логе', () => {
+  let log: jest.SpyInstance;
+  beforeEach(() => { log = jest.spyOn(Logger.prototype, 'log').mockImplementation(() => {}); });
+  afterEach(() => log.mockRestore());
+
+  const summaries = () => log.mock.calls.map((c) => String(c[0])).filter((s) => s.startsWith('dictation '));
+  const pcm = (...samples: number[]) => {
+    const b = Buffer.alloc(samples.length * 2);
+    samples.forEach((s, i) => b.writeInt16LE(s, i * 2));
+    return b;
+  };
+  const text = (obj: any) => Buffer.from(JSON.stringify(obj));
+
+  it('одна строка: кадры, нулевые кадры, пик, partial, причина конца; текста речи нет', async () => {
+    const ws = fakeWs();
+    const { stt } = fakeStt();
+    await handleConnection(ws, 'u-1', stt, langs('ru'));
+    const cb = stt.openStream.mock.calls[0][0];
+    ws.emit('message', pcm(0, 0, 0), true);
+    ws.emit('message', pcm(100, -16384, 5), true);
+    cb.onPartial('привет');
+    ws.emit('close');
+    const lines = summaries();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/u=u-1 /);
+    expect(lines[0]).toMatch(/lang=ru /);
+    expect(lines[0]).toMatch(/frames=2 zero=1 /);
+    expect(lines[0]).toMatch(/peak=-6dBFS /);
+    expect(lines[0]).toMatch(/partials=1 finals=0 /);
+    expect(lines[0]).toMatch(/end=client_close/);
+    expect(lines[0]).not.toMatch(/привет/);
+  });
+
+  it('из телефона пришли одни нули — peak=-inf', async () => {
+    const ws = fakeWs();
+    const { stt } = fakeStt();
+    await handleConnection(ws, 'u-1', stt, langs('ru'));
+    for (let i = 0; i < 3; i++) ws.emit('message', pcm(0, 0), true);
+    ws.emit('close');
+    expect(summaries()[0]).toMatch(/frames=3 zero=3 peak=-inf /);
+    expect(summaries()[0]).toMatch(/partials=0 finals=0 first=- /);
+  });
+
+  it('кадры после stop считаются отдельно, финал от SpeechKit — end=done', async () => {
+    const ws = fakeWs();
+    const { stt } = fakeStt();
+    await handleConnection(ws, 'u-1', stt, langs('ru'));
+    const cb = stt.openStream.mock.calls[0][0];
+    ws.emit('message', pcm(10), true);
+    ws.emit('message', text({ type: 'stop' }), false);
+    ws.emit('message', pcm(10), true);
+    ws.emit('message', pcm(10), true);
+    cb.onFinal('итог');
+    cb.onEnd();
+    ws.emit('close');
+    expect(summaries()[0]).toMatch(/frames=1 /);
+    expect(summaries()[0]).toMatch(/afterStop=2 /);
+    expect(summaries()[0]).toMatch(/finals=1 /);
+    expect(summaries()[0]).toMatch(/end=done/);
+  });
+
+  it('ошибка SpeechKit — end=stt_error', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+    try {
+      const ws = fakeWs();
+      const { stt } = fakeStt();
+      await handleConnection(ws, 'u-1', stt, langs('ru'));
+      stt.openStream.mock.calls[0][0].onError(new Error('boom'));
+      ws.emit('close');
+      expect(summaries()[0]).toMatch(/end=stt_error/);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('error и close — строка всё равно одна', async () => {
+    const ws = fakeWs();
+    const { stt } = fakeStt();
+    await handleConnection(ws, 'u-1', stt, langs('ru'));
+    ws.emit('error', new Error('reset'));
+    ws.emit('close');
+    expect(summaries()).toHaveLength(1);
+  });
+
+  it('диагностика микрофона с клиента — в итоге: только известные поля, подпись короткая', async () => {
+    const ws = fakeWs();
+    const { stt } = fakeStt();
+    await handleConnection(ws, 'u-1', stt, langs('ru'));
+    ws.emit('message', text({
+      type: 'diag', label: 'Headset earpiece "x"\n' + 'я'.repeat(200), muted: true, readyState: 'live',
+      sampleRate: 48000, ctxRate: 44100, ctxState: 'running', echoCancellation: true, secret: 'nope',
+    }), false);
+    ws.emit('message', text({ type: 'diag', event: 'mute' }), false);
+    ws.emit('message', text({ type: 'diag', event: 'rm -rf' }), false);
+    ws.emit('close');
+    const line = summaries()[0];
+    expect(line).toMatch(/muted=true/);
+    expect(line).toMatch(/sampleRate=48000/);
+    expect(line).toMatch(/ctxRate=44100/);
+    expect(line).toMatch(/ctxState=running/);
+    expect(line).toMatch(/events=mute(?! rm)/);
+    expect(line).not.toMatch(/secret|nope|rm -rf/);
+    const label = line.match(/label="([^"]*)"/)?.[1] ?? '';
+    expect(label.startsWith('Headset earpiece')).toBe(true);
+    expect(label.length).toBeLessThanOrEqual(60);
+    expect(line).not.toMatch(/\n/);
+  });
+});
+
 describe('голосовой WebSocket: живой сервер', () => {
   let server: http.Server;
   let stt: any;
