@@ -390,16 +390,22 @@ describe('TgBotService.handleChatMessage: реплики бота — тольк
     expect(zeroNotices(sent())).toHaveLength(1);
   });
 
-  it('эхо длинной расшифровки режется по символам и с «…», а не посреди эмодзи', async () => {
+  // До 19.12.2026 эхо резалось на 1024 символах с «…», и надиктовавший длинное
+  // думал, что бот его не дослушал. Теперь эхо целиком — при нужде несколькими
+  // сообщениями, — а куски по-прежнему не рвут эмодзи пополам.
+  it('эхо длинной расшифровки — целиком, без «…»; куски не рвут эмодзи', async () => {
     const { svc, sent } = makeTurnBot({ transcript: 'Финансист ' + 'я'.repeat(1100) });
     await (svc as any).handleChatMessage(groupMsg({ voice: true }), CFG);
     const echo = echoes(sent())[0];
-    expect(echo).toContain('…»');
-    const long = makeTurnBot({ transcript: 'Финансист ' + '\u{1F600}'.repeat(600) });
+    expect(echo).not.toContain('…');
+    expect(echo.split('я').length - 1).toBe(1100);
+    const long = makeTurnBot({ transcript: 'Финансист ' + '\u{1F600}'.repeat(3000) });
     await (long.svc as any).handleChatMessage(groupMsg({ voice: true }), CFG);
-    const echo2 = echoes(long.sent())[0];
-    expect(echo2).not.toContain('…');
-    expect(Array.from(echo2).filter((c) => c === '\u{1F600}')).toHaveLength(600);
+    const all = echoes(long.sent());
+    expect(all.length).toBeGreaterThan(1);
+    const joined = all.join('');
+    expect(joined).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+    expect(Array.from(joined).filter((c) => c === '\u{1F600}')).toHaveLength(3000);
   });
 
   it('нулевой баланс в группе — владелец узнаёт сам, личкой (даже если к боту не обращались)', async () => {
