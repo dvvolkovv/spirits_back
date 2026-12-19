@@ -144,13 +144,18 @@ export class SpeechkitSttService implements OnModuleInit {
       return { push: () => {}, end: () => {} };
     }
 
+    // После end() запись в стрим — «write after end»: gRPC роняет сессию до
+    // финала SpeechKit, и пропадает конец фразы. Поэтому push после end молча
+    // отбрасывается.
+    let ended = false;
     return {
       push: (chunk: Buffer) => {
-        if (closed) return;
+        if (closed || ended) return;
         try { call.write({ chunk: { data: chunk } }); } catch (e: any) { cb.onError(e); }
       },
       end: () => {
-        if (closed) return;
+        if (closed || ended) return;
+        ended = true;
         try { call.end(); } catch {}
       },
     };
