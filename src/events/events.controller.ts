@@ -38,10 +38,18 @@ export class EventsController {
     // (Task 16): фильтр EventsService.flush() (state='deleted' по userId и
     // session-префиксу `<userId>_`) и scoped purge-UPDATE по колонкам
     // user_id/session_id в events-account-deletion.adapter.
-    const userId =
+    const rawUserId =
       body.userId ||
       (req as any).user?.phone ||  // present if a JWT slipped through
       null;
+    // Телефон в user_id — цифрами, без «+»: так его пишут серверные события
+    // (otp_verified, signup_completed). Фронт шлёт user.phone, который в
+    // части путей входа хранится как «+7…», и история одного человека
+    // расходилась на два user_id (20.12.2026: app_open новичка не находился
+    // по его номеру, и вошедший выглядел не заходившим).
+    const userId = typeof rawUserId === 'string' && /^\+\d+$/.test(rawUserId)
+      ? rawUserId.slice(1)
+      : rawUserId;
     this.events.track(body.name, {
       userId,
       sessionId: body.sessionId || null,
