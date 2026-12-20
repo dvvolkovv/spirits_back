@@ -1109,7 +1109,8 @@ export class AdminService implements OnModuleInit {
          COALESCE(pay.paid_rub, 0)::numeric AS paid_rub,
          rl.name AS referral_leader_name,
          COALESCE(tg.msgs, 0)::int AS tg_messages,
-         tg.last_at AS tg_last_active
+         tg.last_at AS tg_last_active,
+         dev.last_seen AS last_seen
        FROM ai_profiles_consolidated a
        LEFT JOIN (
          SELECT user_id, ABS(SUM(amount)) AS spent
@@ -1117,6 +1118,14 @@ export class AdminService implements OnModuleInit {
          WHERE transaction_type = 'consumed'
          GROUP BY user_id
        ) spent_total ON spent_total.user_id = a.user_id
+       LEFT JOIN (
+         -- Последний заход: вход или продление токена (DevicesService). Без
+         -- него вошедший, но ничего не написавший выглядел «не заходившим»:
+         -- last_active ниже — это последнее списание.
+         SELECT user_id, MAX(last_seen) AS last_seen
+         FROM user_devices
+         GROUP BY user_id
+       ) dev ON dev.user_id = a.user_id
        LEFT JOIN (
          -- Активность в Telegram-боте за то же окно. Нужна отдельной колонкой:
          -- до 9b40a80 TG-списания шли мимо token_transactions, поэтому по
@@ -1176,6 +1185,7 @@ export class AdminService implements OnModuleInit {
         referral_leader_name: r.referral_leader_name || null,
         tg_messages: Number(r.tg_messages) || 0,
         tg_last_active: r.tg_last_active || null,
+        last_seen: r.last_seen || null,
       })),
       totals: {
         users_with_balance: Number(t.users_with_balance) || 0,
@@ -2066,14 +2076,18 @@ export class AdminService implements OnModuleInit {
 
     // 7) Recent messages (last 10): веб-чат и Telegram-бот в одной ленте,
     //    каждая строка помечена источником, у TG — ещё и названием чата.
+    //    from_trial — реплика раньше регистрации: так лежит разговор из пробы
+    //    без входа, перенесённый в аккаунт с исходным временем (GuestClaimService).
+    //    Явной метки у перенесённых строк нет; на 20.12.2026 у аккаунтов,
+    //    заведённых до запуска пробы, таких реплик ноль.
     let recentMessages: Array<{
       id: string; created_at: string; agent_id: number | null;
       agent_name: string | null; role: string; preview: string;
-      source: string; channel_title: string | null;
+      source: string; channel_title: string | null; from_trial: boolean;
     }> = [];
     try {
       const r = await this.pg.query(
-        `SELECT id, created_at, agent_id, agent_name, role, preview, source, channel_title
+        `SELECT id, created_at, agent_id, agent_name, role, preview, source, channel_title, from_trial
          FROM (
            SELECT
              c.id::text AS id,
@@ -2083,7 +2097,8 @@ export class AdminService implements OnModuleInit {
              c.sender_type AS role,
              SUBSTRING(c.content, 1, 80) AS preview,
              'web'::text AS source,
-             NULL::text AS channel_title
+             NULL::text AS channel_title,
+             COALESCE(c.created_at < $2::timestamptz, false) AS from_trial
            FROM custom_chat_history c
            LEFT JOIN agents a ON a.id = c.agent
            WHERE c.session_id LIKE $1 || '\\_%' ESCAPE '\\'
@@ -2096,7 +2111,8 @@ export class AdminService implements OnModuleInit {
              CASE WHEN m.role = 'user' THEN 'human' ELSE 'ai' END,
              SUBSTRING(m.content, 1, 80),
              'telegram',
-             COALESCE(NULLIF(cfg.tg_chat_title, ''), cfg.display_name)
+             COALESCE(NULLIF(cfg.tg_chat_title, ''), cfg.display_name),
+             false
            FROM tg_bot_messages m
            JOIN tg_bot_configs cfg ON cfg.id = m.config_id
            LEFT JOIN agents a ON a.id::text = cfg.preset_agent_id
@@ -2105,7 +2121,7 @@ export class AdminService implements OnModuleInit {
          ) u
          ORDER BY created_at DESC
          LIMIT 10`,
-        [phone],
+        [phone, u.registered_at ?? null],
       );
       recentMessages = r.rows.map(row => ({
         id: row.id,
@@ -2116,10 +2132,23 @@ export class AdminService implements OnModuleInit {
         preview: row.preview || '',
         source: row.source === 'telegram' ? 'telegram' : 'web',
         channel_title: row.channel_title || null,
+        from_trial: row.from_trial === true,
       }));
     } catch {
       recentMessages = [];
     }
+
+    // 7б) Последний заход — вход или продление токена (DevicesService).
+    //     last_active выше — последнее списание: вошедший, но ничего не
+    //     написавший по нему выглядит «не заходившим».
+    let lastSeen: string | null = null;
+    try {
+      const r = await this.pg.query(
+        `SELECT MAX(last_seen) AS last_seen FROM user_devices WHERE user_id = $1`,
+        [phone],
+      );
+      lastSeen = r.rows[0]?.last_seen || null;
+    } catch { /* таблица отсутствует → нет данных */ }
 
     // 8) Recent payments (last 20).
     let payments: Array<{
@@ -2195,6 +2224,7 @@ export class AdminService implements OnModuleInit {
         paid_rub: Number(u.paid_rub) || 0,
         referral_leader_name: u.referral_leader_name || null,
         last_active: u.last_active || null,
+        last_seen: lastSeen,
       },
       totals: {
         spent_total: Number(u.spent_total) || 0,
