@@ -290,12 +290,17 @@ export class AuthController implements OnModuleInit {
 
   @Get('auth/email/confirm')
   async emailConfirm(@Query('token') token: string, @Req() req: Request, @Res() res: Response) {
-    if (!token) {
-      return res.set(CORS).status(400).type('html').send('<html><body><h1>Ссылка устарела</h1></body></html>');
-    }
-    const email = await this.email.consumeMagicToken(token);
+    const email = token ? await this.email.consumeMagicToken(token) : null;
     if (!email) {
-      return res.set(CORS).status(400).type('html').send('<html><body><h1>Ссылка устарела или уже использована</h1></body></html>');
+      if ((req.headers['accept'] || '').includes('application/json')) {
+        return res.set(CORS).status(400).json({ error: 'link_expired' });
+      }
+      // Ссылка живёт 10 минут и срабатывает один раз. Раньше здесь была голая
+      // страница без единой кнопки — 18.12.2026 человек открыл письмо через
+      // час и дважды упёрся в неё. Страница кабинета переведена на все языки
+      // и ведёт на экран входа. Адрес относительный: тот же хост, что у
+      // ссылки, — и на test, и на проде.
+      return res.set(CORS).redirect(302, '/auth/email/confirm?expired=1');
     }
     const resolved = await this.identity.resolveOrCreate('email', { email });
     if (resolved.status === 'link_required') {
