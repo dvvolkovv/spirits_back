@@ -62,3 +62,37 @@ describe('events/track: серверные имена пробы не подде
     expect(h.events.track).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * Номер с «+» и без — разные user_id для одного человека. Фронтовые события
+ * (app_open и др.) шли с user.phone, который в одних путях входа хранится
+ * как «+7…», а серверные (otp_verified, signup_completed) — как «7…». 20.12.2026
+ * история новичка 79137566412 в events развалилась надвое: запрос по
+ * user_id без плюса не видел его app_open, и вошедший выглядел не заходившим.
+ */
+describe('events/track: user_id телефона — без «+»', () => {
+  it('«+79137566412» пишется как «79137566412»', async () => {
+    const h = harness();
+    await h.c.track({ name: 'app_open', userId: '+79137566412' } as any, { headers: {} } as any, makeRes());
+    expect(h.events.track).toHaveBeenCalledWith('app_open', expect.objectContaining({ userId: '79137566412' }));
+  });
+
+  it('без плюса — как есть', async () => {
+    const h = harness();
+    await h.c.track({ name: 'app_open', userId: '79137566412' } as any, { headers: {} } as any, makeRes());
+    expect(h.events.track).toHaveBeenCalledWith('app_open', expect.objectContaining({ userId: '79137566412' }));
+  });
+
+  it('UUID аккаунта по почте — не трогается', async () => {
+    const h = harness();
+    const uuid = '60b1126c-fcca-450e-ad67-e98ea4f43155';
+    await h.c.track({ name: 'app_open', userId: uuid } as any, { headers: {} } as any, makeRes());
+    expect(h.events.track).toHaveBeenCalledWith('app_open', expect.objectContaining({ userId: uuid }));
+  });
+
+  it('«+» не перед цифрами — не трогается', async () => {
+    const h = harness();
+    await h.c.track({ name: 'app_open', userId: '+abc' } as any, { headers: {} } as any, makeRes());
+    expect(h.events.track).toHaveBeenCalledWith('app_open', expect.objectContaining({ userId: '+abc' }));
+  });
+});
