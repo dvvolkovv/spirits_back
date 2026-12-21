@@ -130,15 +130,22 @@ fi
 # not found» после зелёных сборки, тестов и API-дыма. Тот же довод, что у
 # студии в deploy.sh: npx ещё и поставил бы молча свежую версию мимо пакета.
 #
-# ⚠️ Путь — от КОРНЯ репозитория, а не относительный: выше этот скрипт сделал
-# `cd "$ROOT"` в tests/, где node_modules нет и не бывает. С относительным
-# путём слой падал на «node_modules/.bin/playwright: Нет такого файла»
-# (21.12.2026, выкатка встала на тестовой фазе и прод не тронула).
+# ⚠️ Путь абсолютный, и берётся ТОТ ЖЕ установленный playwright, из которого
+# спеки резолвят `@playwright/test`. Относительный путь не годится: выше
+# скрипт сделал `cd "$ROOT"` в tests/. А выбор между двумя установками —
+# не вкусовщина: на ноде разработки рядом со спеками лежит СВОЙ
+# tests/node_modules, и запуск корневым бинарём ронял весь слой на
+# «Playwright Test did not expect test.describe() to be called here… two
+# different versions of @playwright/test». На маке и на стендах
+# tests/node_modules нет, и верен корневой. Оба случая — 21.12.2026.
 if [[ "$LAYER" == "browser" || "$LAYER" == "all" ]]; then
   print_header "LAYER 3/3 — Browser smoke (Playwright)"
+  # Рядом со спеками, если там своя установка; иначе — из корня репозитория.
+  PLAYWRIGHT_BIN="$ROOT/node_modules/.bin/playwright"
+  [[ -x "$PLAYWRIGHT_BIN" ]] || PLAYWRIGHT_BIN="$REPO_ROOT/node_modules/.bin/playwright"
   if ! BASE_URL="$BASE_URL" TEST_PHONE="$TEST_PHONE" \
        BASIC_AUTH="$BASIC_AUTH" SSH_TARGET="$SSH_TARGET" \
-       "$REPO_ROOT/node_modules/.bin/playwright" test --config=playwright/playwright.config.js --reporter=list; then
+       "$PLAYWRIGHT_BIN" test --config=playwright/playwright.config.js --reporter=list; then
     echo "  ✗ browser failed"
     FAILED=1
   fi
