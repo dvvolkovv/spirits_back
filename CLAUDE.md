@@ -302,6 +302,18 @@ DEBUG_SMS_CODES=true — код можно получить через `GET /web
 
 Три слоя × ~1.5 мин, 24 проверки. Запускается автоматически через `scripts/deploy.sh` (шаг 6), либо отдельно:
 
+> ⚠️⚠️ **Выкатку и браузерный слой запускать С НОДЫ (`~/dev/spirits_back`), не с мака.**
+> Playwright ходит на стенд по сети той машины, где запущен скрипт. С мака канал до
+> `test.linkeon.io` и `my.linkeon.io` рвёт TLS: 21.12.2026 слой лёг 21 тестом с
+> «Client network socket disconnected before secure TLS connection was established»
+> и тянулся 23 минуты. Те же тесты с ноды — 21 зелёный за 37 секунд. Падение
+> выглядит как регрессия интерфейса и уводит разбор в код, которого никто не трогал.
+>
+> ⚠️ **Бинарь playwright у ноды и у мака в разных местах.** На ноде рядом со спеками
+> лежит свой `tests/node_modules`, на маке и на стендах его нет. Брать надо тот, из
+> которого спеки резолвят `@playwright/test`, иначе весь слой падает на «two different
+> versions of @playwright/test» ещё до первого сценария (`run.sh` это уже умеет).
+
 ```bash
 bash ~/Downloads/spirits_back/tests/smoke/run.sh         # все три слоя
 bash ~/Downloads/spirits_back/tests/smoke/run.sh unit    # 12 unit-тестов (Jest)
