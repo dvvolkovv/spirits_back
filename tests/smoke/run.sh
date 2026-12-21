@@ -129,11 +129,16 @@ fi
 # /usr/local/bin/node, npx там нет. 18.12.2026 весь слой лёг на «npx: command
 # not found» после зелёных сборки, тестов и API-дыма. Тот же довод, что у
 # студии в deploy.sh: npx ещё и поставил бы молча свежую версию мимо пакета.
+#
+# ⚠️ Путь — от КОРНЯ репозитория, а не относительный: выше этот скрипт сделал
+# `cd "$ROOT"` в tests/, где node_modules нет и не бывает. С относительным
+# путём слой падал на «node_modules/.bin/playwright: Нет такого файла»
+# (21.12.2026, выкатка встала на тестовой фазе и прод не тронула).
 if [[ "$LAYER" == "browser" || "$LAYER" == "all" ]]; then
   print_header "LAYER 3/3 — Browser smoke (Playwright)"
   if ! BASE_URL="$BASE_URL" TEST_PHONE="$TEST_PHONE" \
        BASIC_AUTH="$BASIC_AUTH" SSH_TARGET="$SSH_TARGET" \
-       node_modules/.bin/playwright test --config=playwright/playwright.config.js --reporter=list; then
+       "$REPO_ROOT/node_modules/.bin/playwright" test --config=playwright/playwright.config.js --reporter=list; then
     echo "  ✗ browser failed"
     FAILED=1
   fi

@@ -1868,7 +1868,7 @@ run_phase() {
         ADMIN_PHONE="${ADMIN_PHONE:-79030169187}" SSH_TARGET="$SSH_TARGET" BACK_PATH="$BACK_PATH" \
         DEBUG_SECRET="${DEBUG_SECRET:-}" \
         AGENT_VERSION_UX_SCREENSHOTS="${AGENT_VERSION_UX_SCREENSHOTS:-$LOCAL_BACK_DIR/test-results/agent-version-ux}" \
-        node_modules/.bin/playwright test --config=playwright/playwright.config.js playwright/agent-versions-ui.spec.js --reporter=list
+        "$LOCAL_BACK_DIR/node_modules/.bin/playwright" test --config=playwright/playwright.config.js playwright/agent-versions-ui.spec.js --reporter=list
       ); then
         red "  ✗ SMOKE FAILED ($ENV_NAME) — agent versions browser UX"
         if [[ "$phase" == "prod" && -z "${NO_ROLLBACK:-}" && -z "${SMOKE_ONLY:-}" ]]; then
