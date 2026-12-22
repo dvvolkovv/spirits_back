@@ -5,6 +5,7 @@ import { PgService } from '../common/services/pg.service';
 import { sendTelegramPayload } from '../common/telegram-alert';
 import { FALLBACK_ORDER, FallbackProvider } from '../common/services/llm-fallback';
 import { fallbackAlertLine } from './fallback-alert-line';
+import { RELAY_FALLBACK_COMPONENT, RELAY_FALLBACK_LAST_SINCE, RELAY_FALLBACK_SINCE } from './relay-incident';
 
 /** Запасной провайдер в /health релея. */
 export interface RelayProviderHealth {
@@ -149,13 +150,16 @@ export function relayFallbackReminderText(fb: RelayFallbackHealth, sinceMs: numb
   );
 }
 
-const COMPONENT = 'relay_qwen_fallback';
+const COMPONENT = RELAY_FALLBACK_COMPONENT;
 /**
  * Начало эпизода — отдельной строкой того же журнала: updated_at у COMPONENT
  * двигается на каждом напоминании и началом быть перестал. Второй компонент —
  * приём из AlertDeliveryService (там так же живёт TG_PROOF), миграции не нужно.
+ * LAST_SINCE — начало последнего закончившегося эпизода: его читает ИИ-поддержка
+ * (relay-incident.ts), чтобы узнать аварию в жалобе, пришедшей после отбоя.
  */
-const SINCE = 'relay_qwen_fallback_since';
+const SINCE = RELAY_FALLBACK_SINCE;
+const LAST_SINCE = RELAY_FALLBACK_LAST_SINCE;
 const REALERT_HOURS = Number(process.env.RELAY_FALLBACK_REALERT_H || 3);
 
 /**
@@ -207,6 +211,10 @@ export class RelayQwenMonitorService {
       this.log.error('relay: Claude всё ещё недоступен — напоминание отправлено');
     } else if (verdict === 'idle' && state.alerted) {
       await this.send('<b>🟢 Релей: Claude снова отвечает</b>\nЗапасные за последние 15 мин не понадобились.');
+      // Начало эпизода — в LAST_SINCE до сброса SINCE: после отбоя поддержка
+      // должна видеть, с какого по какое время шла авария.
+      const since = await this.getState(SINCE);
+      if (since.alerted && since.updatedAt) await this.setAt(LAST_SINCE, since.updatedAt);
       await this.setAlerted(COMPONENT, false);
       await this.setAlerted(SINCE, false);
       this.log.warn('relay: запасные больше не нужны — отбой отправлен');
@@ -238,6 +246,17 @@ export class RelayQwenMonitorService {
         [component, alerted],
       );
     } catch (e: any) { this.log.error(`setAlerted(${component}) failed: ${e.message}`); }
+  }
+
+  /** Строка журнала с заданным временем, а не now(): перенос начала эпизода. */
+  private async setAt(component: string, at: Date): Promise<void> {
+    try {
+      await this.pg.query(
+        `INSERT INTO monitor_alert_state (component, alerted, updated_at) VALUES ($1,true,$2)
+         ON CONFLICT (component) DO UPDATE SET alerted=true, updated_at=$2`,
+        [component, at],
+      );
+    } catch (e: any) { this.log.error(`setAt(${component}) failed: ${e.message}`); }
   }
 
   private async send(text: string): Promise<void> {

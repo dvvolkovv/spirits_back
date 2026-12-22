@@ -27,6 +27,7 @@ import { executeLinkeonHelp, linkeonHelpTool, LINKEON_HELP_TOOL_NAME } from '../
 import { labelsFor } from '../platform-kb/labels';
 import type { KbClient } from '../platform-kb/kb.types';
 import { EventsService } from '../events/events.service';
+import { mskStamp, readRelayIncident, RelayIncident } from '../monitoring/relay-incident';
 
 /**
  * K3: отказ записать ответ поддержки — аккаунт владельца тикета не active
@@ -63,6 +64,31 @@ const RU_PLURALS = new Intl.PluralRules('ru-RU');
 function refundNotice(amount: number, balance: number): string {
   const word = TOKEN_FORMS[RU_PLURALS.select(amount)] ?? TOKEN_FORMS.many;
   return `💳 Начислено ${amount.toLocaleString('ru-RU')} ${word}. Новый баланс: ${balance.toLocaleString('ru-RU')}.`;
+}
+
+/**
+ * Что на самом деле проверяет проба: 15.12.2026 поддержка прочла
+ * «anthropic: healthy» как «ассистенты работают», хотя проба смотрит только
+ * Claude на нашем сервере, а чаты ассистентов сутки шли через запасную модель
+ * (бэклог b845f01a). Чаты — отдельной строкой, assistantsIncidentLine.
+ */
+const SERVICE_LABELS: Record<string, string> = {
+  anthropic: 'anthropic (Claude на нашем сервере — Маша и служебные вызовы, не чаты ассистентов)',
+};
+
+/**
+ * Строка об ассистентах чатов для СТАТУСА СЕРВИСОВ. undefined — журнал аварий
+ * не читали или он не прочитался: тогда строки нет, а не «сбоев не было».
+ */
+function assistantsIncidentLine(incident: RelayIncident | null | undefined): string | null {
+  if (incident === undefined) return null;
+  if (incident === null) return '✓ ассистенты в чатах: отвечает основная модель, сбоев за неделю не было';
+  if (incident.active) {
+    const since = incident.since ? `с ${mskStamp(incident.since)}` : 'сейчас';
+    return `✗ ассистенты в чатах: сбой ${since} — основная модель недоступна, отвечает запасная, ответы медленнее обычного`;
+  }
+  const since = incident.since ? `с ${mskStamp(incident.since)} ` : '';
+  return `⚠ ассистенты в чатах: последний сбой ${since}по ${mskStamp(incident.endedAt!)} — отвечала запасная модель, ответы шли медленнее обычного; сейчас работает основная`;
 }
 
 @Injectable()
@@ -535,18 +561,24 @@ export class SupportService implements OnModuleInit {
     ];
   }
 
-  private buildSystemPrompt(profile: any, health?: { services: any[] }, opts: { storeBuild?: boolean } = {}): string {
+  private buildSystemPrompt(
+    profile: any,
+    health?: { services: any[]; assistants_incident?: RelayIncident | null },
+    opts: { storeBuild?: boolean } = {},
+  ): string {
     const lang = LanguageService.normalize(profile?.language);
     const healthSummary = (() => {
       if (!health?.services?.length) return 'нет данных (мониторинг не запускался)';
-      return health.services
+      const lines = health.services
         .map((s) => {
           const badge = s.status === 'healthy' ? '✓' : s.status === 'degraded' ? '⚠' : s.status === 'down' ? '✗' : '?';
           const lat = s.latency_ms != null ? ` ${s.latency_ms}мс` : '';
           const err = s.last_error ? ` — ${String(s.last_error).slice(0, 80)}` : '';
-          return `${badge} ${s.service}: ${s.status}${lat}${err}`;
-        })
-        .join('\n');
+          return `${badge} ${SERVICE_LABELS[s.service] ?? s.service}: ${s.status}${lat}${err}`;
+        });
+      const incident = assistantsIncidentLine(health.assistants_incident);
+      if (incident) lines.push(incident);
+      return lines.join('\n');
     })();
 
     // Кнопки поддержки — подписями на языке пользователя: статьи linkeon_help
@@ -594,6 +626,7 @@ ${platform}
 - Вопрос о том, насколько точны, актуальны или надёжны ответы ассистентов (юриста, бухгалтера и других) и откуда они берут сведения, — вопрос о платформе, а не вне её темы. Возьми статьи linkeon_help «start», «how-it-works» и «chat» и ответь по ним; чего в них нет — скажи честно и вызови escalate_to_owner.
 - Никогда не проси прислать в чат ключ, токен, пароль или код — ни сюда, ни ассистенту. Ключи продукта вводятся только в защищённую карточку, которую присылает ассистент.
 - Ошибка с текстом вроде «You've hit your session limit», «usage limit», «weekly limit» или «resets …» — это лимит поставщика модели на стороне Linkeon, а не проблема у человека. Не советуй закрывать вкладки, чистить кэш или перезаходить: извинись, скажи, что это временный сбой на нашей стороне, и вызови escalate_to_owner с urgency high.
+- Жалоба «ответы стали дороже», «дольше» или «хуже» — сверь её время со строкой «ассистенты в чатах» в СТАТУСЕ СЕРВИСОВ. Сбой идёт или жалоба про его время — скажи прямо, что это сбой на нашей стороне: ассистенты отвечали через запасную модель, длина разговора ни при чём, «${kbLabels.fresh}» не предлагай. Вызови escalate_to_owner с urgency high и временем сбоя в summary и скажи, что команда проверит списания за это время. Сбоя в это время не было — разбирай как обычно.
 - Ты и есть поддержка Linkeon: не советуй написать в поддержку и не отсылай к кнопкам ${supportButtons}, даже если так сказано в статье. Нужен человек — вызови escalate_to_owner.
 - При сбое или упавшей генерации — сначала get_recent_jobs и check_service_health, потом сообщи честно; к linkeon_help за справкой обращайся отдельно, если нужно.
 - Если речь о конкретной генерации — вызови get_recent_jobs, чтобы увидеть статус.
@@ -754,7 +787,16 @@ ${healthSummary}
     const r = await this.pg.query(
       `SELECT service, status, latency_ms, last_check_at, last_error FROM service_health ORDER BY service`,
     );
-    return { services: r.rows, checked_at: new Date().toISOString() };
+    // Авария релея — не проба service_health, а журнал сторожа релея
+    // (relay-incident.ts). Журнал не прочитался — строки об ассистентах нет
+    // вовсе, а не «сбоев не было»: молчание тут честнее ложного «всё штатно».
+    let assistants_incident: RelayIncident | null | undefined;
+    try {
+      assistants_incident = await readRelayIncident(this.pg);
+    } catch (e: any) {
+      this.logger.warn(`support: журнал аварий релея не прочитан (${e?.message || 'unknown'})`);
+    }
+    return { services: r.rows, assistants_incident, checked_at: new Date().toISOString() };
   }
 
   private async performRefund(

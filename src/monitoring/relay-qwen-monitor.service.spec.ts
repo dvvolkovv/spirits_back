@@ -124,6 +124,11 @@ describe('RelayQwenMonitorService.check', () => {
         const st = states[comp];
         return { rows: st ? [{ alerted: st.alerted, updated_at: st.updated_at }] : [] };
       }
+      // Перенос начала эпизода (setAt) пишет заданное время, а не now().
+      if (/VALUES \(\$1,true,\$2\)/.test(sql)) {
+        states[comp] = { alerted: true, updated_at: params?.[1] };
+        return { rows: [] };
+      }
       states[comp] = { alerted: params?.[1] === true, updated_at: new Date(NOW) };
       return { rows: [] };
     }),
@@ -228,6 +233,22 @@ describe('RelayQwenMonitorService.check', () => {
     await new RelayQwenMonitorService(pg as any).check(NOW);
     expect(alertedNow()).toBe(false);
     expect(states[SINCE].alerted).toBe(false);
+  });
+  // Бэклог b845f01a: жалоба про дорогие ответы приходит и после отбоя —
+  // ИИ-поддержка (relay-incident.ts) должна видеть, с какого по какое время
+  // шла авария, а SINCE отбой сбрасывает.
+  it('отбой переносит начало эпизода в LAST_SINCE, конец — время отбоя', async () => {
+    episode(30 * 60_000, 26 * 3600_000);
+    get.mockResolvedValue({ data: q({}) });
+    await new RelayQwenMonitorService(pg as any).check(NOW);
+    expect(states['relay_qwen_fallback_last_since']).toEqual({ alerted: true, updated_at: new Date(NOW - 26 * 3600_000) });
+    expect(states[COMP]).toEqual({ alerted: false, updated_at: new Date(NOW) });
+  });
+  it('отбой без известного начала — LAST_SINCE не трогает', async () => {
+    states[COMP] = { alerted: true, updated_at: new Date(NOW - 30 * 60_000) };
+    get.mockResolvedValue({ data: q({}) });
+    await new RelayQwenMonitorService(pg as any).check(NOW);
+    expect(states['relay_qwen_fallback_last_since']).toBeUndefined();
   });
   it('сбой чтения monitor_alert_state — считать не алертили, не падать', async () => {
     get.mockResolvedValue({ data: q({ ok: 3 }) });
