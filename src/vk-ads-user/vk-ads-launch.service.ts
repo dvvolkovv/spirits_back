@@ -178,8 +178,11 @@ export class VkAdsLaunchService {
   /**
    * Запуск подтверждённого черновика. Вызывается ТОЛЬКО из ручки кабинета,
    * после атомарного `confirm`: у модели такого инструмента нет.
+   *
+   * Возвращает номер плана в VK — им кабинет отмечает новое состояние кампании
+   * в сводке сразу, не дожидаясь часового тика. `null` значит «отмечать нечего».
    */
-  async launch(d: AdDraft): Promise<void> {
+  async launch(d: AdDraft): Promise<number | null> {
     // Потолок денег берётся ТОЛЬКО из подтверждённого. Пустое поле значит, что
     // запуск пришёл мимо подтверждения, — такой путь обязан падать, а не
     // подставлять сумму из черновика, которую человек мог и не видеть.
@@ -204,7 +207,7 @@ export class VkAdsLaunchService {
       if (!now || now.state !== 'launching') {
         this.log.warn('vk-ads: запуск отменён — черновик больше не в состоянии launching');
         await this.drafts.setState(d.id, 'stopped');
-        return;
+        return null;
       }
 
       // Включаем снизу вверх: объявление и группа сами по себе не крутятся,
@@ -214,6 +217,7 @@ export class VkAdsLaunchService {
       if (made.vkGroupId) await this.setActiveQuietly(client, `/campaigns/${made.vkGroupId}.json`);
       await client.setStatus(`/ad_plans/${planId}.json`, 'active');
       await this.drafts.setState(d.id, 'running');
+      return planId;
     } catch (e) {
       const reason = reasonOf(e);
       // Кампания могла остаться включённой: гасим её обратно, и только если это
@@ -247,8 +251,13 @@ export class VkAdsLaunchService {
     }
   }
 
-  /** Остановка. «Остановлено» говорится только после ответа VK. */
-  async stop(userId: string, draftId: string): Promise<void> {
+  /**
+   * Остановка. «Остановлено» говорится только после ответа VK.
+   *
+   * Возвращает номер остановленного плана — тем же способом, что и `launch`:
+   * кабинет меняет строку сводки сразу после ответа VK.
+   */
+  async stop(userId: string, draftId: string): Promise<number | null> {
     const d = await this.drafts.get(userId, draftId);
     if (!d) throw new NotFoundException('Кампания не найдена');
     // Черновик, который никогда не запускали, останавливать нечего: иначе он
@@ -258,12 +267,13 @@ export class VkAdsLaunchService {
     }
     if (!d.vkPlanId) {
       await this.drafts.setState(d.id, 'stopped');
-      return;
+      return null;
     }
     await this.drafts.setState(d.id, 'stopping');
     const client = await this.clientFor(userId);
     await client.setStatus(`/ad_plans/${d.vkPlanId}.json`, 'blocked');
     await this.drafts.setState(d.id, 'stopped');
+    return d.vkPlanId;
   }
 
   /**

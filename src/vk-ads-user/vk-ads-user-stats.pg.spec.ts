@@ -45,6 +45,21 @@ maybe('VkAdsUserStatsService (pg)', () => {
     }
   }
 
+  it('markOwnAction меняет состояние кампании в сводке сразу и только у владельца', async () => {
+    // Одинаковый номер плана у двоих: граница — user_id, а не номер VK.
+    await seed('u1', 10, 100, [[TODAY, 1, 0, '0.01']]);
+    await seed('u2', 10, 200, [[TODAY, 1, 0, '0.01']]);
+    await svc.markOwnAction('u1', 10, 'paused');
+    expect((await svc.dashboardFor('u1', 30)).campaigns[0].state).toBe('paused');
+    expect((await svc.dashboardFor('u2', 30)).campaigns[0].state).toBe('delivering');
+    // Объявление кампании не трогается: в VK мы гасим план, а не его.
+    expect((await svc.dashboardFor('u1', 30)).campaigns[0].banners[0].state).toBe('delivering');
+  });
+
+  it('markOwnAction по кампании, которой ещё нет в сводке, молчит', async () => {
+    await expect(svc.markOwnAction('u1', 999, 'active_idle')).resolves.toBeUndefined();
+  });
+
   it('dashboardFor на живой базе: только свои кампании, spent складывается точно', async () => {
     // Один и тот же banner_id у двух пользователей — ключ обязан различать по user_id.
     await seed('u1', 10, 100, [[TODAY, 100, 10, '0.10'], ['2000-01-01', 5, 5, '5'], [TODAY.slice(0, 8) + '01', 0, 0, '0.20']]);

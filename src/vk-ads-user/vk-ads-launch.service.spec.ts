@@ -226,6 +226,26 @@ describe('VkAdsLaunchService.stop', () => {
   });
 });
 
+describe('запуск и остановка называют номер кампании в VK', () => {
+  // Кабинет отмечает этой кампании новое состояние сразу, не дожидаясь часового
+  // тика. Без номера плана отмечать было бы нечего.
+  it('launch возвращает номер созданного плана', async () => {
+    const d = draft();
+    const drafts = fakeDrafts(d);
+    expect(await make(fakeClient(), drafts).launch(d)).toBe(48437212);
+  });
+
+  it('stop возвращает номер остановленного плана', async () => {
+    const drafts = fakeDrafts(draft({ state: 'running', vkPlanId: 48437212 }));
+    expect(await make(fakeClient(), drafts).stop('u1', 'd1')).toBe(48437212);
+  });
+
+  it('кампании в VK не было — stop возвращает null, отмечать нечего', async () => {
+    const drafts = fakeDrafts(draft({ state: 'failed', vkPlanId: null }));
+    expect(await make(fakeClient(), drafts).stop('u1', 'd1')).toBeNull();
+  });
+});
+
 describe('VkAdsLaunchService.syncStates', () => {
   it('снимает в stopped кампанию, остановленную в самом VK', async () => {
     const client = fakeClient({

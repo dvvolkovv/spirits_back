@@ -251,6 +251,24 @@ export class VkAdsUserStatsService {
     return { error: reason } as const;
   }
 
+  /**
+   * Новое состояние кампании после ДЕЙСТВИЯ САМОГО ЧЕЛОВЕКА — сразу, а не
+   * часовым тиком. Иначе после «Остановить» кабинет ещё час показывал «Идёт
+   * показ»: человек нажал кнопку, получил подтверждение — и видел обратное.
+   *
+   * Зовётся только когда VK уже подтвердил переход, поэтому это не обещание, а
+   * запись того же, что записал бы тик. Объявления не трогаются: в VK мы гасим
+   * и включаем план, а их состояние остаётся прежним.
+   */
+  async markOwnAction(userId: string, planId: number, state: 'paused' | 'active_idle'): Promise<void> {
+    await this.pg.query(
+      `/* vk-user-stats:mark-own-action */
+       UPDATE vk_user_ads_meta SET state = $3, updated_at = now()
+        WHERE user_id = $1 AND kind = 'plan' AND id = $2`,
+      [userId, planId, state],
+    );
+  }
+
   async dashboardFor(userId: string, windowDays = 30): Promise<UserAdsDashboard> {
     // Все три запроса — под user_id = $1: это граница между пользователями. Плюс гейт «кабинет
     // подключён»: выгрузка, вставившая строки в миг отключения, оставила бы их без хозяина, а
