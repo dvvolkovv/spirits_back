@@ -27,6 +27,9 @@ export interface MagicLinkLimits {
  */
 export const MAGIC_LINK_LIMIT_DEFAULTS: Readonly<MagicLinkLimits> = Object.freeze({ perAddress: 3, global: 60 });
 
+/** Токен ссылки входа: crypto.randomBytes(32) в base64url. */
+const MAGIC_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
+
 /** Сколько живёт ссылка для входа из письма. Её же называет справка (platform-kb/values.ts). */
 export const MAGIC_LINK_TTL_SECONDS = 600;
 
@@ -147,7 +150,10 @@ export class EmailService {
   }
 
   async consumeMagicToken(token: string): Promise<string | null> {
-    if (!this.redis) return null;
+    // Только токен своего формата: 32 случайных байта в base64url — 43 знака.
+    // Иначе `ml-${token}` дотягивался до соседних ключей пространства
+    // (ml-rate-…), и их значение читалось как почта для входа.
+    if (!this.redis || !MAGIC_TOKEN_RE.test(token || '')) return null;
     const email = await this.redis.get(`ml-${token}`);
     if (!email) return null;
     await this.redis.del(`ml-${token}`);

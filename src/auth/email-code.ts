@@ -29,9 +29,11 @@ export const EMAIL_CODE_MAX_ATTEMPTS = 5;
 export const EMAIL_CODE_DAILY_FAILS = 10;
 const DAY_SECONDS = 24 * 60 * 60;
 
-export const emailCodeKey = (email: string) => `ml-code:${email}`;
-export const emailCodeAttemptsKey = (email: string) => `ml-code-att:${email}`;
-export const emailCodeDailyFailsKey = (email: string) => `ml-code-fail-day:${email}`;
+// Своё пространство, не `ml-*`: там токены ссылок (`ml-<token>`), их читает
+// consumeMagicToken и перебирает debug-ручка.
+export const emailCodeKey = (email: string) => `mlc:${email}`;
+export const emailCodeAttemptsKey = (email: string) => `mlc-att:${email}`;
+export const emailCodeDailyFailsKey = (email: string) => `mlc-fail-day:${email}`;
 
 export type EmailCodeCheck = 'ok' | 'invalid' | 'too_many_attempts';
 

@@ -10,6 +10,7 @@ import { JwtService } from '../common/services/jwt.service';
 import { JwtGuard } from '../common/guards/jwt.guard';
 import { RedisService } from '../common/services/redis.service';
 import { DevicesService } from '../devices/devices.service';
+import { emailCodeKey } from './email-code';
 import { PgService } from '../common/services/pg.service';
 import { verifyInitData } from '../tma/init-data';
 import { DEBUG_SECRET_HEADER, isDebugConfigured, isDebugRequestAllowed, isTestEmail } from './debug-access';
@@ -180,7 +181,9 @@ export class AuthController implements OnModuleInit {
       if (key.startsWith('ml-rate-')) continue;
       const v = await this.redis.get(key);
       if (v === normalized) {
-        return res.status(200).json({ token: key.slice(3), email: v });
+        // Код из того же письма — для e2e входа по коду (email-code.ts).
+        const code = await this.redis.get(emailCodeKey(normalized));
+        return res.status(200).json({ token: key.slice(3), email: v, code });
       }
     }
     return res.status(404).json({ error: 'no active token' });
