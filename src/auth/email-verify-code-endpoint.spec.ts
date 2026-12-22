@@ -44,6 +44,8 @@ describe('POST /webhook/auth/email/verify-code', () => {
     expect(res._status).toBe(200);
     expect(jwt.verifyAccess(res._body['access-token']).userId).toBe('u-1');
     expect(res._body['refresh-token']).toEqual(expect.any(String));
+    // Как у SMS: фронт по нему фиксирует регистрацию в VK-пикселе.
+    expect(res._body['is-new-user']).toBe(true);
     expect(devices.record).toHaveBeenCalledWith('u-1', UA);
   });
 

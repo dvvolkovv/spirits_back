@@ -277,12 +277,14 @@ export class AuthController implements OnModuleInit {
         linkTicket: ticket,
       });
     }
-    const { userId } = resolved;
+    const { userId, isNew } = resolved;
     void this.devices.record(userId, req.headers['user-agent']);
     this.logger.log(`email login by code: ${email} → ${userId}`);
     return res.set(CORS).status(200).json({
       'access-token':  this.jwt.signAccess(userId),
       'refresh-token': this.jwt.signRefresh(userId),
+      // Как у SMS (check-code): фронт фиксирует регистрацию в VK-пикселе.
+      'is-new-user': isNew === true,
     });
   }
 
