@@ -206,13 +206,15 @@ export class VkAdsUserController {
       throw e;
     }
 
+    let planId: number | null = null;
     try {
-      await this.launcher.launch(confirmed);
+      planId = await this.launcher.launch(confirmed);
     } catch (e: any) {
       const reason = e?.name === 'VkAdsError' ? String(e.reason) : 'unavailable';
       this.log.warn(`vk-ads: запуск кампании не удался — ${reason}`);
       throw new BadRequestException({ error: reason, message: LAUNCH_MESSAGES[reason] ?? LAUNCH_MESSAGES.unavailable });
     }
+    await this.markOnScreen(u.userId, planId, 'active_idle');
     return { state: 'running' };
   }
 
@@ -220,14 +222,30 @@ export class VkAdsUserController {
   @HttpCode(200)
   async stopDraft(@CurrentUser() u: any, @Param('id') id: string) {
     if (!UUID_RE.test(id)) throw new NotFoundException('Кампания не найдена');
+    let planId: number | null = null;
     try {
-      await this.launcher.stop(u.userId, id);
+      planId = await this.launcher.stop(u.userId, id);
     } catch (e: any) {
       if (e instanceof NotFoundException || e instanceof ConflictException) throw e;
       const reason = e?.name === 'VkAdsError' ? String(e.reason) : 'unavailable';
       throw new BadRequestException({ error: reason, message: LAUNCH_MESSAGES[reason] ?? LAUNCH_MESSAGES.unavailable });
     }
+    await this.markOnScreen(u.userId, planId, 'paused');
     return { state: 'stopped' };
+  }
+
+  /**
+   * Состояние кампании в сводке — сразу после собственного действия человека, а
+   * не часовым тиком. Отметка украшает экран, но не определяет ничего: её сбой
+   * не должен превращать удавшуюся остановку в ошибку на экране.
+   */
+  private async markOnScreen(userId: string, planId: number | null, state: 'paused' | 'active_idle'): Promise<void> {
+    if (!planId) return;
+    try {
+      await this.stats.markOwnAction(userId, planId, state);
+    } catch {
+      this.log.warn('vk-ads: состояние кампании в сводке не отмечено — подтянется часовой сверкой');
+    }
   }
 
   @Delete('drafts/:id')
