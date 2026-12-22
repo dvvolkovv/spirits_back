@@ -229,7 +229,8 @@ describe('debug-ручки AuthController', () => {
     const { controller } = makeController();
     const res = fakeRes();
     await controller.debugEmailToken('  Claude.Itest@linkeon.io ', withSecret(), res as any);
-    expect(res.out.body).toEqual({ token: 'TOKEN', email: 'claude.itest@linkeon.io' });
+    // code — код входа из того же письма (email-code.ts); у фейкового Redis его нет.
+    expect(res.out.body).toEqual({ token: 'TOKEN', email: 'claude.itest@linkeon.io', code: null });
   });
 
   // Замок стоит раньше белого списка: без секрета ответ один и тот же (404)
