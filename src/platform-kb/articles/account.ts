@@ -3,7 +3,7 @@ import { V } from '../values';
 
 // источник: способы входа — spirits_front src/components/onboarding/LoginTabs.tsx:27-81; src/auth/auth.controller.ts:524-617
 // источник: SMS — src/auth/sms-code.ts (SMS_CODE_TTL_SECONDS, SMS_CODE_MAX_ATTEMPTS); src/auth/sms-limits.ts (SMS_LIMIT_DEFAULTS)
-// источник: письмо — src/auth/email.service.ts:27,122,282-286
+// источник: письмо — src/auth/email.service.ts:27,122,282-286; код в письме — src/auth/email-code.ts (EMAIL_CODE_MAX_ATTEMPTS), ввод — spirits_front src/components/onboarding/EmailLoginPane.tsx
 // источник: способы входа в настройках — spirits_front src/components/settings/LinkedAccountsView.tsx:93-174; src/identity/identity.service.ts:328-484
 // источник: язык — spirits_front src/i18n/languages.ts:11-23; src/common/services/language.service.ts:56-78
 // источник: удаление — src/profile/profile.service.ts:147-210; src/neo4j/neo4j.service.ts:226-240
@@ -34,7 +34,7 @@ export const account: KbArticle = {
 
 ## Лимиты и цены
 - Код из SMS живёт ${V.smsCodeMinutes} минут; повторный запрос до истечения новую SMS не отправляет. На номер — не больше ${V.smsPerHour} SMS в час и ${V.smsPerDay} в сутки. После ${V.smsAttempts} неверных вводов код гаснет.
-- Письмо для входа — не чаще раза в минуту; ссылка в нём одноразовая и живёт ${V.magicLinkMinutes} минут.
+- Письмо для входа — не чаще раза в минуту. В нём ссылка и шестизначный код, оба одноразовые и живут ${V.magicLinkMinutes} минут. Код вводят на экране входа — там же, где запрашивали письмо: так удобно, если письмо открылось в другом браузере или на другом устройстве. После ${V.emailCodeAttempts} неверных вводов код гаснет, нужно новое письмо.
 
 ## Чего нельзя
 - Объединить аккаунты по номеру телефона: если номер уже у другого аккаунта — войти под ним.
