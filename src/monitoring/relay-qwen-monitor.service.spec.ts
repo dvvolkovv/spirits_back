@@ -244,6 +244,12 @@ describe('RelayQwenMonitorService.check', () => {
     expect(states['relay_qwen_fallback_last_since']).toEqual({ alerted: true, updated_at: new Date(NOW - 26 * 3600_000) });
     expect(states[COMP]).toEqual({ alerted: false, updated_at: new Date(NOW) });
   });
+  it('новая авария снимает начало прошлой (LAST_SINCE)', async () => {
+    states['relay_qwen_fallback_last_since'] = { alerted: true, updated_at: new Date(NOW - 7 * 24 * 3600_000) };
+    get.mockResolvedValue({ data: q({ ok: 3 }) });
+    await new RelayQwenMonitorService(pg as any).check(NOW);
+    expect(states['relay_qwen_fallback_last_since'].alerted).toBe(false);
+  });
   it('отбой без известного начала — LAST_SINCE не трогает', async () => {
     states[COMP] = { alerted: true, updated_at: new Date(NOW - 30 * 60_000) };
     get.mockResolvedValue({ data: q({}) });

@@ -2471,6 +2471,10 @@ ${LanguageService.buildDirective(userLanguage)}`;
     // Чем ответил релей (done.provider/fallback) — в chat_quality.
     let turnProvider: LlmProvider | undefined;
     let turnFallback = false;
+    // Для списания — липкий: self-heal суммирует usage обоих прогонов, и если
+    // хоть один отвечала запасная модель, ход аварийный, даже когда повтор
+    // ответил Claude (fallback-turn-cap.ts; ревью 22.12.2026).
+    let turnFallbackAny = false;
 
     // Self-heal ниже может пропустить повтор, потому что за пустой прогон и
     // паузу сессию перехватил настоящий новый ход (relayRunning.get(relaySid)
@@ -2506,7 +2510,7 @@ ${LanguageService.buildDirective(userLanguage)}`;
     //
     // fallbackCap — потолок аварийного хода (fallback-turn-cap.ts). Его ждут оба
     // места через fallbackCapFor(): запрос в базу один на ход и только если ход
-    // отвечала запасная модель (done.fallback).
+    // отвечала запасная модель (done.fallback хоть одного прогона).
     const chargeFor = (chargeText: string, fallbackCap: number | null) => this.turnChargeFor(
       {
         text: this.stripLeakedToolSyntax(chunks.join('').trim()),
@@ -2520,7 +2524,7 @@ ${LanguageService.buildDirective(userLanguage)}`;
     );
     let fallbackCapP: Promise<number | null> | null = null;
     const fallbackCapFor = (): Promise<number | null> =>
-      turnFallback ? (fallbackCapP ??= this.fallbackTurnCap(userId)) : Promise.resolve(null);
+      turnFallbackAny ? (fallbackCapP ??= this.fallbackTurnCap(userId)) : Promise.resolve(null);
 
     // Single persistence point — dedupe via `saved` flag so success and error paths
     // both call but only one actually writes.
@@ -2901,6 +2905,7 @@ ${LanguageService.buildDirective(userLanguage)}`;
                     }
                   } else if (ev.type === 'done') {
                     ({ provider: turnProvider, fallback: turnFallback } = readDoneProvider(ev));
+                    if (turnFallback) turnFallbackAny = true;
                     if (ev.failed === true) {
                       turnFailed = true;
                       failReason = typeof ev.failReason === 'string' ? ev.failReason : 'unknown';

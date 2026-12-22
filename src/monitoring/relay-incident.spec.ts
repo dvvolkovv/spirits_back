@@ -72,6 +72,15 @@ describe('readRelayIncident', () => {
     expect(r).toEqual({ active: false, since: null, endedAt: ended });
   });
 
+  it('LAST_SINCE снят (новая авария его сбросила, а начало не записалось) — since null', async () => {
+    const ended = new Date(NOW - 2 * H);
+    const r = await readRelayIncident(pgWith([
+      { component: RELAY_FALLBACK_COMPONENT, alerted: false, updated_at: ended },
+      { component: RELAY_FALLBACK_LAST_SINCE, alerted: false, updated_at: new Date(NOW - 20 * 24 * H) },
+    ]), NOW);
+    expect(r).toEqual({ active: false, since: null, endedAt: ended });
+  });
+
   it('закончилась больше недели назад — null', async () => {
     const r = await readRelayIncident(pgWith([
       { component: RELAY_FALLBACK_COMPONENT, alerted: false, updated_at: new Date(NOW - RECENT_INCIDENT_MS - 1) },

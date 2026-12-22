@@ -154,6 +154,25 @@ describe('веб-ход: аварийный ход списывается не �
     expect(capQueries(pg.calls)).toHaveLength(0);
   });
 
+  it('self-heal: пустой аварийный прогон, повтор ответил Claude — ход всё равно аварийный', async () => {
+    // Usage обоих прогонов складывается, а первый — весь контекст полным
+    // входом. Флаг последнего done (Claude) потолок бы снял (ревью 22.12.2026).
+    const pg = makePg();
+    const svc = makeService(pg);
+    (axios.post as jest.Mock)
+      .mockResolvedValueOnce({ data: sseStream([{ type: 'done', usage: NO_CACHE_USAGE, turnCostUsd: null, provider: 'kimi', fallback: true }]) })
+      .mockResolvedValueOnce({ data: sseStream([{ type: 'delta', text: ANSWER }, { type: 'done', usage: NO_CACHE_USAGE, turnCostUsd: 0.3, provider: 'claude', fallback: false }]) });
+    const res = makeRes();
+    await (svc as any).streamUniversalAgent(
+      'u1', 'привет', '12', '12', [], '', res, 'Роман', '', '', undefined, false, undefined,
+    );
+    await settle();
+    expect((axios.post as jest.Mock).mock.calls.length).toBe(2);
+    expect(chargedTokens(pg.calls)).toBe(OWN_MEDIAN);
+    const end = res.written.find((w: any) => w.type === 'end');
+    expect(end.usage.total).toBe(OWN_MEDIAN);
+  });
+
   it('обычный ход Claude — потолок не спрашивается', async () => {
     const pg = makePg();
     await runWeb(pg, { type: 'done', usage: NO_CACHE_USAGE, turnCostUsd: 0.3 });

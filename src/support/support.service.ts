@@ -568,7 +568,8 @@ export class SupportService implements OnModuleInit {
   ): string {
     const lang = LanguageService.normalize(profile?.language);
     const healthSummary = (() => {
-      if (!health?.services?.length) return 'нет данных (мониторинг не запускался)';
+      const incident = assistantsIncidentLine(health?.assistants_incident);
+      if (!health?.services?.length) return incident ?? 'нет данных (мониторинг не запускался)';
       const lines = health.services
         .map((s) => {
           const badge = s.status === 'healthy' ? '✓' : s.status === 'degraded' ? '⚠' : s.status === 'down' ? '✗' : '?';
@@ -576,7 +577,6 @@ export class SupportService implements OnModuleInit {
           const err = s.last_error ? ` — ${String(s.last_error).slice(0, 80)}` : '';
           return `${badge} ${SERVICE_LABELS[s.service] ?? s.service}: ${s.status}${lat}${err}`;
         });
-      const incident = assistantsIncidentLine(health.assistants_incident);
       if (incident) lines.push(incident);
       return lines.join('\n');
     })();

@@ -198,6 +198,9 @@ export class RelayQwenMonitorService {
       await this.send(relayFallbackAlertText(readRelayFallback(health)!));
       await this.setAlerted(COMPONENT, true);
       await this.setAlerted(SINCE, true);
+      // Начало прошлой аварии к новой не относится: снимаем, чтобы при сбое
+      // записи SINCE поддержка не назвала началом аварию недельной давности.
+      await this.setAlerted(LAST_SINCE, false);
       this.log.error('relay: Claude недоступен, ходы идут через запасных — алерт отправлен');
     } else if (verdict === 'active' && state.alerted) {
       // Авария длится. Напоминаем по кулдауну: один алерт на эпизод 14.12.2026

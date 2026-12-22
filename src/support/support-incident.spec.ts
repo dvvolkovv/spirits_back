@@ -55,6 +55,14 @@ describe('СТАТУС СЕРВИСОВ поддержки — строка об
     expect(p).not.toContain('ассистенты в чатах:');
   });
 
+  it('проб ещё нет, а авария идёт — строка об ассистентах всё равно есть', () => {
+    const p = prompt({
+      services: [],
+      assistants_incident: { active: true, since: new Date('2026-12-14T09:15:00Z'), endedAt: null },
+    });
+    expect(p).toContain('✗ ассистенты в чатах: сбой с 14.12 12:15 МСК');
+  });
+
   it('проба anthropic подписана тем, что она проверяет', () => {
     const p = prompt({ services: SERVICES, assistants_incident: null });
     expect(p).toContain('✓ anthropic (Claude на нашем сервере — Маша и служебные вызовы, не чаты ассистентов): healthy');

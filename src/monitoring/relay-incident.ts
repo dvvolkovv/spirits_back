@@ -13,7 +13,8 @@
  *    а в конце аварии — отбой (alerted=false, updated_at = конец);
  *  - SINCE — начало идущей аварии (updated_at); в конце сбрасывается;
  *  - LAST_SINCE — начало последней закончившейся: сторож переносит его из
- *    SINCE в момент отбоя, иначе начало прошлой аварии терялось бы.
+ *    SINCE в момент отбоя, иначе начало прошлой аварии терялось бы, и снимает
+ *    (alerted=false) в начале следующей.
  */
 export const RELAY_FALLBACK_COMPONENT = 'relay_qwen_fallback';
 export const RELAY_FALLBACK_SINCE = 'relay_qwen_fallback_since';
@@ -59,8 +60,10 @@ export async function readRelayIncident(pg: PgLike, now: number = Date.now()): P
     return { active: true, since: since?.alerted === true ? toDate(since.updated_at) : null, endedAt: null };
   }
   if (!mainAt || now - mainAt.getTime() > RECENT_INCIDENT_MS) return null;
-  const last = toDate(row(RELAY_FALLBACK_LAST_SINCE)?.updated_at);
-  // Начало раньше конца — иначе это начало другой, более старой аварии.
+  // LAST_SINCE сторож снимает в начале каждой аварии и ставит при отбое: снятая
+  // строка — начало не записано, а не начало прошлой аварии.
+  const lastRow = row(RELAY_FALLBACK_LAST_SINCE);
+  const last = lastRow?.alerted === true ? toDate(lastRow.updated_at) : null;
   return { active: false, since: last && last.getTime() < mainAt.getTime() ? last : null, endedAt: mainAt };
 }
 
