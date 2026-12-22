@@ -44,3 +44,41 @@ describe('письмо входа', () => {
     expect(await svc.verifyLoginCode('a@example.com', code)).toBe('ok');
   });
 });
+
+/**
+ * consumeMagicToken читал `ml-${token}` без проверки формата. Подставив в
+ * ссылку token=rate-global:10m (или ключ кода), можно было прочитать чужой
+ * ключ того же пространства как «почту» и завести аккаунт с мусорным адресом.
+ * Токен — 32 случайных байта в base64url, ровно 43 знака.
+ */
+describe('consumeMagicToken — только токены своего формата', () => {
+  const make = () => {
+    const store = new Map<string, string>([['ml-rate-global:10m', '7'], ['mlc:a@example.com', '012345']]);
+    const redis = {
+      get: jest.fn(async (k: string) => store.get(k) ?? null),
+      del: jest.fn(async (k: string) => { store.delete(k); }),
+      set: jest.fn(async (k: string, v: string) => { store.set(k, v); }),
+    };
+    return { svc: new EmailService(redis as any), redis, store };
+  };
+
+  it.each(['rate-global:10m', 'code:a@example.com', '', 'short', 'x'.repeat(44), 'a'.repeat(42) + ':'])('«%s» — null, в Redis не ходит', async (bad) => {
+    const { svc, redis } = make();
+    expect(await svc.consumeMagicToken(bad)).toBeNull();
+    expect(redis.get).not.toHaveBeenCalled();
+  });
+
+  it('настоящий токен работает как раньше', async () => {
+    const { svc } = make();
+    const token = await svc.generateMagicToken('a@example.com');
+    expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(await svc.consumeMagicToken(token)).toBe('a@example.com');
+    expect(await svc.consumeMagicToken(token)).toBeNull();
+  });
+
+  it('ключ кода не в пространстве ссылок (ml-*)', async () => {
+    const { svc, store } = make();
+    await svc.generateLoginCode('b@example.com');
+    expect([...store.keys()].filter((k) => k.startsWith('ml-') && k.includes('b@example.com'))).toEqual([]);
+  });
+});
