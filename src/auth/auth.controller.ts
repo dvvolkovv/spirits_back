@@ -319,6 +319,7 @@ export class AuthController implements OnModuleInit {
       return res.set(CORS).redirect(302, `${base}/auth/link?${qs}`);
     }
     const { userId } = resolved;
+    void this.devices.record(userId, req.headers['user-agent']);
     const tokens = {
       'access-token':  this.jwt.signAccess(userId),
       'refresh-token': this.jwt.signRefresh(userId),
@@ -432,7 +433,7 @@ location.replace('/chat');
   }
 
   @Post('auth/oauth/google')
-  async oauthGoogle(@Body() body: { code?: string; state?: string }, @Res() res: Response) {
+  async oauthGoogle(@Body() body: { code?: string; state?: string }, @Res() res: Response, @Req() req?: Request) {
     const { code, state } = body || {};
     if (!code || !state) return res.set(CORS).status(400).json({ error: 'missing code/state' });
 
@@ -474,6 +475,7 @@ location.replace('/chat');
       });
     }
     const { userId } = resolved;
+    void this.devices.record(userId, req?.headers['user-agent']);
     return res.set(CORS).status(200).json({
       'access-token':  this.jwt.signAccess(userId),
       'refresh-token': this.jwt.signRefresh(userId),
@@ -481,7 +483,7 @@ location.replace('/chat');
   }
 
   @Post('auth/oauth/yandex')
-  async oauthYandex(@Body() body: { code?: string; state?: string }, @Res() res: Response) {
+  async oauthYandex(@Body() body: { code?: string; state?: string }, @Res() res: Response, @Req() req?: Request) {
     const { code, state } = body || {};
     if (!code || !state) return res.set(CORS).status(400).json({ error: 'missing code/state' });
 
@@ -523,6 +525,7 @@ location.replace('/chat');
       });
     }
     const { userId } = resolved;
+    void this.devices.record(userId, req?.headers['user-agent']);
     return res.set(CORS).status(200).json({
       'access-token':  this.jwt.signAccess(userId),
       'refresh-token': this.jwt.signRefresh(userId),
@@ -601,6 +604,7 @@ location.replace('/chat');
       });
     }
     const { userId, isNew } = resolved;
+    void this.devices.record(userId, req.headers['user-agent']);
 
     // Обмен кода на refresh-токен — ради будущего отзыва при удалении
     // аккаунта: Apple требует этого, а по identityToken отозвать нельзя.
@@ -723,7 +727,7 @@ location.replace('/chat');
    * номеру: без него человек оказался бы заперт вне обоих аккаунтов.
    */
   @Post('auth/link/new')
-  async linkTicketNewAccount(@Body() body: { ticket?: string }, @Res() res: Response) {
+  async linkTicketNewAccount(@Body() body: { ticket?: string }, @Res() res: Response, @Req() req?: Request) {
     const t = await this.identity.consumeLinkTicket(body?.ticket);
     if (!t) return res.set(CORS).status(400).json({ error: 'ticket expired or invalid' });
 
@@ -732,6 +736,7 @@ location.replace('/chat');
       this.logger.error(`link/new: resolveOrCreate вернул ${r.status} при forceNew`);
       return res.set(CORS).status(500).json({ error: 'resolve failed' });
     }
+    void this.devices.record(r.userId, req?.headers['user-agent']);
     return res.set(CORS).status(200).json({
       'access-token':  this.jwt.signAccess(r.userId),
       'refresh-token': this.jwt.signRefresh(r.userId),
