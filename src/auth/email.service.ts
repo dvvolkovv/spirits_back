@@ -9,6 +9,7 @@ import { PgService } from '../common/services/pg.service';
 import { sendTelegramAlert } from '../common/telegram-alert';
 import { limitsFromEnv, QuotaRule, takeQuota } from './quota';
 import { firstInWindow, humanLeft, opensAtMsk } from './limit-alert';
+import { EmailCodeCheck, generateEmailCode, saveEmailCode, verifyEmailCode } from './email-code';
 
 /** Лимиты писем со ссылкой входа, окно — 10 минут. Плюс минута между письмами на ящик. */
 export interface MagicLinkLimits {
@@ -129,6 +130,22 @@ export class EmailService {
     return token;
   }
 
+  /**
+   * Шестизначный код входа для того же письма (email-code.ts). Новый код
+   * заменяет прежний — действует код из последнего письма, как и ссылка.
+   */
+  async generateLoginCode(email: string): Promise<string> {
+    if (!this.redis) throw new Error('redis not configured');
+    const code = generateEmailCode();
+    await saveEmailCode(this.redis, email, code);
+    return code;
+  }
+
+  async verifyLoginCode(email: string, code: string): Promise<EmailCodeCheck> {
+    if (!this.redis) return 'invalid';
+    return verifyEmailCode(this.redis, email, code);
+  }
+
   async consumeMagicToken(token: string): Promise<string | null> {
     if (!this.redis) return null;
     const email = await this.redis.get(`ml-${token}`);
@@ -220,7 +237,7 @@ export class EmailService {
     this.logger.log(`verify-link sent to ${email}`);
   }
 
-  async sendMagicLink(email: string, token: string): Promise<void> {
+  async sendMagicLink(email: string, token: string, code?: string): Promise<void> {
     const url = `${process.env.PUBLIC_BASE_URL || 'https://my.linkeon.io'}/webhook/auth/email/confirm?token=${token}`;
     if (!this.transporter) {
       this.logger.warn(`SMTP not configured. Magic-link for ${email}: ${url}`);
@@ -233,11 +250,14 @@ export class EmailService {
     const send = this.transporter.sendMail({
       from: this.fromAddress,
       to: email,
-      subject: 'Вход в linkeon.io',
+      // Код — и в теме: его видно в списке писем, не открывая письма.
+      subject: code ? `Код входа в linkeon.io: ${code}` : 'Вход в linkeon.io',
       html: `
         <p>Чтобы войти в linkeon.io, кликни по этой ссылке:</p>
         <p><a href="${url}">${url}</a></p>
-        <p>Ссылка действует 10 минут. Если ты не запрашивал вход — просто игнорируй это письмо.</p>
+        ${code ? `<p>Или введи код на экране входа — там, где запрашивал письмо:</p>
+        <p style="font-size:28px;font-weight:600;letter-spacing:6px;font-family:monospace">${code}</p>` : ''}
+        <p>${code ? 'Ссылка и код действуют' : 'Ссылка действует'} 10 минут. Если ты не запрашивал вход — просто игнорируй это письмо.</p>
       `,
     });
 

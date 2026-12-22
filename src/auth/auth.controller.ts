@@ -233,8 +233,11 @@ export class AuthController implements OnModuleInit {
       return res.set(CORS).status(200).json({ sent: true });
     }
     const token = await this.email.generateMagicToken(rawEmail);
+    // Код — для вкладки, где запрашивали вход: ссылка часто открывается в
+    // другом браузере, и вход случается там (email-code.ts).
+    const code = await this.email.generateLoginCode(rawEmail);
     try {
-      await this.email.sendMagicLink(rawEmail, token);
+      await this.email.sendMagicLink(rawEmail, token, code);
     } catch (e) {
       // Внятный код вместо необработанного 500: экран входа покажет
       // «Не удалось отправить ссылку», и человек поймёт, что надо повторить,
@@ -243,6 +246,41 @@ export class AuthController implements OnModuleInit {
       return res.set(CORS).status(502).json({ error: 'mail_failed' });
     }
     return res.set(CORS).status(200).json({ sent: true });
+  }
+
+  /**
+   * Вход по коду из письма — в той же вкладке, где запрашивали письмо.
+   * Ответ — как у ссылки для XHR (emailConfirm с Accept: application/json):
+   * токены, либо 409 link_required — почта указана в анкете другого
+   * аккаунта, экран /auth/link предложит привязку.
+   */
+  @Post('auth/email/verify-code')
+  async emailVerifyCode(@Body() body: { email?: string; code?: string }, @Req() req: Request, @Res() res: Response) {
+    const email = (body?.email || '').trim().toLowerCase();
+    const code = (body?.code || '').replace(/[\s-]/g, '');
+    if (!email.includes('@') || !/^\d{6}$/.test(code)) {
+      return res.set(CORS).status(400).json({ error: 'invalid' });
+    }
+    const check = await this.email.verifyLoginCode(email, code);
+    if (check === 'too_many_attempts') return res.set(CORS).status(401).json({ error: 'too_many_attempts' });
+    if (check !== 'ok') return res.set(CORS).status(401).json({ error: 'invalid_code' });
+
+    const resolved = await this.identity.resolveOrCreate('email', { email });
+    if (resolved.status === 'link_required') {
+      const ticket = await this.identity.issueLinkTicket('email', { email }, resolved.candidateUserId);
+      return res.set(CORS).status(409).json({
+        error: 'link_required',
+        phoneHint: resolved.phoneHint,
+        linkTicket: ticket,
+      });
+    }
+    const { userId } = resolved;
+    void this.devices.record(userId, req.headers['user-agent']);
+    this.logger.log(`email login by code: ${email} → ${userId}`);
+    return res.set(CORS).status(200).json({
+      'access-token':  this.jwt.signAccess(userId),
+      'refresh-token': this.jwt.signRefresh(userId),
+    });
   }
 
   /**
