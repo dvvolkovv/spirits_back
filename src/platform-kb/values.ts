@@ -22,7 +22,6 @@ import { SMS_LIMIT_DEFAULTS } from '../auth/sms-limits';
 import { MAX_UPLOAD_TOTAL_BYTES } from '../chat/upload-limits';
 import { LOW_BALANCE_THRESHOLD, WARN_COOLDOWN_MS } from '../tokens/consumption-rate';
 import { MAGIC_LINK_TTL_SECONDS } from '../auth/email.service';
-import { EMAIL_CODE_MAX_ATTEMPTS } from '../auth/email-code';
 import { ACCOUNT_DELETION_RETENTION_DAYS } from '../account-deletion/account-deletion.safe';
 
 /**
@@ -104,5 +103,4 @@ export const V = {
   smsPerHour: String(SMS_LIMIT_DEFAULTS.phonePerHour),
   smsPerDay: String(SMS_LIMIT_DEFAULTS.phonePerDay),
   magicLinkMinutes: String(Math.round(MAGIC_LINK_TTL_SECONDS / 60)),
-  emailCodeAttempts: String(EMAIL_CODE_MAX_ATTEMPTS),
 };
