@@ -24,7 +24,7 @@ import { toActivity } from './activity-map';
 import { RelayOutputFile, collectOutputFiles, outputFileLines } from './chat-files/relay-links';
 import { stripProductActionBlocks } from '../products/product-action-tail';
 import { UserLlmProviderService } from '../common/services/user-llm-provider.service';
-import { relayProviderFields, resolveAnswerProvider } from './answer-provider';
+import { readDoneProvider, relayProviderFields, resolveAnswerProvider } from './answer-provider';
 import { ChatUploadsService, ChatUploadRecord } from './chat-uploads/chat-uploads.service';
 import { chatFailureText } from './chat-failure-texts';
 import { RelayDrainingError, logRelayDrainOutcome } from './relay-drain-retry';
@@ -593,6 +593,9 @@ export class ChatController {
     let agentCostUsd = 0;
     // Стоимость самого хода по счёту CLI; хоть один done без неё — неизвестна.
     const agentTurnCost = new RelayTurnCost();
+    // Ход отвечала запасная модель (done.fallback) — индикатор и списание
+    // с потолком аварийного хода (fallback-turn-cap.ts), как у веб-хода.
+    let turnFallback = false;
     let turnFailed = false;
     let failReason = '';
     // Текст МОДЕЛИ, ушедший человеку (delta/text/result), — без служебных
@@ -715,6 +718,7 @@ export class ChatController {
                   turnFailed = true;
                   failReason = typeof ev.failReason === 'string' ? ev.failReason : 'unknown';
                 }
+                if (readDoneProvider(ev).fallback) turnFallback = true;
                 if (typeof ev.costUsd === 'number' && ev.costUsd > 0) agentCostUsd += ev.costUsd;
                 agentTurnCost.add(ev);
                 if (ev.usage && typeof ev.usage === 'object') {
@@ -792,6 +796,10 @@ export class ChatController {
       // Без чистки здесь текст уходил И в `end.content`, И в
       // persistUploadTurn — то есть в историю — как есть.
       const fullText = stripProductActionBlocks(chunks.join(''));
+      // Потолок аварийного хода (fallback-turn-cap.ts) — одно число на индикатор
+      // ниже и на списание в persistUploadTurn. База — только если ход отвечала
+      // запасная модель.
+      const fallbackCap = turnFallback ? await this.chatService.fallbackTurnCap(userId) : null;
 
       if (fullText.length > 0) {
         // Индикатор считается тем же вызовом и по тем же данным хода
@@ -801,7 +809,7 @@ export class ChatController {
         // токена» за ход, за который не списали ничего.
         const shown = this.chatService.turnChargeFor(
           { text: fullText, failed: turnFailed, failReason, modelText, files: pendingFiles.length },
-          agentUsage, agentCostUsd, agentTurnCost.usd,
+          agentUsage, agentCostUsd, agentTurnCost.usd, fallbackCap,
         ).tokens;
         safeWrite({
           type: 'end',
@@ -857,6 +865,7 @@ export class ChatController {
               usage: agentUsage,
               costUsd: agentCostUsd,
               turnCostUsd: agentTurnCost.usd,
+              fallbackCap,
               durationMs: Date.now() - streamStartTime,
               turnFailed,
               failReason,

@@ -137,7 +137,8 @@ describe('веб-ход: аварийный ход списывается не �
     expect(capQueries(pg.calls).filter((c) => /user_id = \$1/.test(c.sql))).toHaveLength(1);
     // В метаданных списания — taken=cap: такие ходы в медиану не попадают.
     const task = pg.calls.find((c) => /INSERT INTO token_consumption_tasks/.test(c.sql))!;
-    expect(JSON.stringify(task.params)).toContain('"taken":"cap"');
+    const meta = JSON.parse(task.params[task.params.length - 1]);
+    expect(meta.taken).toBe('cap');
   });
 
   it('fallback=true, формула ниже медианы — по формуле', async () => {

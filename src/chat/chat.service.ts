@@ -35,6 +35,7 @@ import { ASK_RULE } from './ask-rule';
 import { WORK_RULES } from './work-rules';
 import { resultRules } from './result-rules';
 import { DIALOG_RULES } from './dialog-rules';
+import { FallbackTurnCap, capFallbackCharge } from './fallback-turn-cap';
 import { chatFailureText } from './chat-failure-texts';
 import { BillingDecision, TurnDelivery, billingDecision } from './partial-billing';
 import { relaySessionKey } from './relay-session';
@@ -139,8 +140,11 @@ export interface ChargeFacts {
   partial?: string;
 }
 
-/** turn — счёт CLI за ход, floor — страховка (доля формулы), usage — формула целиком. */
-export type ChargeTaken = 'turn' | 'floor' | 'usage';
+/**
+ * turn — счёт CLI за ход, floor — страховка (доля формулы), usage — формула
+ * целиком, cap — аварийный ход, опущенный до потолка (fallback-turn-cap.ts).
+ */
+export type ChargeTaken = 'turn' | 'floor' | 'usage' | 'cap';
 
 /** Расчёт списания за ход SDK-пути (см. ChatService.computeSdkCharge). */
 export interface SdkCharge {
@@ -188,8 +192,12 @@ export class RelayTurnCost {
   }
 }
 
-/** Как `taken` пишется в раскладе хода: по `взято=ход|пол|usage` разбирают pm2-логи. */
-const TAKEN_NOTE: Record<ChargeTaken, string> = { turn: 'ход', floor: 'пол', usage: 'usage' };
+/**
+ * Как `taken` пишется в раскладе хода: по `взято=ход|пол|usage` разбирают
+ * pm2-логи. computeSdkCharge `cap` не выбирает — потолок кладётся поверх его
+ * расклада (capFallbackCharge), но запись нужна для полноты Record.
+ */
+const TAKEN_NOTE: Record<ChargeTaken, string> = { turn: 'ход', floor: 'пол', usage: 'usage', cap: 'потолок' };
 
 /** Страховка по умолчанию — почему 0.15, сказано в computeSdkCharge. */
 const DEFAULT_TURN_COST_FLOOR = 0.15;
@@ -2495,7 +2503,11 @@ ${LanguageService.buildDirective(userLanguage)}`;
     // клиент видит в `end` 0, а persistResponse спишет оборванный ход (partial).
     // Тот же класс, что у успешного хода, упавшего после done (там в `end` тоже
     // 0, а списание — за весь ход); в коде не чиним.
-    const chargeFor = (chargeText: string) => this.turnChargeFor(
+    //
+    // fallbackCap — потолок аварийного хода (fallback-turn-cap.ts). Его ждут оба
+    // места через fallbackCapFor(): запрос в базу один на ход и только если ход
+    // отвечала запасная модель (done.fallback).
+    const chargeFor = (chargeText: string, fallbackCap: number | null) => this.turnChargeFor(
       {
         text: this.stripLeakedToolSyntax(chunks.join('').trim()),
         chargeText,
@@ -2504,8 +2516,11 @@ ${LanguageService.buildDirective(userLanguage)}`;
         modelText,
         files: pendingFiles.length,
       },
-      agentUsage, agentCostUsd, agentTurnCost.usd,
+      agentUsage, agentCostUsd, agentTurnCost.usd, fallbackCap,
     );
+    let fallbackCapP: Promise<number | null> | null = null;
+    const fallbackCapFor = (): Promise<number | null> =>
+      turnFallback ? (fallbackCapP ??= this.fallbackTurnCap(userId)) : Promise.resolve(null);
 
     // Single persistence point — dedupe via `saved` flag so success and error paths
     // both call but only one actually writes.
@@ -2553,7 +2568,7 @@ ${LanguageService.buildDirective(userLanguage)}`;
       // Сбой без ответа не выставляется (textCost 0). Расход перед Anthropic всё
       // равно понесён, поэтому пишем его в лог явно: иначе «бесплатные» ходы
       // станут невидимой статьёй затрат.
-      const { billing, charge, tokens: textCost } = chargeFor(fullText);
+      const { billing, charge, tokens: textCost } = chargeFor(fullText, await fallbackCapFor());
       if (final) {
         // Quality-телеметрия: пустой ответ / англ-утечка / объём — для агрегатов
         // и алертов регрессии (инициатива «гарантия качества», беклог a867ef3b).
@@ -3207,7 +3222,7 @@ ${LanguageService.buildDirective(userLanguage)}`;
       // оборванный ход — по видимому тексту модели.
       // Текст обычного хода здесь — сырой chunks.join(''), в persistResponse —
       // очищенный fullText: давнее различие, оставлено как есть.
-      const tokensUsed = chargeFor(fullText).tokens;
+      const tokensUsed = chargeFor(fullText, await fallbackCapFor()).tokens;
 
       // Sum up tool-charged tokens (image, video, etc.) during this stream.
       // MCP-tools (MiscService.generateImage, VideoService.createJob,
@@ -3688,6 +3703,9 @@ ${LanguageService.buildDirective(userLanguage)}`;
     let failReason: string | undefined;
     let gotDone = false;
     const turnCost = new RelayTurnCost();
+    // Ход отвечала запасная модель (done.fallback) — к списанию потолок
+    // аварийного хода (fallback-turn-cap.ts), как у веб-хода.
+    let turnFallback = false;
     // Фоновый ответ БЕЗ своей сессии (рутины, «Путь») пишет в основную сессию
     // человека. До 05.11.2026 он шёл мимо учёта ходов и пре-эмптил живой ход.
     // Теперь: сессия занята — атомарный отказ RelaySessionBusyError (проверка
@@ -3765,6 +3783,7 @@ ${LanguageService.buildDirective(userLanguage)}`;
               // === 'claude' не проверяем: запросу не передан provider, и
               // релей по тому же соглашению может не прислать его в done —
               // readDoneProvider() тогда честно вернёт undefined, а не 'claude'.
+              if (readDoneProvider(ev).fallback) turnFallback = true;
               if (route.provider !== 'claude') {
                 const { provider: turnProvider } = readDoneProvider(ev);
                 if (turnProvider && turnProvider !== route.provider) {
@@ -3789,7 +3808,10 @@ ${LanguageService.buildDirective(userLanguage)}`;
       throw new RelaySessionBusyError(relaySid);
     }
     const text = this.stripToolTags(chunks.join('')).trim();
-    const charge = this.computeSdkCharge(usage, costUsd, text, turnCost.usd);
+    const charge = capFallbackCharge(
+      this.computeSdkCharge(usage, costUsd, text, turnCost.usd),
+      billed && turnFallback ? await this.fallbackTurnCap(userId) : null,
+    );
     if (opts.testMode === true) {
       const failure = turnFailed
         ? 'relay reported failure'
@@ -4082,6 +4104,19 @@ ${LanguageService.buildDirective(userLanguage)}`;
     ).catch(() => {});
   }
 
+  /**
+   * Потолок аварийного хода — медиана обычных ходов человека
+   * (fallback-turn-cap.ts, решение владельца 22.12.2026). Экземпляр ленивый:
+   * общая медиана кэшируется в нём на час, а pg в конструкторе ещё не нужен.
+   */
+  private fallbackCapsInst?: FallbackTurnCap;
+
+  /** Потолок аварийного хода в токенах; null — потолка нет, ход по формуле. */
+  fallbackTurnCap(userId: string): Promise<number | null> {
+    this.fallbackCapsInst ??= new FallbackTurnCap(this.pg, this.logger);
+    return this.fallbackCapsInst.forUser(userId);
+  }
+
   /** Баланс пользователя в Linkeon-токенах. Для шлагбаумов перед дорогим ходом. */
   async getTokenBalance(userId: string): Promise<number> {
     const r = await this.pg.query('SELECT tokens FROM ai_profiles_consolidated WHERE user_id = $1', [userId]);
@@ -4155,6 +4190,11 @@ ${LanguageService.buildDirective(userLanguage)}`;
    * возобновлённой сессии это стоимость всей сессии (computeSdkCharge,
    * sessionCostAsSource). В расклад и метаданные списания он идёт как есть.
    *
+   * fallbackCap — потолок аварийного хода (fallback-turn-cap.ts): ход отвечала
+   * запасная модель, и списание не должно быть дороже обычного хода человека.
+   * null — ход не аварийный или потолка нет. Вызывающий передаёт одно и то же
+   * число индикатору и точке списания.
+   *
    * tokens — сколько списать и показать: 0, если ход не тарифицируется.
    */
   turnChargeFor(
@@ -4169,6 +4209,7 @@ ${LanguageService.buildDirective(userLanguage)}`;
     usage: SdkUsageTotals | null,
     costUsd: number,
     turnCostUsd: number | null,
+    fallbackCap: number | null = null,
   ): { billing: BillingDecision; charge: SdkCharge; tokens: number } {
     const visible = this.stripLeakedToolSyntax(stripProductActionBlocks(turn.modelText));
     const seen = /[\p{L}\p{N}]/u.test(visible) ? visible : '';
@@ -4177,9 +4218,12 @@ ${LanguageService.buildDirective(userLanguage)}`;
     });
     // Через публичную обёртку, а не computeSdkCharge: её подменяет спек броска
     // посреди finally контроллера (chat.upload-chat-files.spec.ts).
-    const charge = billing.partial
-      ? this.computeUploadCharge(usage, costUsd, seen, turnCostUsd, false)
-      : this.computeUploadCharge(usage, costUsd, turn.chargeText ?? turn.text, turnCostUsd);
+    const charge = capFallbackCharge(
+      billing.partial
+        ? this.computeUploadCharge(usage, costUsd, seen, turnCostUsd, false)
+        : this.computeUploadCharge(usage, costUsd, turn.chargeText ?? turn.text, turnCostUsd),
+      fallbackCap,
+    );
     return { billing, charge, tokens: billing.billable ? charge.tokens : 0 };
   }
 
@@ -4209,6 +4253,11 @@ ${LanguageService.buildDirective(userLanguage)}`;
     costUsd: number;
     /** Стоимость хода по счёту CLI из `done`; нет — списание только по usage. */
     turnCostUsd?: number | null;
+    /**
+     * Потолок аварийного хода (fallback-turn-cap.ts) — тот же, с которым
+     * контроллер показал индикатор в `end`. Не передан — потолка нет.
+     */
+    fallbackCap?: number | null;
     durationMs: number;
     turnFailed?: boolean;
     failReason?: string;
@@ -4243,7 +4292,7 @@ ${LanguageService.buildDirective(userLanguage)}`;
     // отказа CLI заглушкой ниже: по этому тексту turnBilling отказ и узнаёт.
     const { billing, charge, tokens: textCost } = this.turnChargeFor(
       { text, failed: turnFailed, failReason, modelText: p.modelText ?? '', files: p.files ?? 0 },
-      p.usage, p.costUsd, p.turnCostUsd ?? null,
+      p.usage, p.costUsd, p.turnCostUsd ?? null, p.fallbackCap ?? null,
     );
 
     // Защита в глубину, та же что в основном пути: служебный отказ CLI, долетевший
