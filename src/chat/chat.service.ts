@@ -34,6 +34,7 @@ import { toActivity } from './activity-map';
 import { ASK_RULE } from './ask-rule';
 import { WORK_RULES } from './work-rules';
 import { resultRules } from './result-rules';
+import { DIALOG_RULES } from './dialog-rules';
 import { chatFailureText } from './chat-failure-texts';
 import { BillingDecision, TurnDelivery, billingDecision } from './partial-billing';
 import { relaySessionKey } from './relay-session';
@@ -1097,6 +1098,10 @@ export class ChatService {
     // сразу за правилами работы с файлами и тоже до профиля. У магазинной
     // сборки правило 4 — без цены и баланса (Apple 3.1.1).
     stablePrefix += `${resultRules({ store: opts.storeBuild === true })}\n\n`;
+
+    // Правила разговора (dialog-rules.ts; «Затыки недели» 14.12.2026) — сразу
+    // за правилами результата, тоже до профиля. Одни на веб и магазинную сборку.
+    stablePrefix += `${DIALOG_RULES}\n\n`;
 
     // Профиль и бизнес-карточка — в СТАБИЛЬНУЮ часть, к персоне.
     //
