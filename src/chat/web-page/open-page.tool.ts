@@ -5,7 +5,9 @@ import { PAGE_MAX_LINKS } from './html-text';
  * Инструмент open_page — для модели. Живёт на защищённой точке
  * /webhook/mcp/products (products-mcp.controller.ts): пользователь берётся из
  * подписи токена сессии (для лимита частоты), поэтому аргумента userId здесь
- * нет. Только канал web и не в области help: у CLI в Telegram свой WebFetch.
+ * нет. Есть у веба с полными правами и у Telegram с любыми правами: ход
+ * Telegram идёт через релей, а у релея WebFetch выключен (спека
+ * 2026-12-25-tg-bot-via-relay, раздел 3). Веб с областью help его не получает.
  *
  * Полное имя у модели — mcp__products__open_page: ключ сервера `products`
  * общий с manage_product и find_files (relay-agent/server.mjs: PRODUCTS_TOOLS;

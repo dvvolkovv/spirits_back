@@ -8,7 +8,8 @@
  * Полное имя у модели — mcp__products__note_file: ключ сервера `products`
  * общий с manage_product и find_files (relay-agent/server.mjs: PRODUCTS_TOOLS;
  * products-cli-tool.ts: NOTE_FILE_CLI_TOOL_NAME). Точка показывает его только
- * в вебе и только при CHAT_UPLOADS_ENABLED=true.
+ * с полными правами (веб и Telegram, спека 2026-12-25-tg-bot-via-relay,
+ * раздел 3) и только при CHAT_UPLOADS_ENABLED=true.
  *
  * pattern в схеме сознательно нет (контракт плана): формат id проверяет
  * сервер — ChatUploadsService.setNote отвечает «не найден».

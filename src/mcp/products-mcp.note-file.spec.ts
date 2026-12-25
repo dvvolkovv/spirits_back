@@ -78,8 +78,9 @@ describe('note_file на точке /webhook/mcp/products', () => {
       expect(ctrl.listTools('telegram', { scope: 'help' }).map((t: any) => t.name)).toEqual(['open_page', 'linkeon_help']);
     });
 
-    // Область help сильнее канала: веб-токен с областью help тоже получает
-    // только справку — и не может позвать note_file в обход списка.
+    // Область help сильнее канала: веб-токен с областью help получает только
+    // справку (Telegram с help — ещё страницу по ссылке) и не может позвать
+    // note_file в обход списка.
     it('веб-токен с областью help: note_file нет в списке, вызов — «Неизвестный инструмент»', async () => {
       const { ctrl, uploads } = make();
       expect(ctrl.listTools('web', { scope: 'help' }).map((t: any) => t.name)).toEqual(['linkeon_help']);

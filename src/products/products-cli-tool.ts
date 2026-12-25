@@ -48,9 +48,12 @@ export const REPORT_PROBLEM_CLI_TOOL_NAME = `mcp__${SERVER_KEY}__report_problem`
 
 /**
  * Страница по ссылке (chat/web-page/open-page.tool.ts) — тот же сервер
- * `products`. Только Маше: точка показывает инструмент лишь в вебе, а у
- * TG-бота свой WebFetch. Встроенных тулов у Маши нет, и это её единственный
- * способ прочитать присланную ссылку. Это же имя стоит в PRODUCTS_TOOLS релея.
+ * `products`. Из локальных CLI — только Маше: у TG-бота на локальном пути
+ * этого имени нет в allowedTools (tg-router.service.ts), там свой WebFetch, а
+ * ход Telegram через релей получает open_page от точки напрямую (спека
+ * 2026-12-25-tg-bot-via-relay, раздел 3). Встроенных тулов у Маши нет, и это
+ * её единственный способ прочитать присланную ссылку. Это же имя стоит в
+ * PRODUCTS_TOOLS релея.
  */
 export const OPEN_PAGE_CLI_TOOL_NAME = `mcp__${SERVER_KEY}__open_page`;
 
