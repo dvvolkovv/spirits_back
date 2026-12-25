@@ -1,0 +1,61 @@
+import {
+  TELEGRAM_PRIVATE_NOTE, buildGroupSystemPrompt, buildGroupTurnMessage, groupRelaySessionKey,
+} from './tg-relay-prompt';
+
+describe('промпт хода Telegram через релей', () => {
+  it('группа: персона, правила Telegram, блок Linkeon для релея, язык последним', () => {
+    const p = buildGroupSystemPrompt({ persona: 'Ты Роман.', lang: 'ru', custom: false });
+    expect(p).toContain('Ты Роман.');
+    expect(p).toMatch(/простым текстом/);
+    expect(p).toMatch(/приложит к ответу сам/);
+    expect(p).toMatch(/те же инструменты, что в веб-чате/);
+    expect(p).not.toMatch(/\{\{image:/);
+    // Директива языка — последней, после персоны: в начале она тонет под русским промптом.
+    expect(p).toContain('--- ЯЗЫК ОБЩЕНИЯ ---');
+    expect(p.indexOf('--- ЯЗЫК ОБЩЕНИЯ ---')).toBeGreaterThan(p.indexOf('Ты Роман.'));
+  });
+
+  it('директива языка — на языке группы и в самом конце промпта', () => {
+    const p = buildGroupSystemPrompt({ persona: 'You are Roman.', lang: 'en', custom: false });
+    const tail = p.slice(p.indexOf('--- ЯЗЫК ОБЩЕНИЯ ---'));
+    expect(tail).toMatch(/английск/i);
+    expect(p.trimEnd().endsWith('Reply in English.')).toBe(true);
+    // После директивы — ничего, кроме неё самой: ни персоны, ни блока Linkeon.
+    expect(tail).not.toContain('You are Roman.');
+    expect(tail).not.toContain('--- LINKEON ---');
+  });
+
+  it('свой ассистент пользователя — без блока Linkeon, только справка', () => {
+    const p = buildGroupSystemPrompt({ persona: 'Я Маркиз.', lang: 'ru', custom: true });
+    expect(p).not.toMatch(/--- LINKEON ---/);
+    expect(p).toMatch(/linkeon_help/);
+  });
+
+  it('тело хода: владелец, дата, профиль и новые реплики группы', () => {
+    const m = buildGroupTurnMessage({
+      ownerFirstName: 'Дмитрий', nowIso: '2026-12-25T10:00:00.000Z', profile: 'Любит кофе.',
+      tail: '[Вася]: сделай таблицу расходов',
+    });
+    expect(m).toContain('Дмитрий');
+    expect(m).toContain('2026-12-25T10:00:00.000Z');
+    expect(m).toContain('Любит кофе.');
+    expect(m).toMatch(/\[Вася\]: сделай таблицу расходов$/);
+  });
+
+  it('без профиля — без пустого блока о владельце', () => {
+    const m = buildGroupTurnMessage({ ownerFirstName: 'Д', nowIso: 'x', profile: '', tail: 't' });
+    expect(m).not.toMatch(/ЧТО ТЫ УЖЕ ЗНАЕШЬ/);
+  });
+
+  it('ключ сессии группы — конфиг, ассистент и язык', () => {
+    expect(groupRelaySessionKey('cfg-1', '12', 'ru')).toBe('tg_cfg-1_12_ru');
+    expect(groupRelaySessionKey('cfg-1', 'custom:5', 'en')).toBe('tg_cfg-1_custom:5_en');
+  });
+
+  it('заметка лички: канал, простой текст, файлы сами, этап 2 — в вебе', () => {
+    expect(TELEGRAM_PRIVATE_NOTE).toMatch(/Telegram/);
+    expect(TELEGRAM_PRIVATE_NOTE).toMatch(/тот же разговор/);
+    expect(TELEGRAM_PRIVATE_NOTE).toMatch(/простым текстом/);
+    expect(TELEGRAM_PRIVATE_NOTE).toMatch(/календар/i);
+  });
+});
