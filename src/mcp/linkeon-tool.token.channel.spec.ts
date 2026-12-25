@@ -15,10 +15,12 @@ describe('токен инструментов Linkeon: канал и права'
     expect(p.scope).toBeUndefined();
   });
 
-  it('Telegram — 2 часа, права guest едут в подписи', () => {
+  // Токен уходит на релей, а ход через релей ограничен ~13 минутами — срок как
+  // у веба, хотя канал в подписи остаётся (на нём держатся запреты Telegram).
+  it('Telegram — 30 минут, как веб; права guest едут в подписи', () => {
     const t = signLinkeonToolToken('u1', { channel: 'telegram', scope: 'guest' });
     expect(verifyLinkeonToolToken(t)).toEqual({ userId: 'u1', channel: 'telegram', scope: 'guest' });
-    expect(ttl(t)).toBe(2 * 60 * 60);
+    expect(ttl(t)).toBe(30 * 60);
   });
 
   it('незнакомое значение в подписи — отказ', () => {
