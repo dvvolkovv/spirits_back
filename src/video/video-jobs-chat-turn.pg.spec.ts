@@ -53,7 +53,10 @@ maybe('video_jobs.chat_turn_id против живого Postgres', () => {
   it('задание без метки — NULL, с меткой — ищется по владельцу и метке', async () => {
     await pool.query(SQL);
     const turn = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
-    await insertJob(pool);
+    const plain = await pool.query(
+      `INSERT INTO video_jobs (user_id, mode, model, quality, duration_sec, tokens_spent)
+       VALUES ('u1', 'text2video', 'veo-3.1-fast', 'std', 8, 0) RETURNING id`,
+    );
     const tagged = await pool.query(
       `INSERT INTO video_jobs (user_id, mode, model, quality, duration_sec, tokens_spent, chat_turn_id)
        VALUES ('u1', 'text2video', 'veo-3.1-fast', 'std', 8, 0, $1) RETURNING id`,
@@ -64,8 +67,9 @@ maybe('video_jobs.chat_turn_id против живого Postgres', () => {
       ['u1', turn],
     );
     expect(found.rows).toEqual([{ id: tagged.rows[0].id }]);
-    const untagged = await pool.query('SELECT count(*)::int AS n FROM video_jobs WHERE chat_turn_id IS NULL');
-    expect(untagged.rows[0].n).toBeGreaterThanOrEqual(1);
+    // Именно своя вставка без метки — NULL, а не «где-то в таблице есть NULL».
+    const own = await pool.query('SELECT chat_turn_id FROM video_jobs WHERE id = $1', [plain.rows[0].id]);
+    expect(own.rows).toEqual([{ chat_turn_id: null }]);
   });
 
   it('два одновременных старта не падают, колонка одна', async () => {
