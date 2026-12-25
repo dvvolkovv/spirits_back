@@ -945,9 +945,9 @@ describe('инструменты Linkeon: что кому можно', () => {
 
   it('владелец в Telegram: рутина — этап 2, календарь читается', async () => {
     const { ctrl, tools } = makeController();
-    const denied = await ctrl.callTool(bearer({ channel: 'telegram' }), 'manage_routine', { action: 'list' });
+    const denied = await ctrl.callTool(bearer({ channel: 'telegram', scope: 'full' }), 'manage_routine', { action: 'list' });
     expect(textOf(denied).error).toBe(TELEGRAM_STAGE2_DENIAL);
-    const ok = await ctrl.callTool(bearer({ channel: 'telegram' }), 'read_calendar', { days: 7 });
+    const ok = await ctrl.callTool(bearer({ channel: 'telegram', scope: 'full' }), 'read_calendar', { days: 7 });
     expect(ok.isError).toBe(false);
     expect(tools.executeTool).toHaveBeenCalledWith('u1', 'read_calendar', { days: 7 });
   });
