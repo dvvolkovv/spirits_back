@@ -25,11 +25,12 @@ import { ChatFileAccountDeletionAdapter } from './chat-files/chat-file-account-d
 import { ChatUploadsModule } from './chat-uploads/chat-uploads.module';
 import { ContextResetModule } from './context-reset/context-reset.module';
 import { VkAdsUserModule } from '../vk-ads-user/vk-ads-user.module';
+import { ChatHistoryChannelSchema } from './chat-history-channel.schema';
 
 @Module({
   imports: [MiscModule, CommonModule, RoomModule, VideoModule, CalendarModule, TalerIdModule, SpeechModule, TokensModule, HumanDesignModule, ProductsModule, AccountDeletionModule, ChatUploadsModule, ContextResetModule, VkAdsUserModule],
   controllers: [ChatController, ChatFilesController, ChatThumbController, ActionPlansController],
-  providers: [ChatService, ChatToolsService, ChatFileStore, ChatFilesService, ThumbnailService, CostGrowthService, ActionPlansService, ChatFileAccountDeletionAdapter],
+  providers: [ChatService, ChatToolsService, ChatFileStore, ChatFilesService, ThumbnailService, CostGrowthService, ActionPlansService, ChatFileAccountDeletionAdapter, ChatHistoryChannelSchema],
   // ContextResetModule реэкспортируется: точку «Чистого листа» читают и модули,
   // импортирующие ChatModule (голосовой звонок, VoiceCallModule).
   exports: [ChatToolsService, ChatService, ChatFilesService, ContextResetModule],
