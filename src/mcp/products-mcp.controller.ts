@@ -70,7 +70,9 @@ export class ProductsMcpController {
   private readonly logger = new Logger(ProductsMcpController.name);
   /**
    * Лимит open_page на пользователя — в памяти процесса: контроллер один на
-   * приложение, счётчик общий для всех вызовов точки (и релея, и Маши).
+   * приложение, счётчик общий для всех вызовов точки (и релея, и Маши). У
+   * токенов с областью help свой ключ (`${userId}:help`): посторонние в группе
+   * Telegram не выберут лимит владельца в его веб-чате.
    */
   private readonly pageLimiter = new PageRateLimiter();
 
@@ -184,7 +186,10 @@ export class ProductsMcpController {
     if (name === OPEN_PAGE_TOOL_NAME) {
       // Пользователь — из подписи (по нему лимит частоты), язык — тоже из
       // подписи, без похода в профиль: он нужен лишь для Accept-Language.
-      const { kind, result } = await openPage(userId, input, { limiter: this.pageLimiter, lang: claims.lang });
+      // Первый аргумент openPage служит только ключом лимита: ходам с областью
+      // help — свой счётчик, отдельно от владельца (см. pageLimiter).
+      const limitKey = claims.scope === 'help' ? `${userId}:help` : userId;
+      const { kind, result } = await openPage(limitKey, input, { limiter: this.pageLimiter, lang: claims.lang });
       // Статистика: канал, исход и вид (html/text/… или причина отказа). Адреса,
       // хоста и текста страницы здесь нет — это переписка пользователя.
       this.events?.track('open_page_call', { userId, props: { channel, ok: result.ok, kind } });
