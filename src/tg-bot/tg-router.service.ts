@@ -25,6 +25,9 @@ import { TasksService } from '../tasks/tasks.service';
  */
 const DEFAULT_AGENT_ID = '12';
 
+/** id своего ассистента пользователя (custom_agents.id — uuid). */
+const CUSTOM_AGENT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /**
  * Команды бота в группе (tg-commands.service.ts). Обращение к боту в любом
  * режиме — но только к НАШЕМУ: «/help@ДругойБот» в группе с несколькими ботами
@@ -415,6 +418,128 @@ ${recent}
       if (preset) return { name: preset.name, systemPrompt: preset.system_prompt };
     }
     throw new Error(`Config ${cfg.id} has no resolvable agent`);
+  }
+
+  /**
+   * Ассистент из preferred_agent владельца — в форме id веб-чата и, когда она
+   * уже под рукой, с персоной. Веб шлёт assistantId = selectedAssistant.id: у
+   * штатного это agents.id, у своего ассистента владельца — `custom:<uuid>`, и
+   * тот же `custom:<uuid>` веб пишет в preferred_agent (change-agent с именем
+   * синтетической карточки, spirits_front AssistantSelection). resolveSystemPrompt
+   * своего ассистента там не узнаёт (getAgentByName не находит — отвечает
+   * дефолтный); здесь узнаём, иначе личка ушла бы в разговор Романа, а не в тот,
+   * что открыт в вебе.
+   */
+  private async preferredPrivateAssistant(cfg: TgBotConfigRow): Promise<{ id: string; systemPrompt: string | null }> {
+    const prof = await this.pg.query(
+      `SELECT preferred_agent FROM ai_profiles_consolidated WHERE user_id = $1 LIMIT 1`,
+      [cfg.owner_user_id],
+    );
+    const preferred: string | null = prof.rows[0]?.preferred_agent ?? null;
+    if (preferred?.startsWith('custom:')) {
+      const customId = preferred.slice('custom:'.length);
+      // Только свой — как resolveAgent веб-чата. Битый id в базу не шлём:
+      // change-agent пишет preferred_agent без проверки, а колонка uuid уронила
+      // бы запрос и с ним ход.
+      if (CUSTOM_AGENT_UUID.test(customId)) {
+        const r = await this.pg.query(
+          `SELECT id, system_prompt FROM custom_agents WHERE id = $1 AND owner_user_id = $2 LIMIT 1`,
+          [customId, cfg.owner_user_id],
+        );
+        if (r.rows[0]) return { id: `custom:${r.rows[0].id}`, systemPrompt: withCrisisRule(r.rows[0].system_prompt) };
+      }
+    } else if (preferred) {
+      const agent = await this.agents.getAgentByName(preferred);
+      if (agent) return { id: String(agent.id), systemPrompt: agent.system_prompt };
+    }
+    return { id: DEFAULT_AGENT_ID, systemPrompt: null };
+  }
+
+  /**
+   * Ассистент лички в ходе через релей — тот же, что выбран в вебе
+   * (preferred_agent), id в формате веб-чата: число строкой или custom:<id>.
+   * Порядок — как у resolveSystemPrompt: свой ассистент конфига, затем
+   * выбранный, затем дефолтный. По этому id личка попадает в общий с вебом
+   * разговор: ключ сессии релея и лента `${userId}_${assistantId}` (спека
+   * 2026-12-25-tg-bot-via-relay, 1а).
+   */
+  async privateAssistantId(cfg: TgBotConfigRow): Promise<string> {
+    if (cfg.custom_agent_id) return `custom:${cfg.custom_agent_id}`;
+    return (await this.preferredPrivateAssistant(cfg)).id;
+  }
+
+  /**
+   * Персона и её ссылка (часть ключа сессии группы) для хода через релей.
+   * У лички ссылка — privateAssistantId, и персона — того же ассистента: своего
+   * ассистента из preferred_agent resolveSystemPrompt не знает, и пара
+   * разошлась бы (ссылка его, персона Романа). Сам ход лички персону берёт из
+   * buildUploadHandoff по тому же id.
+   */
+  async relayPersona(cfg: TgBotConfigRow): Promise<{ ref: string; systemPrompt: string }> {
+    if (isPrivateConfig(cfg) && !cfg.custom_agent_id) {
+      const own = await this.preferredPrivateAssistant(cfg);
+      const systemPrompt =
+        own.systemPrompt ??
+        (await this.agents.getAgentById(own.id))?.system_prompt ??
+        (await this.resolveSystemPrompt(cfg)).systemPrompt;
+      return { ref: own.id, systemPrompt };
+    }
+    const { systemPrompt } = await this.resolveSystemPrompt(cfg);
+    const ref = cfg.custom_agent_id ? `custom:${cfg.custom_agent_id}` : String(cfg.preset_agent_id ?? 'none');
+    return { ref, systemPrompt };
+  }
+
+  /** Профиль владельца с учётом сольности чата — для тела хода через релей. */
+  async ownerProfileForTurn(cfg: TgBotConfigRow): Promise<string> {
+    return this.loadOwnerProfile(cfg);
+  }
+
+  /**
+   * Реплики людей после последнего ответа бота — то, на что отвечает ход.
+   * У релея своя сессия: реплики группы между ходами, на которые бот не
+   * отвечал (strict, smart), он иначе не увидел бы. Ход, который упал или не
+   * начался, ответа не пишет (строка 'system' упавшего хода — не граница), и
+   * его реплики достаются следующему ходу.
+   * Чего граница не ловит: реплики, пришедшие, ПОКА шёл прошлый ход
+   * («минутку»), записаны раньше его ответа и в хвост не попадают.
+   * names — «[Имя]: текст» для группы, просто текст для лички. Новых реплик
+   * нет — пустая строка.
+   */
+  async pendingTail(cfg: TgBotConfigRow, opts: { names: boolean }): Promise<string> {
+    const r = await this.pg.query(
+      `SELECT tg_user_name, content FROM tg_bot_messages
+        WHERE config_id = $1 AND role = 'user'
+          AND created_at > COALESCE(
+            (SELECT max(created_at) FROM tg_bot_messages WHERE config_id = $1 AND role = 'assistant'),
+            '-infinity'::timestamptz)
+        ORDER BY created_at DESC
+        LIMIT 20`,
+      [cfg.id],
+    );
+    // Копия, а не reverse() на месте: rows не наш массив.
+    const lines = [...r.rows].reverse().map((row: any) =>
+      opts.names ? `[${row.tg_user_name || 'user'}]: ${row.content ?? ''}` : String(row.content ?? ''),
+    );
+    const text = lines.join('\n\n');
+    return text.length > 12_000 ? `…\n${text.slice(-12_000)}` : text;
+  }
+
+  /**
+   * Хвост переписки для холодного старта сессии релея (поле history: релей
+   * подставляет его, только когда стартует без --resume). До последнего ответа
+   * бота включительно: реплики после него — хвост этого хода (pendingTail), они
+   * уходят телом хода и в истории были бы вторым экземпляром.
+   * Не relayHistoryText: так в tg-relay-reply.ts называется строка ответа для
+   * tg_bot_messages — другое.
+   */
+  async relayColdHistory(cfg: TgBotConfigRow): Promise<string> {
+    const history = await this.loadHistory(cfg.id);
+    let end = history.length;
+    while (end > 0 && history[end - 1].role !== 'assistant') end--;
+    return history
+      .slice(0, end)
+      .map((m) => `${m.role.toUpperCase()}: ${m.content}`)
+      .join('\n\n');
   }
 
   /**

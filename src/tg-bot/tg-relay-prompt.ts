@@ -1,0 +1,53 @@
+import { FACT_CHECK_RULE } from '../chat/fact-check-rule';
+import { TOOLS_LIST_NOTE, customAssistantHelpLine, telegramPlatformGuide } from '../chat/platform-guide';
+import { LanguageService } from '../common/services/language.service';
+import { LINKEON_HELP_CLI_TOOL_NAME } from '../products/products-cli-tool';
+
+/**
+ * Промпт хода Telegram через релей (спека 2026-12-25-tg-bot-via-relay-design.md,
+ * раздел 1). Релей замораживает системный промпт на сессию (prompt_snapshot):
+ * в нём — только постоянное; дата, профиль и новые реплики — в теле хода.
+ */
+
+/**
+ * Пер-ходовая заметка лички. В теле хода, а не в systemPrompt: у лички он
+ * общий с веб-чатом (buildUploadHandoff), и менять его нельзя — сессия одна.
+ */
+export const TELEGRAM_PRIVATE_NOTE =
+  '[Канал: Telegram, личка с ботом. Это тот же разговор, что и в веб-чате Linkeon. Ответ уйдёт в Telegram ' +
+  'простым текстом — без markdown-разметки, таблиц и заголовков; созданные файлы и картинки приложатся к ответу ' +
+  'сами, ссылки на них не пиши. Календарь и регулярные сообщения здесь пока недоступны — их можно сделать в веб-чате.]';
+
+/** Своя сессия группы: смена ассистента или языка — новая сессия (снимок промпта у релея). */
+export function groupRelaySessionKey(configId: string, assistantRef: string, lang: string): string {
+  return `tg_${configId}_${assistantRef}_${lang}`;
+}
+
+export function buildGroupSystemPrompt(p: { persona: string; lang: string; custom: boolean }): string {
+  const io = [
+    'Ты отвечаешь в Telegram-группе. Реплики людей приходят с именем автора в квадратных скобках.',
+    'Ответ уйдёт в Telegram простым текстом: без markdown-разметки, таблиц и заголовков. Ссылку давай полным адресом https://…',
+    'Созданные файлы и картинки бот приложит к ответу сам — ссылки на них не пиши.',
+    FACT_CHECK_RULE,
+  ].join('\n');
+  // Свой ассистент пользователя — без блока о платформе: у такого бота может
+  // быть свой бренд (как в старом пути, tg-router.generateReply).
+  const platform = p.custom
+    ? customAssistantHelpLine(LINKEON_HELP_CLI_TOOL_NAME)
+    : `${telegramPlatformGuide(p.lang, { helpTool: LINKEON_HELP_CLI_TOOL_NAME, relay: true })}\n\n${TOOLS_LIST_NOTE}`;
+  // Директива языка — последней, как в вебе (chat.service) и в старом пути:
+  // в начале промпта она тонет под русскими инструкциями и персоной.
+  return `${io}\n\n${platform}\n\n${p.persona.trim()}\n${LanguageService.buildDirective(p.lang)}`;
+}
+
+export function buildGroupTurnMessage(p: { ownerFirstName: string; nowIso: string; profile: string; tail: string }): string {
+  const parts = [`Владелец бота, который платит за твою работу: ${p.ownerFirstName}. Текущая дата и время: ${p.nowIso}.`];
+  if (p.profile) {
+    parts.push(
+      `ЧТО ТЫ УЖЕ ЗНАЕШЬ О ВЛАДЕЛЬЦЕ (накоплено из его разговоров в Linkeon):\n${p.profile}\n` +
+        'Пользуйся этим молча: не переспрашивай то, что здесь есть, и не зачитывай этот список вслух.',
+    );
+  }
+  parts.push(`Новые сообщения в группе — на них ты сейчас отвечаешь:\n${p.tail}`);
+  return parts.join('\n\n');
+}
