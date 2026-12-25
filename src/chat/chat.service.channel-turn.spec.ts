@@ -360,6 +360,53 @@ describe('runChannelTurn', () => {
     expect(store.persist).not.toHaveBeenCalled();
   });
 
+  it('веб пре-эмптил ход посреди потока — Telegram failed, метки веба остались', async () => {
+    const svc = makeService();
+    let webTurn = 0;
+    let webRelay = 0;
+    (axios.post as jest.Mock).mockImplementation(async () => {
+      const s = new Readable({ read() {} });
+      process.nextTick(() => {
+        // Человек написал в вебе, пока шёл ход лички: веб открыл свои метки.
+        webTurn = svc.beginUploadTurn('u1', '12');
+        webRelay = svc.beginRelayRun('tg_7_12_ru');
+        s.push(sse({ type: 'delta', text: 'Начал' }));
+        s.push(sse({ type: 'done', failed: true, failReason: 'preempted', usage: USAGE, turnCostUsd: 0.05 }));
+        s.push(null);
+      });
+      return { data: s };
+    });
+    const r = await svc.runChannelTurn({ ...base, conversationAssistantId: '12' });
+    expect(r).toMatchObject({ failed: true, failReason: 'preempted', tokens: 0, usd: 0 });
+    // Свои метки ход Telegram снял, чужие — нет.
+    expect(svc.getActiveTurn('u1', '12').active).toBe(true);
+    expect(await svc.waitConversationIdle('tg_7_12_ru', 'u1', '12', 0, async () => {})).toBe(false);
+    svc.endRelayRun('tg_7_12_ru', webRelay);
+    svc.endUploadTurn('u1', '12', webTurn);
+    expect(await svc.waitConversationIdle('tg_7_12_ru', 'u1', '12', 0, async () => {})).toBe(true);
+  });
+
+  it('ход запасной модели (fallback) — к списанию потолок аварийного хода', async () => {
+    // Как в chat.fallback-turn-cap.spec.ts: запасная модель без кэша, формула
+    // $2.00, своя медиана человека — 2352 токена.
+    const OWN_MEDIAN = 2352;
+    const pg = {
+      query: jest.fn(async (sql: string) => (/percentile_cont/.test(sql) && /user_id = \$1/.test(sql)
+        ? { rows: [{ med: OWN_MEDIAN, n: 12 }] }
+        : { rows: [] })),
+    };
+    const noCache = { ...USAGE, input: 400_000, output: 0 };
+    (axios.post as jest.Mock).mockResolvedValue({ data: sseStream([
+      { type: 'delta', text: 'Готово' },
+      { type: 'done', usage: noCache, turnCostUsd: null, provider: 'kimi', fallback: true },
+    ]) });
+    const r = await makeService({ pg }).runChannelTurn(base);
+    expect(r.failed).toBe(false);
+    expect(r.tokens).toBe(OWN_MEDIAN);
+    expect(Math.max(1, Math.ceil(2 * SEAT_TOKENS_PER_USD))).toBeGreaterThan(OWN_MEDIAN);
+    expect(pg.query.mock.calls.some(([sql]) => /percentile_cont/.test(String(sql)))).toBe(true);
+  });
+
   it('поток без done — failed: ответ мог оборваться', async () => {
     (axios.post as jest.Mock).mockResolvedValue({ data: sseStream([{ type: 'delta', text: 'обрыв' }]) });
     const r = await makeService().runChannelTurn(base);
