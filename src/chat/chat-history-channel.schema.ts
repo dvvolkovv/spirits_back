@@ -1,4 +1,4 @@
-import { Injectable, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
 import { PgService } from '../common/services/pg.service';
@@ -16,6 +16,8 @@ export const CHAT_HISTORY_CHANNEL_MIGRATION = '001_custom_chat_history_channel.s
  */
 @Injectable()
 export class ChatHistoryChannelSchema implements OnModuleInit {
+  private readonly logger = new Logger(ChatHistoryChannelSchema.name);
+
   constructor(private readonly pg: PgService) {}
 
   async onModuleInit(): Promise<void> {
@@ -32,5 +34,6 @@ export class ChatHistoryChannelSchema implements OnModuleInit {
     const file = candidates.find((c) => fs.existsSync(c));
     if (!file) throw new Error(`chat migration ${CHAT_HISTORY_CHANNEL_MIGRATION} not found`);
     await this.pg.query(fs.readFileSync(file, 'utf8'));
+    this.logger.log(`chat history channel migration applied from ${file}`);
   }
 }
