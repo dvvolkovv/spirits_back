@@ -398,6 +398,15 @@ export interface ChannelTurnParams {
   products?: { products_token: string; products_mcp_url: string };
   linkeon: LinkeonRelayFields;
   talerid?: { token: string; mcpUrl: string } | null;
+  /**
+   * Модель хода — route.provider из resolveAnswerProvider, выбранный
+   * вызывающим ДО последней проверки согласия на профиль
+   * (finalizeUploadHandoffForDispatch): та обязана быть последним await перед
+   * отправкой формы, как в agentReply и uploadAndChat, а выбор модели — запрос
+   * в базу. Личка, где эта проверка есть, передаёт поле обязательно. Не задано
+   * (группа: проверки согласия нет) — runChannelTurn выбирает модель сам.
+   */
+  provider?: LlmProvider;
   /** Шаг работы — для статуса в чате: имя инструмента и, если релей прислал, его обрезанные аргументы. */
   onTool?: (tool: string, input?: string) => void;
   /** Метка строки billing[…] в журнале. */
@@ -3611,10 +3620,12 @@ ${LanguageService.buildDirective(userLanguage)}`;
     const startedAt = Date.now();
     const AGENT_URL = process.env.AGENT_URL || 'https://r.linkeon.io';
     // Модель — личный выбор владельца или общий рубильник, как у веб-хода.
-    // До проверки занятости: проверка и метки ниже — в одном tick, без await
-    // между ними. Иначе за время этого запроса в сессию успел бы войти
-    // веб-ход, и метка этого хода перезаписала бы его.
-    const route = await resolveAnswerProvider(false, p.userId, this.llmProvider);
+    // Выбрал вызывающий (p.provider) — не выбираем снова: иначе этот запрос
+    // встал бы после его проверки согласия. Сами — до проверки занятости:
+    // проверка и метки ниже — в одном tick, без await между ними. Иначе за
+    // время запроса в сессию успел бы войти веб-ход, и метка этого хода
+    // перезаписала бы его.
+    const provider = p.provider ?? (await resolveAnswerProvider(false, p.userId, this.llmProvider)).provider;
     const FormData = require('form-data');
     // Форма multipart — поток: на каждый повтор под шлагбаумом — новая.
     const buildForm = () => {
@@ -3634,7 +3645,7 @@ ${LanguageService.buildDirective(userLanguage)}`;
         fd.append('talerid_token', p.talerid.token);
         fd.append('talerid_mcp_url', p.talerid.mcpUrl);
       }
-      for (const [k, v] of Object.entries(relayProviderFields(false, route.provider))) fd.append(k, v);
+      for (const [k, v] of Object.entries(relayProviderFields(false, provider))) fd.append(k, v);
       return fd;
     };
 
