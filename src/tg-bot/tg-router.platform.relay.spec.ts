@@ -11,7 +11,10 @@ describe('блок «Linkeon» в Telegram', () => {
     expect(g).toMatch(/те же инструменты, что в веб-чате/);
     expect(g).toMatch(/календар/i);
     expect(g).toMatch(/регулярн/i);
-    // Голосового звонка в Telegram нет и через релей.
-    expect(g).toMatch(/звон/i);
+    // Голосового звонка в Telegram нет и через релей. «Звонок» есть и в списке
+    // разделов кабинета — смотрим строку о том, чего здесь нет.
+    const missing = g.split('\n').find((l) => /пока недоступны/.test(l)) ?? '';
+    expect(missing).toMatch(/календар/i);
+    expect(missing).toMatch(/звон/i);
   });
 });
