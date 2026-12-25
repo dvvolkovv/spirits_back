@@ -3632,7 +3632,8 @@ ${LanguageService.buildDirective(userLanguage)}`;
    * CHANNEL_TURN_DEADLINE_MS), поток без done (no_done), done.failed (его
    * failReason), отказ CLI текстом (cli_fatal_text — текст не отдаётся).
    * Частичного списания, как у веба (partial-billing.ts), здесь нет.
-   * Видео хода — videoJobIds по метке хода (turnId), и у упавшего хода тоже.
+   * Видео хода — videoJobIds по метке хода (turnId, videoJobsForTurn), и у
+   * упавшего хода тоже; при броске его ищет вызывающий тем же методом.
    *
    * Сессия занята запросом к релею, а у общего разговора ещё и ходом кабинета
    * этой пары, — RelaySessionBusyError без вызова релея: иначе релей
@@ -3757,27 +3758,12 @@ ${LanguageService.buildDirective(userLanguage)}`;
       // увидели бы посторонние.
       else if (this.looksCliFailure(text)) failReason = 'cli_fatal_text';
 
-      // Видео хода — по метке хода (video_jobs.chat_turn_id), а не по владельцу
-      // и времени, как веб (streamUniversalAgent): ходы разных групп одного владельца,
-      // его веб-ход и форма видео пишут тот же user_id, и ролик ушёл бы в
-      // чужой чат — в группу с посторонними. До исхода хода: у упавшего хода
-      // (max_turns после generate_video) ролик оплачен и рендерится, он
-      // должен прийти. Метки [VIDEO_JOB:…] из текста не годятся: generate_video
-      // запрещает модели их писать, а скопированную из общей с вебом истории
-      // метку бот прислал бы старым роликом. Сбой запроса ход не портит —
-      // видео без доставки, как у веба.
-      let videoJobIds: string[] = [];
-      if (p.turnId) {
-        try {
-          const jobs = await this.pg.query(
-            `SELECT id FROM video_jobs WHERE user_id = $1 AND chat_turn_id = $2 ORDER BY created_at`,
-            [p.userId, p.turnId],
-          );
-          videoJobIds = jobs.rows.map((r: any) => String(r.id));
-        } catch (e: any) {
-          this.logger.warn(`channel turn video jobs lookup failed: ${e?.message}`);
-        }
-      }
+      // Видео хода — до исхода хода: у упавшего хода (max_turns после
+      // generate_video) ролик оплачен и рендерится, он должен прийти.
+      // Метки [VIDEO_JOB:…] из текста не годятся: generate_video запрещает
+      // модели их писать, а скопированную из общей с вебом истории метку бот
+      // прислал бы старым роликом.
+      const videoJobIds = await this.videoJobsForTurn(p.userId, p.turnId);
 
       if (failReason !== undefined) {
         return {
@@ -3837,6 +3823,32 @@ ${LanguageService.buildDirective(userLanguage)}`;
       clearTimeout(deadline);
       this.endStream();
       if (turnKey) this.closeTurn(turnKey, turnMark);
+    }
+  }
+
+  /**
+   * Задания видео хода внешнего канала — по метке хода (video_jobs.chat_turn_id,
+   * её пишет generate_video из токена инструментов), а не по владельцу и
+   * времени, как веб (streamUniversalAgent): ходы разных групп одного
+   * владельца, его веб-ход и форма видео пишут тот же user_id, и ролик ушёл бы
+   * в чужой чат — в группу с посторонними.
+   *
+   * Публичный: runChannelTurn при обрыве потока до done бросает, а ролик,
+   * заказанный до обрыва, уже оплачен и рендерится — вызывающий ищет его сам в
+   * catch хода по той же метке. Без метки — [] без запроса. Никогда не бросает:
+   * сбой запроса — [] и предупреждение (видео без доставки, как у веба).
+   */
+  async videoJobsForTurn(userId: string, turnId: string | null | undefined): Promise<string[]> {
+    if (!turnId) return [];
+    try {
+      const jobs = await this.pg.query(
+        `SELECT id FROM video_jobs WHERE user_id = $1 AND chat_turn_id = $2 ORDER BY created_at`,
+        [userId, turnId],
+      );
+      return jobs.rows.map((r: any) => String(r.id));
+    } catch (e: any) {
+      this.logger.warn(`channel turn video jobs lookup failed: ${e?.message}`);
+      return [];
     }
   }
 
