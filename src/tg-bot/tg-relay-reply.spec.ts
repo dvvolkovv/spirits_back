@@ -77,6 +77,48 @@ describe('splitRelayReply', () => {
     const p = splitRelayReply('![](https://a/1.png) ![x](https://a/1.png)');
     expect(p.images).toEqual(['https://a/1.png']);
   });
+
+  it('картинка не по http (data:, путь) — вырезается целиком: не шлём и base64 в тексте не оставляем', () => {
+    const p = splitRelayReply('Схема:\n![](data:image/png;base64,iVBORw0KGgo=)\n![x](/static/a.png)\nготово');
+    expect(p.images).toEqual([]);
+    expect(p.text).toBe('Схема:\n\nготово');
+  });
+
+  it('адрес со скобками — целиком: и у картинки, и у ссылки', () => {
+    const p = splitRelayReply('![](https://a/x_(1).png)\n[Wiki](https://en.wikipedia.org/wiki/Foo_(bar))');
+    expect(p.images).toEqual(['https://a/x_(1).png']);
+    expect(p.text).toBe('Wiki: https://en.wikipedia.org/wiki/Foo_(bar)');
+  });
+});
+
+// Метки веба (spirits_front src/utils/customMarkdown.tsx) модель копирует из
+// общей с вебом истории лички; в Telegram их рисовать некому.
+describe('метки веба {{…}}', () => {
+  it('ссылка — «текст: адрес», путь — от кабинета, полный адрес — как есть', () => {
+    expect(markdownToTelegramText('Откройте {{link: Кабинет | url: /profile?open=zoom}}.'))
+      .toBe('Откройте Кабинет: https://my.linkeon.io/profile?open=zoom.');
+    expect(markdownToTelegramText('{{link: Сайт | url: https://linkeon.io}}')).toBe('Сайт: https://linkeon.io');
+  });
+
+  it('кнопка — её подпись', () => {
+    expect(markdownToTelegramText('Нажмите {{button: Пополнить | action: open_tokens | variant: primary | icon: Coins}} внизу'))
+      .toBe('Нажмите Пополнить внизу');
+  });
+
+  it('озвучка, звонок, встреча и прочие — вырезаются', () => {
+    const p = splitRelayReply(
+      'Итог звонка.\n{{audio:id=0b8c3f2e-1111-4222-8333-944445555666}}\n' +
+      '{{voice_call: id=0b8c3f2e-1111-4222-8333-944445555666}}\n' +
+      'Встреча {{meeting_join: code=ABCDEF title=Планёрка}} {{что-то:новое}}\nдалее',
+    );
+    expect(p.text).toBe('Итог звонка.\n\nВстреча\nдалее');
+  });
+});
+
+describe('таблица с пустыми ячейками', () => {
+  it('столбцы не съезжают', () => {
+    expect(markdownToTelegramText('| a |  | c |\n|---|---|---|\n| 1 |  | 3 |')).toBe('a —  — c\n1 —  — 3');
+  });
 });
 
 describe('relayHistoryText', () => {
@@ -98,6 +140,8 @@ describe('разбор не встаёт на злых строках', () => {
     ['начала картинок', '!['.repeat(N)],
     ['начала ссылок', '[a](https://x'.repeat(N / 10)],
     ['начала метки календаря', '[CALENDAR_PROPOSAL:'.repeat(N / 10)],
+    ['начала меток веба', '{{link: x'.repeat(N / 10)],
+    ['адрес и открывающие скобки', '![](https://x' + '('.repeat(N)],
   ])('%s — быстрее 200 мс', (_name, s) => {
     const t0 = Date.now();
     splitRelayReply(s);
