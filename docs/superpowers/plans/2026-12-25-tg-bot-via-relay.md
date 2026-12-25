@@ -651,6 +651,55 @@ tnode '(src/admin|src/insights|src/retention)'
 
 Expected: PASS трёх новых; остальное в этих каталогах — как на `origin/main` (live-специи без базы — skipped).
 
+- [ ] **Step 5 (добавлено после ревью задачи 1): удаление аккаунта стирает и строки лички в ленте**
+
+Спека, раздел 1а «Двойной счёт», требует теста, что колонка `channel` не мешает удалению аккаунта. Удаление ленты — `deleteOwnedCoreRows` в `src/profile/profile-account-deletion.adapter.ts:~77` (по префиксу сессии, канал не смотрит) — строки лички (та же сессия `${userId}_${assistantId}`) должны уходить вместе с веб-строками. Живой спек `src/profile/profile-account-deletion.pg.spec.ts`:
+
+1. После `CREATE TABLE custom_chat_history (...)` (стр. ~336-356, «дословно 001_core_schema.sql») применить настоящую миграцию колонки — так схема спека совпадает с продом:
+
+```ts
+    // Колонка канала (спека 2026-12-25-tg-bot-via-relay, 1а) — настоящей миграцией, как на проде.
+    await pool.query(readFileSync(join(__dirname, '..', 'chat', 'migrations', '001_custom_chat_history_channel.sql'), 'utf8'));
+```
+
+(импорты `readFileSync`/`join` — проверь, есть ли уже в файле; если нет — добавить из `fs`/`path`.)
+
+2. Рядом с `seedHistory` — помощник для строки лички:
+
+```ts
+  async function seedTelegramHistory(userId: string, content: string): Promise<void> {
+    await pool.query(
+      `INSERT INTO custom_chat_history (session_id, sender_type, content, message_type, channel)
+       VALUES ($1,'human',$2,'text','telegram')`,
+      [`${userId}_12`, content],
+    );
+  }
+```
+
+3. В тесте «explicit core immediate очищает полный срез…» после строк `seedHistory(...)`:
+
+```ts
+    // Личка Telegram в общей ленте (спека 2026-12-25-tg-bot-via-relay, 1а) — та же сессия, уходит вместе с веб-строками.
+    await seedTelegramHistory(USER, 'идея из Telegram');
+    await seedTelegramHistory(OTHER, 'чужая идея из Telegram');
+```
+
+и после существующей проверки `expect(await rows(\`SELECT session_id FROM custom_chat_history ORDER BY session_id\`))...` заменить её ожидание на учёт чужой строки лички:
+
+```ts
+    expect(await rows(
+      `SELECT session_id, channel FROM custom_chat_history ORDER BY session_id, channel NULLS FIRST`))
+      .toEqual([
+        { session_id: `${COLLISION}_12`, channel: null },
+        { session_id: `${OTHER}_12`, channel: null },
+        { session_id: `${OTHER}_12`, channel: 'telegram' },
+      ]);
+```
+
+(`historyCount(USER) === 0` выше уже покрывает и строку лички пользователя.)
+
+Прогон: `tnode 'src/profile/profile-account-deletion'` — PASS, живой спек не skipped. Коммит отдельный: `test(account-deletion): строки лички в ленте уходят при удалении аккаунта`.
+
 ---
 
 ### Task 4: Канал и права в токене инструментов Linkeon
