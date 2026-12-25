@@ -43,6 +43,7 @@ import { afterReset } from './context-reset/after-reset';
 import { ChatContextResetService } from './context-reset/context-reset.service';
 import { productsRelayFields } from './products-relay-fields';
 import { LinkeonRelayFields, appendLinkeonFields, linkeonRelayFields, relayFsKey } from './linkeon-relay-fields';
+import { verifyLinkeonToolToken } from '../mcp/linkeon-tool.token';
 import { FIND_FILES_CLI_PROMPT, FIND_FILES_CLI_TOOL_NAME, LINKEON_HELP_CLI_TOOL_NAME, NOTE_FILE_CLI_PROMPT, NOTE_FILE_CLI_TOOL_NAME, OPEN_PAGE_CLI_PROMPT, OPEN_PAGE_CLI_TOOL_NAME, REPORT_PROBLEM_CLI_TOOL_NAME, productsCliMcp } from '../products/products-cli-tool';
 import { ProductActionsService } from '../products/product-actions.service';
 import { productActionTail, stripProductActionBlocks } from '../products/product-action-tail';
@@ -415,13 +416,6 @@ export interface ChannelTurnParams {
   billingContext: string;
   /** Ассистент — для алерта страховки списания. */
   alertAssistantId: string;
-  /**
-   * Метка хода (uuid) — та же, что в токене инструментов Linkeon
-   * (linkeonRelayFields, opts.turn): generate_video пишет её в
-   * video_jobs.chat_turn_id, и по ней ход находит свои ролики. Не задана —
-   * видео хода не ищется (videoJobIds пуст).
-   */
-  turnId?: string;
 }
 
 export interface ChannelTurnResult {
@@ -435,10 +429,11 @@ export interface ChannelTurnResult {
   /** Файлы хода: адрес — копия в нашем хранилище, а если копия не вышла — релей. */
   files: Array<{ name: string; url: string }>;
   /**
-   * Задания видео этого хода (video_jobs.chat_turn_id = turnId) — их
-   * доставляет очередь бота. Меткам [VIDEO_JOB:…] в тексте не верим. Есть и
-   * у упавшего хода: ролик оплачен при создании задания и рендерится. Пусто
-   * без turnId.
+   * Задания видео этого хода (video_jobs.chat_turn_id = метка хода из токена
+   * linkeon.linkeon_token) — их доставляет очередь бота. Меткам [VIDEO_JOB:…]
+   * в тексте не верим. Есть и у упавшего хода: ролик оплачен при создании
+   * задания и рендерится. Пусто, если в токене нет метки (веб, гость), и при
+   * шлагбауме выката.
    */
   videoJobIds: string[];
   durationMs: number;
@@ -3632,8 +3627,9 @@ ${LanguageService.buildDirective(userLanguage)}`;
    * CHANNEL_TURN_DEADLINE_MS), поток без done (no_done), done.failed (его
    * failReason), отказ CLI текстом (cli_fatal_text — текст не отдаётся).
    * Частичного списания, как у веба (partial-billing.ts), здесь нет.
-   * Видео хода — videoJobIds по метке хода (turnId, videoJobsForTurn), и у
-   * упавшего хода тоже; при броске его ищет вызывающий тем же методом.
+   * Видео хода — videoJobIds по метке хода из токена инструментов
+   * (videoJobsForTurn), и у упавшего хода тоже; при броске его ищет
+   * вызывающий тем же методом.
    *
    * Сессия занята запросом к релею, а у общего разговора ещё и ходом кабинета
    * этой пары, — RelaySessionBusyError без вызова релея: иначе релей
@@ -3644,6 +3640,18 @@ ${LanguageService.buildDirective(userLanguage)}`;
   async runChannelTurn(p: ChannelTurnParams): Promise<ChannelTurnResult> {
     const startedAt = Date.now();
     const AGENT_URL = process.env.AGENT_URL || 'https://r.linkeon.io';
+    // Метка хода для поиска видео — из того же подписанного токена, что уходит
+    // релею, а не отдельным полем: метка, которой generate_video помечает
+    // задание, и метка поиска не могут разойтись. Разбор — в начале хода:
+    // токен живёт 30 минут, ход — до CHANNEL_TURN_DEADLINE_MS (40), и к концу
+    // долгого хода токен уже просрочен. Неразборчивый токен — без метки: у
+    // такого хода нет инструментов, а значит и видео.
+    let turnId: string | null = null;
+    try {
+      turnId = verifyLinkeonToolToken(p.linkeon.linkeon_token).turn;
+    } catch {
+      turnId = null;
+    }
     // Модель — личный выбор владельца или общий рубильник, как у веб-хода.
     // Выбрал вызывающий (p.provider) — не выбираем снова: иначе этот запрос
     // встал бы после его проверки согласия. Сами — до проверки занятости:
@@ -3762,8 +3770,11 @@ ${LanguageService.buildDirective(userLanguage)}`;
       // generate_video) ролик оплачен и рендерится, он должен прийти.
       // Метки [VIDEO_JOB:…] из текста не годятся: generate_video запрещает
       // модели их писать, а скопированную из общей с вебом истории метку бот
-      // прислал бы старым роликом.
-      const videoJobIds = await this.videoJobsForTurn(p.userId, p.turnId);
+      // прислал бы старым роликом. Шлагбаум выката (relay_draining,
+      // relay_superseded) — релей ход не запускал, искать нечего.
+      // Известное ограничение, не регрессия: при deadline и no_done задание
+      // может закоммититься уже после этого запроса — такой ролик не доставится.
+      const videoJobIds = drainFailure ? [] : await this.videoJobsForTurn(p.userId, turnId);
 
       if (failReason !== undefined) {
         return {

@@ -7,7 +7,8 @@
  * Метки видео только вырезаются: generate_video запрещает модели их писать,
  * и в тексте они бывают, только когда модель копирует их из общей с вебом
  * истории лички, — бот прислал бы старый ролик ещё раз. Видео хода берёт
- * runChannelTurn из video_jobs (ChannelTurnResult.videoJobIds), как веб.
+ * runChannelTurn по метке хода (video_jobs.chat_turn_id,
+ * ChannelTurnResult.videoJobIds).
  */
 
 import { CABINET_ORIGIN } from '../platform-kb/section-links';
