@@ -113,6 +113,9 @@ const ru = {
   video_queued: '🎬 Видео в очереди (1–3 минуты). Пришлю, как только будет готово.',
   video_failed: '⚠️ Не получилось сгенерировать видео.',
   video_expired: '⚠️ Видео сгенерировалось, но не получилось доставить — ссылка истекла.',
+  relay_waiting_web: '⏳ Заканчиваю ответ в веб-чате — потом отвечу здесь.',
+  relay_web_busy: '⏳ В веб-чате всё ещё идёт ответ. Напишите сюда чуть позже — сообщение сохранено.',
+  relay_file_failed: '⚠️ Не получилось отправить файл «{name}». Попросите прислать его ещё раз.',
 
   // Встречи
   meeting_who: 'Ассистент подключится к встрече.',
@@ -248,6 +251,9 @@ const en: Catalog = {
   video_queued: "🎬 The video is queued (1–3 minutes). I'll send it as soon as it's ready.",
   video_failed: "⚠️ Couldn't generate the video.",
   video_expired: "⚠️ The video was generated but couldn't be delivered — the link expired.",
+  relay_waiting_web: "⏳ Finishing a reply in the web chat — I'll answer here right after.",
+  relay_web_busy: '⏳ A reply is still running in the web chat. Please write here a bit later — your message is saved.',
+  relay_file_failed: '⚠️ Couldn\'t send the file "{name}". Ask me to send it again.',
 
   meeting_who: "The assistant will join the meeting.",
   meeting_who_agent: "{agent} will join the meeting.",
@@ -369,6 +375,9 @@ const de: Catalog = {
   video_queued: '🎬 Das Video ist in der Warteschlange (1–3 Minuten). Ich schicke es, sobald es fertig ist.',
   video_failed: '⚠️ Das Video konnte nicht erstellt werden.',
   video_expired: '⚠️ Das Video wurde erstellt, konnte aber nicht zugestellt werden – der Link ist abgelaufen.',
+  relay_waiting_web: '⏳ Ich beende gerade eine Antwort im Web-Chat – danach antworte ich hier.',
+  relay_web_busy: '⏳ Im Web-Chat läuft noch eine Antwort. Schreib bitte etwas später hierher – deine Nachricht ist gespeichert.',
+  relay_file_failed: '⚠️ Die Datei „{name}“ konnte nicht gesendet werden. Bitte mich, sie noch einmal zu schicken.',
 
   meeting_who: 'Der Assistent tritt der Besprechung bei.',
   meeting_who_agent: '{agent} tritt der Besprechung bei.',
@@ -507,6 +516,9 @@ const fr: Catalog = frenchTypography({
   video_queued: '🎬 La vidéo est en file d’attente (1 à 3 minutes). Je l’envoie dès qu’elle est prête.',
   video_failed: '⚠️ Impossible de générer la vidéo.',
   video_expired: '⚠️ La vidéo a été générée, mais n’a pas pu être livrée — le lien a expiré.',
+  relay_waiting_web: '⏳ Je termine une réponse dans le chat web, puis je réponds ici.',
+  relay_web_busy: '⏳ Une réponse est encore en cours dans le chat web. Écrivez ici un peu plus tard — votre message est enregistré.',
+  relay_file_failed: '⚠️ Impossible d’envoyer le fichier « {name} ». Demandez-moi de le renvoyer.',
 
   meeting_who: 'L’assistant va rejoindre la réunion.',
   meeting_who_agent: '{agent} va rejoindre la réunion.',
@@ -628,6 +640,9 @@ const es: Catalog = {
   video_queued: '🎬 El vídeo está en cola (1–3 minutos). Te lo envío en cuanto esté listo.',
   video_failed: '⚠️ No se pudo generar el vídeo.',
   video_expired: '⚠️ El vídeo se generó, pero no se pudo entregar: el enlace caducó.',
+  relay_waiting_web: '⏳ Estoy terminando una respuesta en el chat web; después respondo aquí.',
+  relay_web_busy: '⏳ Todavía hay una respuesta en curso en el chat web. Escribe aquí un poco más tarde: tu mensaje está guardado.',
+  relay_file_failed: '⚠️ No se pudo enviar el archivo «{name}». Pídeme que lo envíe otra vez.',
 
   meeting_who: 'El asistente entrará en la reunión.',
   meeting_who_agent: '{agent} entrará en la reunión.',
@@ -749,6 +764,9 @@ const pt: Catalog = {
   video_queued: '🎬 O vídeo está na fila (1–3 minutos). Envio-o assim que estiver pronto.',
   video_failed: '⚠️ Não foi possível gerar o vídeo.',
   video_expired: '⚠️ O vídeo foi gerado, mas não foi possível entregá-lo — o link expirou.',
+  relay_waiting_web: '⏳ Estou a terminar uma resposta no chat web — depois respondo aqui.',
+  relay_web_busy: '⏳ Ainda está a decorrer uma resposta no chat web. Escreve aqui daqui a pouco — a tua mensagem ficou guardada.',
+  relay_file_failed: '⚠️ Não foi possível enviar o ficheiro «{name}». Pede-me para o enviar outra vez.',
 
   meeting_who: 'O assistente vai entrar na reunião.',
   meeting_who_agent: '{agent} vai entrar na reunião.',
@@ -870,6 +888,9 @@ const zh: Catalog = {
   video_queued: '🎬 视频正在排队（1–3 分钟）。完成后我会立即发送。',
   video_failed: '⚠️ 视频生成失败。',
   video_expired: '⚠️ 视频已生成，但无法送达——链接已过期。',
+  relay_waiting_web: '⏳ 正在完成网页聊天中的回复，完成后在这里回答。',
+  relay_web_busy: '⏳ 网页聊天中仍有回复正在进行。请稍后再在这里发送——您的消息已保存。',
+  relay_file_failed: '⚠️ 无法发送文件「{name}」。请让我再发一次。',
 
   meeting_who: '助手将加入会议。',
   meeting_who_agent: '{agent}将加入会议。',
