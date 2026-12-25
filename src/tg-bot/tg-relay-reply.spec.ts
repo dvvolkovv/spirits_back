@@ -1,0 +1,62 @@
+import { markdownToTelegramText, relayHistoryText, splitRelayReply } from './tg-relay-reply';
+
+describe('markdownToTelegramText', () => {
+  it('заголовки, жирный, курсив, код, списки', () => {
+    const md = '## План\n**Итог:** *готово*\n- первое\n* второе\n`npm ci`';
+    expect(markdownToTelegramText(md)).toBe('План\nИтог: готово\n• первое\n• второе\nnpm ci');
+  });
+
+  it('таблица — строками, разделитель выкинут', () => {
+    const md = '| Месяц | Сумма |\n|---|---:|\n| Январь | 100 |';
+    expect(markdownToTelegramText(md)).toBe('Месяц — Сумма\nЯнварь — 100');
+  });
+
+  it('ссылки — «текст: адрес», голый адрес не дублируется', () => {
+    expect(markdownToTelegramText('[Кабинет](https://my.linkeon.io/profile)')).toBe('Кабинет: https://my.linkeon.io/profile');
+    expect(markdownToTelegramText('[https://x.io](https://x.io)')).toBe('https://x.io');
+  });
+
+  it('код в ограждении — как есть, без значков ограждения', () => {
+    expect(markdownToTelegramText('```\n**не трогать**\n```')).toBe('**не трогать**');
+  });
+
+  it('подчёркивания в именах файлов не трогает, лишние пустые строки схлопывает', () => {
+    expect(markdownToTelegramText('файл my_plan_v2.xlsx\n\n\n\nконец')).toBe('файл my_plan_v2.xlsx\n\nконец');
+  });
+
+  // Служебные реплики релея (notice) приходят курсивом через подчёркивания.
+  it('курсив _…_ — без подчёркиваний, внутри слов не трогает', () => {
+    expect(markdownToTelegramText('_(Ответила запасная модель.)_')).toBe('(Ответила запасная модель.)');
+    expect(markdownToTelegramText('файл my_plan_v2.xlsx')).toBe('файл my_plan_v2.xlsx');
+    expect(markdownToTelegramText('пример: _важно_, дальше')).toBe('пример: важно, дальше');
+  });
+
+  it('курсив звёздочками и подчёркиваниями в одной строке', () => {
+    expect(markdownToTelegramText('*важно* и _тоже_')).toBe('важно и тоже');
+  });
+});
+
+describe('splitRelayReply', () => {
+  it('картинки, видео и метки веба уходят из текста', () => {
+    const raw =
+      'Вот обложка:\n![](https://s3.linkeon.io/img/a.png)\n' +
+      '[VIDEO_JOB:0b8c3f2e-1111-4222-8333-944445555666]\n' +
+      '[CALENDAR_PROPOSAL:abc]\n**Готово.**';
+    const p = splitRelayReply(raw);
+    expect(p.images).toEqual(['https://s3.linkeon.io/img/a.png']);
+    expect(p.videoJobIds).toEqual(['0b8c3f2e-1111-4222-8333-944445555666']);
+    expect(p.text).toBe('Вот обложка:\n\nГотово.');
+  });
+
+  it('повторы не задваиваются', () => {
+    const p = splitRelayReply('![](https://a/1.png) ![x](https://a/1.png)');
+    expect(p.images).toEqual(['https://a/1.png']);
+  });
+});
+
+describe('relayHistoryText', () => {
+  it('текст, картинки и имена файлов — чтобы бот помнил, что прислал', () => {
+    const p = splitRelayReply('Готово ![](https://a/1.png)');
+    expect(relayHistoryText(p, [{ name: 'plan.xlsx' }])).toBe('Готово\n🖼 https://a/1.png\n📎 plan.xlsx');
+  });
+});
