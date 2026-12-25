@@ -139,6 +139,26 @@ describe('open_page на точке /webhook/mcp/products', () => {
       expect(spy).toHaveBeenCalledTimes(2);
     });
 
+    // Посторонние в группе (токен с областью help) не должны выбирать лимит
+    // владельца в его же веб-чате: у них свой счётчик. Без подмен: адрес релея
+    // отказывает до сети, но вызов к этому моменту уже засчитан в лимит.
+    it('лимит частоты: help-токен считается отдельно от полного того же пользователя', async () => {
+      const { ctrl, events } = make();
+      const lastKind = () => events.track.mock.calls[events.track.mock.calls.length - 1][1].props.kind;
+      const url = { url: 'http://5.101.115.184/' };
+      let n = 0;
+      do {
+        await ctrl.callTool(bearer('telegram', { scope: 'help' }), url, 'open_page');
+        n++;
+      } while (lastKind() !== 'rate_limited' && n < 200);
+      expect(lastKind()).toBe('rate_limited');
+      expect(n).toBeGreaterThan(1);
+      await ctrl.callTool(bearer('telegram'), url, 'open_page');
+      expect(lastKind()).toBe('unsafe');
+      await ctrl.callTool(bearer('web'), url, 'open_page');
+      expect(lastKind()).toBe('unsafe');
+    });
+
     // Без подмен: настоящий openPage с настоящим safeGet. Адрес — IP-литерал
     // релея: отказ происходит до сети, по списку наших серверов.
     it('без подмен: адрес нашего релея — отказ, событие unsafe', async () => {
