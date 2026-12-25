@@ -1,5 +1,5 @@
 import { createHmac } from 'crypto';
-import { signLinkeonToolToken } from '../mcp/linkeon-tool.token';
+import { LinkeonToolTokenOpts, signLinkeonToolToken } from '../mcp/linkeon-tool.token';
 
 /**
  * Поля, которыми бэк передаёт релею инструменты Linkeon (mcp__linkeon__*) и
@@ -54,10 +54,14 @@ export function relayFsKey(sessionKey: string): string | undefined {
   return createHmac('sha256', secret).update(String(sessionKey)).digest('hex').slice(0, 32);
 }
 
-export function linkeonRelayFields(userId: string, sessionKey: string): LinkeonRelayFields {
+/**
+ * opts — канал и права хода (спека 2026-12-25-tg-bot-via-relay, раздел 3):
+ * едут в подписи токена. Без opts — веб и все права, как раньше.
+ */
+export function linkeonRelayFields(userId: string, sessionKey: string, opts: LinkeonToolTokenOpts = {}): LinkeonRelayFields {
   const base = (process.env.BACKEND_URL || 'https://my.linkeon.io').replace(/\/$/, '');
   const fields: LinkeonRelayFields = {
-    linkeon_token: signLinkeonToolToken(userId),
+    linkeon_token: signLinkeonToolToken(userId, opts),
     linkeon_mcp_url: `${base}/webhook/mcp/linkeon`,
   };
   const fsKey = relayFsKey(sessionKey);

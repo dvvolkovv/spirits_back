@@ -17,8 +17,40 @@ import * as jwt from 'jsonwebtoken';
  */
 export const LINKEON_TOOL_TOKEN_TYPE = 'linkeon-tool';
 
-/** Дольше любого хода (веб — до 10 минут с продолжениями, agentReply — 5) и заметно короче суток. */
-const TTL_SECONDS = 30 * 60;
+/**
+ * Канал хода и права (спека 2026-12-25-tg-bot-via-relay, раздел 3). Едут в
+ * подписи по той же причине, что пользователь: поле запроса пишет модель.
+ *   channel — web (по умолчанию) | telegram;
+ *   scope   — full (по умолчанию) | guest: без личных инструментов владельца —
+ *             ход Telegram, где пишет не владелец или в чате есть посторонние.
+ * Значения по умолчанию в подпись не пишутся: токен без полей — прежний.
+ */
+export type LinkeonToolChannel = 'web' | 'telegram';
+export type LinkeonToolScope = 'full' | 'guest';
+const CHANNELS: readonly string[] = ['web', 'telegram'];
+const SCOPES: readonly string[] = ['full', 'guest'];
+
+export interface LinkeonToolTokenOpts {
+  channel?: LinkeonToolChannel;
+  scope?: LinkeonToolScope;
+}
+
+export interface LinkeonToolClaims {
+  userId: string;
+  channel: LinkeonToolChannel;
+  scope: LinkeonToolScope;
+}
+
+/**
+ * Сколько живёт токен — по каналу. web: дольше любого хода (веб — до 10 минут
+ * с продолжениями, agentReply — 5) и заметно короче суток. telegram: у хода
+ * бота таймаута нет (прогресс виден статусом в чате), 2 часа — как у токена
+ * продуктов того же канала.
+ */
+const TTL_SECONDS: Record<LinkeonToolChannel, number> = {
+  web: 30 * 60,
+  telegram: 2 * 60 * 60,
+};
 
 function secret(): string {
   return process.env.JWT_SECRET || 'default_secret_change_me';
@@ -29,15 +61,24 @@ function previousSecret(): string | null {
   return process.env.JWT_SECRET_PREVIOUS || null;
 }
 
-export function signLinkeonToolToken(userId: string): string {
+export function signLinkeonToolToken(userId: string, opts: LinkeonToolTokenOpts = {}): string {
   if (!userId || typeof userId !== 'string') {
     throw new Error('Токен хода без пользователя не выпускается');
   }
-  return jwt.sign({ userId, type: LINKEON_TOOL_TOKEN_TYPE }, secret(), { expiresIn: TTL_SECONDS });
+  const channel = opts.channel ?? 'web';
+  // Незнакомый канал — отказ: без срока jwt.sign выпустил бы вечный токен.
+  // Проверка по списку, а не по TTL_SECONDS[channel]: у объекта есть и
+  // унаследованные ключи (toString), срок по ним — не число.
+  if (!CHANNELS.includes(channel)) throw new Error(`Неизвестный канал: ${channel}`);
+  if (opts.scope != null && !SCOPES.includes(opts.scope)) throw new Error(`Неизвестные права: ${opts.scope}`);
+  const payload: Record<string, string> = { userId, type: LINKEON_TOOL_TOKEN_TYPE };
+  if (channel !== 'web') payload.channel = channel;
+  if (opts.scope === 'guest') payload.scope = 'guest';
+  return jwt.sign(payload, secret(), { expiresIn: TTL_SECONDS[channel] });
 }
 
-/** Пользователь из подписи или исключение: без пользователя звать инструмент нечем. */
-export function verifyLinkeonToolToken(token: string): { userId: string } {
+/** Пользователь, канал и права из подписи — или исключение: звать инструмент нечем. */
+export function verifyLinkeonToolToken(token: string): LinkeonToolClaims {
   let payload: any;
   try {
     payload = jwt.verify(token, secret());
@@ -54,5 +95,10 @@ export function verifyLinkeonToolToken(token: string): { userId: string } {
   if (!userId || typeof userId !== 'string') {
     throw new Error('В токене нет пользователя');
   }
-  return { userId };
+  // Незнакомое значение подписать могли только мы сами — это ошибка в коде: отказ.
+  const channel = payload.channel ?? 'web';
+  if (!CHANNELS.includes(channel)) throw new Error(`Неизвестный канал в токене: ${channel}`);
+  const scope = payload.scope ?? 'full';
+  if (!SCOPES.includes(scope)) throw new Error(`Неизвестные права в токене: ${scope}`);
+  return { userId, channel, scope };
 }

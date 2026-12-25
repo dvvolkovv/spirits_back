@@ -22,7 +22,7 @@ describe('поля инструментов Linkeon для релея', () => {
 
   it('токен хода разбирается в того же пользователя', () => {
     const f = linkeonRelayFields('79030169187', '79030169187_12_ru');
-    expect(verifyLinkeonToolToken(f.linkeon_token)).toEqual({ userId: '79030169187' });
+    expect(verifyLinkeonToolToken(f.linkeon_token)).toEqual({ userId: '79030169187', channel: 'web', scope: 'full' });
   });
 
   it('адрес точки по умолчанию — прод, /webhook/mcp/linkeon', () => {
