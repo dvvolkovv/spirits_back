@@ -44,8 +44,17 @@ describe('splitRelayReply', () => {
       '[CALENDAR_PROPOSAL:abc]\n**Готово.**';
     const p = splitRelayReply(raw);
     expect(p.images).toEqual(['https://s3.linkeon.io/img/a.png']);
-    expect(p.videoJobIds).toEqual(['0b8c3f2e-1111-4222-8333-944445555666']);
     expect(p.text).toBe('Вот обложка:\n\nГотово.');
+  });
+
+  // Видео хода бот берёт из video_jobs (runChannelTurn.videoJobIds): метку
+  // модель пишет, только копируя её из общей с вебом истории лички, — это
+  // старый ролик, и бот прислал бы его ещё раз.
+  it('метка видео вырезается, но id не возвращается', () => {
+    const p = splitRelayReply('Готово.\n[VIDEO_JOB:0b8c3f2e-1111-4222-8333-944445555666]');
+    expect(p.text).toBe('Готово.');
+    expect(p).not.toHaveProperty('videoJobIds');
+    expect(Object.keys(p).sort()).toEqual(['images', 'text']);
   });
 
   it('повторы не задваиваются', () => {

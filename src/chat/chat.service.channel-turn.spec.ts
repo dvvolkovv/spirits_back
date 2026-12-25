@@ -131,6 +131,58 @@ describe('runChannelTurn', () => {
     expect(r.tokens).toBe(Math.ceil(0.1 * SEAT_TOKENS_PER_USD));
   });
 
+  describe('видео хода — из video_jobs, как у веба', () => {
+    const JOB = '0b8c3f2e-1111-4222-8333-944445555666';
+    const pgWithJob = () => ({
+      query: jest.fn(async (sql: string, _params?: any[]) => (/FROM video_jobs/.test(sql) ? { rows: [{ id: JOB }] } : { rows: [] })),
+    });
+    const videoCall = (pg: { query: jest.Mock }) => pg.query.mock.calls.find(([sql]) => /FROM video_jobs/.test(String(sql))) as any[] | undefined;
+
+    it('задания пользователя с начала хода — в videoJobIds; меткам в тексте не верим', async () => {
+      (axios.post as jest.Mock).mockResolvedValue({ data: sseStream([
+        // Метку модель скопировала из общей с вебом истории — это старый ролик.
+        { type: 'delta', text: 'Ролик в работе. [VIDEO_JOB:11111111-2222-4333-8444-555555555555]' },
+        { type: 'done', usage: USAGE, turnCostUsd: 0.01 },
+      ]) });
+      const pg = pgWithJob();
+      const before = Date.now();
+      const r = await makeService({ pg }).runChannelTurn(base);
+      const after = Date.now();
+      expect(r.failed).toBe(false);
+      expect(r.videoJobIds).toEqual([JOB]);
+      const call = videoCall(pg)!;
+      expect(String(call[0])).toMatch(/user_id = \$1 AND created_at >= \$2/);
+      expect(call[1][0]).toBe('u1');
+      const border = Date.parse(call[1][1]);
+      expect(border).toBeGreaterThanOrEqual(before);
+      expect(border).toBeLessThanOrEqual(after);
+    });
+
+    it('упавший ход — videoJobIds пуст, video_jobs не спрашиваем', async () => {
+      (axios.post as jest.Mock).mockResolvedValue({ data: sseStream([
+        { type: 'delta', text: 'Начал' },
+        { type: 'done', failed: true, failReason: 'max_turns', usage: USAGE, turnCostUsd: 0.5 },
+      ]) });
+      const pg = pgWithJob();
+      const r = await makeService({ pg }).runChannelTurn(base);
+      expect(r).toMatchObject({ failed: true, videoJobIds: [] });
+      expect(videoCall(pg)).toBeUndefined();
+    });
+
+    it('сбой запроса к video_jobs — ход не падает, videoJobIds пуст', async () => {
+      (axios.post as jest.Mock).mockResolvedValue({ data: sseStream([
+        { type: 'delta', text: 'Готово' },
+        { type: 'done', usage: USAGE, turnCostUsd: 0.01 },
+      ]) });
+      const pg = { query: jest.fn(async (sql: string) => {
+        if (/FROM video_jobs/.test(sql)) throw new Error('connection reset');
+        return { rows: [] };
+      }) };
+      const r = await makeService({ pg }).runChannelTurn(base);
+      expect(r).toMatchObject({ failed: false, text: expect.stringContaining('Готово'), videoJobIds: [] });
+    });
+  });
+
   it('кириллица на границе кусков потока — без «�»', async () => {
     const line = Buffer.from(`data: ${JSON.stringify({ type: 'delta', text: 'Привет' })}\n`);
     // Режем посреди двух байтов буквы «и».
