@@ -29,12 +29,19 @@ const SERVER_KEY = 'products';
 /** Имя инструмента для allowedTools. Сверено тестом с PRODUCT_TOOL_NAME. */
 export const PRODUCTS_CLI_TOOL_NAME = `mcp__${SERVER_KEY}__manage_product`;
 
-/** Поиск файлов прошлых разговоров — тот же сервер `products` (find-files.tool.ts). Только Маше: у TG-бота его нет. */
+/**
+ * Поиск файлов прошлых разговоров — тот же сервер `products` (find-files.tool.ts).
+ * Из локальных CLI — только Маше: у TG-бота на локальном пути этого имени нет
+ * в allowedTools, а ход Telegram через релей с полными правами получает его от
+ * точки напрямую (спека 2026-12-25-tg-bot-via-relay, раздел 3).
+ */
 export const FIND_FILES_CLI_TOOL_NAME = `mcp__${SERVER_KEY}__find_files`;
 
 /**
  * Комментарий к загрузке пользователя — тот же сервер `products`
- * (chat-files/note-file.tool.ts). Только Маше и только при
+ * (chat-files/note-file.tool.ts). Из локальных CLI — только Маше (у TG-бота
+ * на локальном пути этого имени нет в allowedTools, а ход Telegram через релей
+ * с полными правами получает его от точки) и только при
  * CHAT_UPLOADS_ENABLED=true: без флага точка инструмент не показывает. Это же
  * имя стоит в PRODUCTS_TOOLS релея.
  */
@@ -169,8 +176,11 @@ export interface HelpCliMcp {
 /**
  * Только справка — для хода, где продуктов владельца быть не должно
  * (Telegram-группа с посторонними). Тот же сервер, токен с областью help:
- * точка покажет по нему один linkeon_help и откажет в остальных. Справка
- * ничего личного не раскрывает, поэтому она есть и там, где продуктов нет.
+ * точка покажет по нему справку, а токену Telegram ещё страницу по ссылке
+ * (спека 2026-12-25-tg-bot-via-relay, раздел 3), и откажет в личном. В
+ * allowedTools локального CLI отсюда идёт одна справка (toolName). Ни справка,
+ * ни страница ничего личного не раскрывают, поэтому они есть и там, где
+ * продуктов нет.
  */
 export function helpCliMcp(userId: string, channel: ProductToolChannel, opts: Omit<ProductToolTokenOpts, 'scope'> = {}): HelpCliMcp {
   return {
