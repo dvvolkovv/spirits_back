@@ -3710,8 +3710,31 @@ ${LanguageService.buildDirective(userLanguage)}`;
       }
 
       const text = drainFailure ? '' : stripProductActionBlocks(this.stripToolTags(collector.text())).trim();
+      // Исход хода — до копии файлов: упавший ход у бота не доставляется и не
+      // списывается, и копировать его файлы (до ~60 с) незачем.
+      let failReason: string | undefined;
+      if (drainFailure) failReason = drainFailure;
+      else if (!collector.gotDone) failReason = deadlineHit ? 'deadline' : 'no_done';
+      else if (collector.failed) failReason = collector.failReason ?? 'unknown';
+      // Служебный отказ CLI («hit your usage limit», «Not logged in»), долетевший
+      // целым ответом, — не ответ модели: как в вебе (turnBilling →
+      // cli_fatal_text) не списывается, а текст не уходит в чат — в группе его
+      // увидели бы посторонние.
+      else if (this.looksCliFailure(text)) failReason = 'cli_fatal_text';
+      if (failReason !== undefined) {
+        return {
+          text: failReason === 'cli_fatal_text' ? '' : text,
+          failed: true,
+          failReason,
+          tokens: 0,
+          usd: 0,
+          files: [],
+          durationMs: Date.now() - startedAt,
+        };
+      }
+
       let files: Array<{ name: string; url: string }> = [];
-      if (!drainFailure && collector.outputFiles.length > 0) {
+      if (collector.outputFiles.length > 0) {
         // Копия к нам: на релее файлы живут во временном /tmp. storeRelayLinks
         // не бросает и без хранилища возвращает строки как были — с адресом релея.
         const lines = outputFileLines(collector.outputFiles, AGENT_URL);
@@ -3732,12 +3755,6 @@ ${LanguageService.buildDirective(userLanguage)}`;
         });
       }
 
-      const failed = !!drainFailure || collector.failed || !collector.gotDone;
-      const failReason = drainFailure
-        ?? (!collector.gotDone ? (deadlineHit ? 'deadline' : 'no_done') : collector.failed ? collector.failReason : undefined);
-      if (failed) {
-        return { text, failed, failReason, tokens: 0, usd: 0, files, durationMs: Date.now() - startedAt };
-      }
       const turnCost = new RelayTurnCost();
       for (const ev of collector.dones) turnCost.add(ev);
       const charge = capFallbackCharge(
@@ -3750,8 +3767,7 @@ ${LanguageService.buildDirective(userLanguage)}`;
       this.alertTurnCostFloor(p.userId, p.alertAssistantId, charge, charge.tokens);
       return {
         text,
-        failed,
-        failReason,
+        failed: false,
         tokens: charge.tokens,
         usd: charge.usd,
         files,
