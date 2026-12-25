@@ -313,6 +313,30 @@ describe('runChannelTurn', () => {
     expect(r.tokens).toBe(0);
   });
 
+  it('отказ CLI текстом — failed cli_fatal_text: без текста и без списания', async () => {
+    (axios.post as jest.Mock).mockResolvedValue({ data: sseStream([
+      { type: 'delta', text: "You've hit your usage limit · resets 5pm (Europe/Moscow)" },
+      { type: 'done', usage: USAGE, turnCostUsd: 0.1 },
+    ]) });
+    const r = await makeService().runChannelTurn(base);
+    expect(r).toMatchObject({ failed: true, failReason: 'cli_fatal_text', text: '', tokens: 0, usd: 0, files: [] });
+  });
+
+  it('done.failed — 0 токенов, файлы хода не копируются', async () => {
+    const store = { persist: jest.fn(async (urls: string[]) => new Map(urls.map((u) => [u, 'https://x/stored']))) };
+    (axios.post as jest.Mock).mockResolvedValue({ data: sseStream([
+      { type: 'delta', text: 'Начал таблицу' },
+      { type: 'done', failed: true, failReason: 'max_turns', usage: USAGE, turnCostUsd: 0.5,
+        outputFiles: [{ name: 'plan.xlsx', url: '/files/abc/plan.xlsx' }] },
+    ]) });
+    const svc = makeService({ store });
+    const copy = jest.spyOn(svc, 'storeRelayLinks');
+    const r = await svc.runChannelTurn(base);
+    expect(r).toMatchObject({ failed: true, failReason: 'max_turns', tokens: 0, usd: 0, files: [] });
+    expect(copy).not.toHaveBeenCalled();
+    expect(store.persist).not.toHaveBeenCalled();
+  });
+
   it('поток без done — failed: ответ мог оборваться', async () => {
     (axios.post as jest.Mock).mockResolvedValue({ data: sseStream([{ type: 'delta', text: 'обрыв' }]) });
     const r = await makeService().runChannelTurn(base);
