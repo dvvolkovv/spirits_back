@@ -41,11 +41,13 @@ describe('лента: строки из Telegram', () => {
 
   it('getChatHistory отдаёт channel у строк Telegram и не добавляет поле веб-строкам', async () => {
     const t = new Date('2026-12-25T10:00:00Z');
-    const { svc } = makeService([
+    const { svc, calls } = makeService([
       { id: 2, sender_type: 'ai', content: 'b', created_at: t, tokens_used: 5, channel: 'telegram' },
       { id: 1, sender_type: 'human', content: 'a', created_at: t, tokens_used: 0, channel: null },
     ]);
     const { messages } = await svc.getChatHistory('u1', '12');
+    const sel = calls.find((c) => /FROM custom_chat_history/.test(c.sql))!;
+    expect(sel.sql).toMatch(/SELECT[\s\S]*\bchannel\b[\s\S]*FROM custom_chat_history/);
     expect(messages[0]).not.toHaveProperty('channel');
     expect(messages[1]).toMatchObject({ id: '2', type: 'assistant', channel: 'telegram' });
   });

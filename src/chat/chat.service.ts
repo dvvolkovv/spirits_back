@@ -3901,6 +3901,8 @@ ${LanguageService.buildDirective(userLanguage)}`;
    * Отдельно от saveUserMessageRow/saveAssistantMessageRow: их SQL и позиции
    * параметров сверяют существующие спеки. Gate на живой аккаунт — тот же
    * (Task 11), userId — последним параметром.
+   * assistantId — id в форме веб-чата (число строкой или `custom:<id>`), не
+   * имя ассистента: иначе строка уйдёт в другую сессию и в вебе не появится.
    */
   async saveChannelRow(
     userId: string,
