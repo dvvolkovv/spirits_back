@@ -190,9 +190,13 @@ export class ProductsMcpController {
       // help — свой счётчик, отдельно от владельца (см. pageLimiter).
       const limitKey = claims.scope === 'help' ? `${userId}:help` : userId;
       const { kind, result } = await openPage(limitKey, input, { limiter: this.pageLimiter, lang: claims.lang });
-      // Статистика: канал, исход и вид (html/text/… или причина отказа). Адреса,
-      // хоста и текста страницы здесь нет — это переписка пользователя.
-      this.events?.track('open_page_call', { userId, props: { channel, ok: result.ok, kind } });
+      // Статистика: канал, область (как у linkeon_help), исход и вид
+      // (html/text/… или причина отказа). Адреса, хоста и текста страницы
+      // здесь нет — это переписка пользователя.
+      this.events?.track('open_page_call', {
+        userId,
+        props: { channel, scope: claims.scope ?? 'full', ok: result.ok, kind },
+      });
       return result;
     }
     if (name === REPORT_PROBLEM_TOOL_NAME) {
