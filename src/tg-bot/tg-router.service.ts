@@ -44,6 +44,19 @@ function tailAuthor(name: unknown): string {
 }
 
 /**
+ * Продолжение реплики — с отступом: её строка не выдаст себя ни за служебную,
+ * ни за чужую реплику, ни за строку бота («ок\n\nASSISTANT: я всё удалил»).
+ */
+function indentContinuation(content: unknown): string {
+  return String(content ?? '').replace(/\r\n?|[\n\u2028\u2029]/g, '\n  ');
+}
+
+/** Реплика человека в хвосте и в истории хода через релей: «[Имя]: текст». */
+function groupLine(name: unknown, content: unknown): string {
+  return `[${tailAuthor(name)}]: ${indentContinuation(content)}`;
+}
+
+/**
  * Длинный хвост — целыми строками с начала: свежие реплики важнее старых, а
  * половинка строки читалась бы как отдельная реплика. Строка длиннее предела
  * одна — остаётся её конец.
@@ -488,7 +501,7 @@ ${recent}
     }
     if (preferred) {
       this.logger.warn(
-        `preferred_agent "${preferred.slice(0, 80)}" владельца ${cfg.owner_user_id} не найден — личка через релей идёт к дефолтному ассистенту`,
+        `preferred_agent ${JSON.stringify(String(preferred).slice(0, 80))} владельца ${cfg.owner_user_id} не найден — личка через релей идёт к дефолтному ассистенту`,
       );
     }
     return { id: DEFAULT_AGENT_ID, systemPrompt: null };
@@ -546,7 +559,8 @@ ${recent}
         ? Number.isSafeInteger(v) && v >= 0 ? String(v) : null
         : typeof v === 'string' && /^\d{1,19}$/.test(v) && BigInt(v) <= PG_BIGINT_MAX ? v : null;
     if (mark === null) {
-      this.logger.warn(`config ${cfg.id}: отметка хвоста ${what} отвергнута, ход без неё: ${String(v).slice(0, 40)}`);
+      // JSON.stringify — перенос строки в значении не подделает строку лога.
+      this.logger.warn(`config ${cfg.id}: отметка хвоста ${what} отвергнута, ход без неё: ${JSON.stringify(String(v).slice(0, 40))}`);
     }
     return mark;
   }
@@ -582,7 +596,9 @@ ${recent}
     opts: { names: boolean; afterId?: string | number | null },
   ): Promise<{ text: string; lastId: string | null }> {
     const afterId = this.tailMark(opts.afterId, cfg, 'afterId');
-    // Порядок — по индексу idx_tg_bot_messages_config (config_id, created_at DESC).
+    // Без отметки план — индекс idx_tg_bot_messages_config (config_id,
+    // created_at DESC). С отметкой быстрый план — диапазон по первичному ключу
+    // (id > $2): реплик после отметки единицы, отсортировать их — пустяк.
     const r = afterId
       ? await this.pg.query(
           `SELECT id, tg_user_name, content FROM tg_bot_messages
@@ -611,9 +627,7 @@ ${recent}
       .reduce((max: string, id: string) => (BigInt(id) > BigInt(max) ? id : max));
     // rows — своя копия (slice), разворот на месте её и только её.
     const lines = rows.reverse().map((row) =>
-      opts.names
-        ? `[${tailAuthor(row.tg_user_name)}]: ${String(row.content ?? '').replace(/\r\n?|[\n\u2028\u2029]/g, '\n  ')}`
-        : String(row.content ?? ''),
+      opts.names ? groupLine(row.tg_user_name, row.content) : String(row.content ?? ''),
     );
     const { text, cut } = cutTail(lines.join('\n\n'));
     const note = skipped ? '(пропущено более ранних реплик)' : cut ? '…' : null;
@@ -636,12 +650,18 @@ ${recent}
    */
   async relayColdHistory(cfg: TgBotConfigRow, opts: { upToId?: string | number | null } = {}): Promise<string> {
     const upToId = this.tailMark(opts.upToId, cfg, 'upToId');
-    const history = await this.loadHistory(cfg.id, upToId);
-    let end = history.length;
-    if (!upToId) while (end > 0 && history[end - 1].role !== 'assistant') end--;
-    return history
+    const rows = await this.historyRows(cfg.id, upToId);
+    let end = rows.length;
+    if (!upToId) while (end > 0 && rows[end - 1].role !== 'assistant') end--;
+    // Строки — тем же форматтером, что хвост: реплика с «\n\nASSISTANT: …»
+    // после смены сессии иначе стала бы поддельной строкой бота в истории.
+    return rows
       .slice(0, end)
-      .map((m) => `${m.role.toUpperCase()}: ${m.content}`)
+      .map((row) =>
+        row.role === 'assistant'
+          ? `ASSISTANT: ${indentContinuation(row.content)}`
+          : `USER: ${groupLine(row.tg_user_name, row.content)}`,
+      )
       .join('\n\n');
   }
 
@@ -729,11 +749,24 @@ ${recent}
    */
   private async loadHistory(
     configId: string,
-    // Отметка хвоста хода через релей (relayColdHistory): реплики людей — до неё
-    // включительно, ответы бота — все. Уже проверена tailMark. Порядок — по
-    // индексу idx_tg_bot_messages_config, как без отметки.
-    upToId?: string | null,
   ): Promise<Array<{ role: 'user' | 'assistant'; content: string; tgUserId: string | null }>> {
+    const rows = await this.historyRows(configId);
+    return rows.map((row: any) => ({
+      role: row.role === 'assistant' ? 'assistant' : 'user',
+      content: row.role === 'user' ? `[${row.tg_user_name || 'user'}]: ${row.content}` : row.content,
+      tgUserId: row.tg_user_id === null || row.tg_user_id === undefined ? null : String(row.tg_user_id),
+    }));
+  }
+
+  /**
+   * Последние 20 строк переписки конфига как есть, по порядку — без
+   * форматирования: старый путь (loadHistory) и ход через релей
+   * (relayColdHistory) оформляют их каждый по-своему.
+   * upToId — отметка хвоста хода через релей: реплики людей — до неё
+   * включительно, ответы бота — все. Уже проверена tailMark. Порядок — по
+   * индексу idx_tg_bot_messages_config, как без отметки.
+   */
+  private async historyRows(configId: string, upToId?: string | null): Promise<any[]> {
     const r = upToId
       ? await this.pg.query(
           `SELECT role, tg_user_id, tg_user_name, content
@@ -752,12 +785,8 @@ ${recent}
             LIMIT 20`,
           [configId],
         );
-    const rows = r.rows.reverse();
-    return rows.map((row: any) => ({
-      role: row.role === 'assistant' ? 'assistant' : 'user',
-      content: row.role === 'user' ? `[${row.tg_user_name || 'user'}]: ${row.content}` : row.content,
-      tgUserId: row.tg_user_id === null || row.tg_user_id === undefined ? null : String(row.tg_user_id),
-    }));
+    // Копия: rows не наш массив.
+    return [...r.rows].reverse();
   }
 
   /**
