@@ -577,6 +577,11 @@ export class ChatToolsService {
     return this.adDrafts.editableFor(userId);
   }
 
+  /**
+   * Права хода (канал и scope=guest) здесь не проверяются — это делает
+   * вызывающий: src/mcp/mcp.controller.ts через src/mcp/linkeon-tool-access.ts.
+   * Новый прямой вызов executeTool обязан проверить их сам.
+   */
   async executeTool(userId: string, name: string, input: any): Promise<ToolResult> {
     try {
       if (name === 'calculate_human_design') {

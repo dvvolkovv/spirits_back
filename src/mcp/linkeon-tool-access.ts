@@ -6,12 +6,35 @@ import { LinkeonToolClaims } from './linkeon-tool.token';
  * промпт можно уговорить, подпись токена — нет.
  */
 
-/** Личное хозяйство владельца: его расписание, календарь, черновики рекламы. */
+/**
+ * Личное хозяйство владельца: его расписание, календарь, черновики рекламы.
+ * Гостю они закрыты тем, что их нет в GUEST_LINKEON_TOOLS; здесь — запись
+ * решения, по которой сторож проверяет, что учтён каждый инструмент.
+ */
 export const PERSONAL_LINKEON_TOOLS: ReadonlySet<string> = new Set([
   'manage_routine',
   'propose_calendar_event',
   'read_calendar',
   'manage_ad_draft',
+]);
+
+/**
+ * Что можно постороннему (scope=guest): платные инструменты списываются с
+ * владельца — как сейчас маркеры картинок и видео. Белый список, а не «всё,
+ * кроме личного»: новый или переименованный инструмент без решения о гостях
+ * не должен сам открыться посторонним. Каждое имя CHAT_TOOLS обязано лежать
+ * ровно в одном из двух списков — сторож linkeon-tool-access.spec.ts не
+ * пропустит инструмент, о котором не решили.
+ */
+export const GUEST_LINKEON_TOOLS: ReadonlySet<string> = new Set([
+  'generate_image',
+  'generate_banner',
+  'edit_image',
+  'compose_image',
+  'upscale_image',
+  'generate_video',
+  'generate_speech',
+  'calculate_human_design',
 ]);
 
 /**
@@ -24,13 +47,13 @@ export const TELEGRAM_STAGE2_LINKEON_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 export const GUEST_DENIAL =
-  'Этот инструмент доступен только владельцу бота в его личном разговоре. Ответь без него.';
+  'Этот инструмент доступен только владельцу бота. Ответь без него.';
 export const TELEGRAM_STAGE2_DENIAL =
   'В Telegram этот инструмент пока недоступен — он есть в веб-чате Linkeon (my.linkeon.io). Предложи человеку сделать это там.';
 
 /** Текст отказа для модели или null, если инструмент этому ходу можно. */
 export function linkeonToolDenial(name: string, claims: Pick<LinkeonToolClaims, 'channel' | 'scope'>): string | null {
-  if (claims.scope === 'guest' && PERSONAL_LINKEON_TOOLS.has(name)) return GUEST_DENIAL;
+  if (claims.scope === 'guest' && !GUEST_LINKEON_TOOLS.has(name)) return GUEST_DENIAL;
   if (claims.channel === 'telegram' && TELEGRAM_STAGE2_LINKEON_TOOLS.has(name)) return TELEGRAM_STAGE2_DENIAL;
   return null;
 }
