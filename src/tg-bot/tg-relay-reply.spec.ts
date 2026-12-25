@@ -145,6 +145,20 @@ describe('метки веба {{…}}', () => {
     expect(p.text).toBe('Итог звонка.\n\nВстреча\nдалее');
   });
 
+  // Маркеры старого пути бота (extractOutgoingMarkers в tg-bot.service.ts):
+  // модель копирует их из истории группы (history холодного старта — из
+  // tg_bot_messages), а в ходе через релей картинки и файлы приходят
+  // инструментами — маркер не исполняется, а вырезается.
+  it('маркеры старого пути бота вырезаются целиком, без исполнения', () => {
+    const p = splitRelayReply(
+      'Вот:\n{{image: кот}}\n{{file: url=https://x/a.pdf | name=a.pdf}}\n' +
+      '{{image_edit: source=https://x/1.png | prompt=фон}} {{image_compose: sources=https://x/1.png,https://x/2.png | prompt=вместе}} ' +
+      '{{upscale: source=https://x/1.png}} {{video: прибой}}\nПривет, {{name}}!',
+    );
+    expect(p.images).toEqual([]);
+    expect(p.text).toBe('Вот:\n\nПривет, {{name}}!');
+  });
+
   it('фигурные скобки вне набора меток веба — обычный текст, не трогаем', () => {
     expect(markdownToTelegramText('Привет, {{name}}! {{что-то:новое}} {{linkage}} {{audiobook: x}}'))
       .toBe('Привет, {{name}}! {{что-то:новое}} {{linkage}} {{audiobook: x}}');
@@ -183,6 +197,7 @@ describe('разбор не встаёт на злых строках', () => {
     ['звёздочки через пробел и буква в конце', '* '.repeat(N / 2) + 'x'],
     ['уголки цитаты', '>'.repeat(N) + 'x'],
     ['начала меток озвучки', '{{audio'.repeat(N / 7)],
+    ['начала маркеров бота', '{{image_'.repeat(N / 8)],
   ])('%s — быстрее 200 мс', (_name, s) => {
     const t0 = Date.now();
     splitRelayReply(s);

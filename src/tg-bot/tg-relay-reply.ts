@@ -27,11 +27,19 @@ const URL_BODY = String.raw`(?:[^\s()[\]]|\([^\s()[\]]*\))+`;
 const IMAGE_RE = new RegExp(String.raw`!\[[^\][]*\]\((${URL_BODY})\)`, 'g');
 const LINK_RE = new RegExp(String.raw`\[([^\][]+)\]\((${URL_BODY})\)`, 'g');
 /**
- * Метка веба `{{слово:…}}` или `{{слово}}` — только из набора кабинета
- * (spirits_front src/utils/customMarkdown.tsx). `{{name}}` в обычном тексте —
- * шаблон, а не метка, его не трогаем.
+ * Метка `{{слово:…}}` или `{{слово}}` — только из известного набора.
+ * `{{name}}` в обычном тексте — шаблон, а не метка, его не трогаем.
+ * - Кабинета (spirits_front src/utils/customMarkdown.tsx): audio, button,
+ *   link, meeting_join, voice_call — модель копирует их из общей с вебом
+ *   истории лички.
+ * - Старого пути бота (extractOutgoingMarkers в tg-bot.service.ts): image,
+ *   image_edit, image_compose, upscale, video, file — из истории группы
+ *   (history холодного старта — из tg_bot_messages). В ходе через релей
+ *   картинки и файлы приходят инструментами: маркер не исполняется, а
+ *   вырезается.
  */
-const WEB_TAG_RE = /\{\{\s*(audio|button|link|meeting_join|voice_call)\s*(?::([^{}]*))?\}\}/gi;
+const WEB_TAG_RE =
+  /\{\{\s*(audio|button|link|meeting_join|voice_call|image_compose|image_edit|image|upscale|video|file)\s*(?::([^{}]*))?\}\}/gi;
 /** Строка-разделитель целиком: `***`, `* * *`, `- - -`, `___` — по строке после trim(). */
 const HR_RE = /^([-*_])(?:\s*\1){2,}$/;
 /** Ведущие `>` цитаты, в том числе вложенной. */
@@ -153,10 +161,10 @@ function linkText(text: string, url: string): string {
 }
 
 /**
- * Метка веба → текст. Их модель копирует из общей с вебом истории лички.
- * Ссылка — «текст: адрес» (путь — от кабинета: в Telegram «/profile» бот
- * принял бы за команду), кнопка — её подпись. Остальное — озвучка, звонок,
- * встреча — в Telegram не оживёт и вырезается. Разбор — как у кабинета: у
+ * Метка (WEB_TAG_RE) → текст. Ссылка — «текст: адрес» (путь — от кабинета:
+ * в Telegram «/profile» бот принял бы за команду), кнопка — её подпись.
+ * Остальное — озвучка, звонок, встреча и маркеры старого пути бота —
+ * вырезается: в Telegram оно не оживёт. Разбор — как у кабинета: у
  * ссылки адрес — всё после «url:», у кнопки подпись — до первой «|».
  */
 function webTagText(tag: string, body: string): string {
