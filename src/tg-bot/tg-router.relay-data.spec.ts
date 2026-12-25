@@ -64,27 +64,61 @@ describe('данные роутера для хода через релей', ()
   it('pendingTail: реплики после последнего ответа бота, по порядку, с именами в группе', async () => {
     const { svc, pg } = makeRouter({
       "role = 'user'": [
-        { tg_user_name: 'Вася', content: 'второе' },
-        { tg_user_name: 'Петя', content: 'первое' },
+        { id: '42', tg_user_name: 'Вася', content: 'второе' },
+        { id: '41', tg_user_name: 'Петя', content: 'первое' },
       ],
     });
-    expect(await svc.pendingTail({ id: 'c' } as any, { names: true })).toBe('[Петя]: первое\n\n[Вася]: второе');
-    expect(await svc.pendingTail({ id: 'c' } as any, { names: false })).toBe('первое\n\nвторое');
+    expect(await svc.pendingTail({ id: 'c' } as any, { names: true }))
+      .toEqual({ text: '[Петя]: первое\n\n[Вася]: второе', lastId: '42' });
+    expect((await svc.pendingTail({ id: 'c' } as any, { names: false })).text).toBe('первое\n\nвторое');
     expect(String(pg.query.mock.calls[0][0])).toMatch(/role = 'assistant'/);
   });
 
-  it('pendingTail: новых реплик нет — пустая строка, а не падение', async () => {
+  it('pendingTail: lastId — самой новой реплики хвоста, строкой (bigint из pg)', async () => {
+    const { svc } = makeRouter({
+      "role = 'user'": [
+        // Больше Number.MAX_SAFE_INTEGER: числом отметка исказилась бы.
+        { id: '9007199254740993', tg_user_name: 'Вася', content: 'новая' },
+        { id: '7', tg_user_name: 'Петя', content: 'старая' },
+      ],
+    });
+    expect((await svc.pendingTail({ id: 'c' } as any, { names: true })).lastId).toBe('9007199254740993');
+  });
+
+  it('pendingTail: новых реплик нет — пустой текст и отметки нет', async () => {
     const { svc } = makeRouter({});
-    expect(await svc.pendingTail({ id: 'c' } as any, { names: true })).toBe('');
-    expect(await svc.pendingTail({ id: 'c' } as any, { names: false })).toBe('');
+    expect(await svc.pendingTail({ id: 'c' } as any, { names: true })).toEqual({ text: '', lastId: null });
+    expect(await svc.pendingTail({ id: 'c' } as any, { names: false, afterId: '41' })).toEqual({ text: '', lastId: null });
   });
 
   it('pendingTail: длинный хвост обрезается с начала, свежие реплики остаются', async () => {
-    const { svc } = makeRouter({ "role = 'user'": [{ tg_user_name: 'Вася', content: `${'x'.repeat(13_000)}КОНЕЦ` }] });
-    const t = await svc.pendingTail({ id: 'c' } as any, { names: false });
+    const { svc } = makeRouter({ "role = 'user'": [{ id: '5', tg_user_name: 'Вася', content: `${'x'.repeat(13_000)}КОНЕЦ` }] });
+    const { text: t, lastId } = await svc.pendingTail({ id: 'c' } as any, { names: false });
     expect(t.startsWith('…\n')).toBe(true);
     expect(t.endsWith('КОНЕЦ')).toBe(true);
     expect(t.length).toBe(12_002);
+    expect(lastId).toBe('5');
+  });
+
+  it('pendingTail с отметкой: реплики с id больше неё, сравнение по bigint параметром', async () => {
+    const { svc, pg } = makeRouter({ "role = 'user'": [{ id: '43', tg_user_name: 'Вася', content: 'во время хода' }] });
+    expect(await svc.pendingTail({ id: 'c' } as any, { names: true, afterId: '41' }))
+      .toEqual({ text: '[Вася]: во время хода', lastId: '43' });
+    const [sql, params] = pg.query.mock.calls[0] as any[];
+    expect(String(sql)).toMatch(/id > \$2::bigint/);
+    expect(String(sql)).not.toMatch(/role = 'assistant'/);
+    expect(params).toEqual(['c', '41']);
+  });
+
+  it('pendingTail: кривая отметка — как без неё, в базу не уходит', async () => {
+    for (const afterId of ['41; DROP TABLE x', 'abc', '', '-1', '4.5', null]) {
+      const { svc, pg } = makeRouter({ "role = 'user'": [{ id: '42', tg_user_name: 'Вася', content: 'x' }] });
+      await svc.pendingTail({ id: 'c' } as any, { names: true, afterId });
+      const [sql, params] = pg.query.mock.calls[0] as any[];
+      expect(String(sql)).toMatch(/role = 'assistant'/);
+      expect(String(sql)).not.toMatch(/\$2/);
+      expect(params).toEqual(['c']);
+    }
   });
 
   describe('relayPersona', () => {
@@ -135,6 +169,20 @@ describe('данные роутера для хода через релей', ()
         "role IN ('user','assistant')": [{ role: 'user', tg_user_name: 'Вася', content: 'привет' }],
       });
       expect(await svc.relayColdHistory({ id: 'c' } as any)).toBe('');
+    });
+
+    it('с отметкой — по id через bigint-параметр; кривая отметка — как без неё', async () => {
+      const marked = makeRouter({});
+      await marked.svc.relayColdHistory({ id: 'c' } as any, { upToId: '41' });
+      const [sql, params] = marked.pg.query.mock.calls[0] as any[];
+      expect(String(sql)).toMatch(/id <= \$2::bigint/);
+      expect(params).toEqual(['c', '41']);
+
+      for (const upToId of ['41 OR 1=1', 'abc', '', null]) {
+        const { svc, pg } = makeRouter({});
+        await svc.relayColdHistory({ id: 'c' } as any, { upToId });
+        expect((pg.query.mock.calls[0] as any[])[1]).toEqual(['c']);
+      }
     });
   });
 
