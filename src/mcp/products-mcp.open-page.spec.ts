@@ -60,14 +60,14 @@ describe('open_page на точке /webhook/mcp/products', () => {
         .toEqual(['manage_product', 'find_files', 'note_file', 'open_page', 'report_problem', 'linkeon_help']);
     });
 
-    it('Telegram и область help: open_page нет', () => {
+    it('open_page: Telegram — да (и с областью help), веб с областью help — нет', () => {
       const { ctrl } = make();
-      expect(ctrl.listTools('telegram').map((t: any) => t.name)).not.toContain('open_page');
+      expect(ctrl.listTools('telegram').map((t: any) => t.name)).toContain('open_page');
       expect(ctrl.listTools('web', { scope: 'help' }).map((t: any) => t.name)).toEqual(['linkeon_help']);
-      expect(ctrl.listTools('telegram', { scope: 'help' }).map((t: any) => t.name)).toEqual(['linkeon_help']);
+      expect(ctrl.listTools('telegram', { scope: 'help' }).map((t: any) => t.name)).toEqual(['open_page', 'linkeon_help']);
     });
 
-    it('через настоящий MCP-сервер: веб-токен видит open_page, токен Telegram — нет', async () => {
+    it('через настоящий MCP-сервер: веб и Telegram видят open_page, веб с областью help — нет', async () => {
       async function names(b: string) {
         const { ctrl } = make();
         const server = (ctrl as any).makeServer(b);
@@ -80,7 +80,7 @@ describe('open_page на точке /webhook/mcp/products', () => {
         return tools.tools.map((t: any) => t.name);
       }
       expect(await names(bearer('web'))).toContain('open_page');
-      expect(await names(bearer('telegram'))).not.toContain('open_page');
+      expect(await names(bearer('telegram'))).toContain('open_page');
       expect(await names(bearer('web', { scope: 'help' }))).not.toContain('open_page');
     });
   });
@@ -126,15 +126,15 @@ describe('open_page на точке /webhook/mcp/products', () => {
       expect(JSON.stringify(events.track.mock.calls)).not.toMatch(/example|secret|Секрет/);
     });
 
-    it('токен Telegram и область help — «Неизвестный инструмент», страница не открывается', async () => {
-      const spy = jest.spyOn(openPageModule, 'openPage');
-      const { ctrl, events } = make();
-      const a: any = await ctrl.callTool(bearer('telegram'), { url: 'https://example.com/' }, 'open_page');
+    it('веб с областью help — «Неизвестный инструмент»; Telegram, и с help тоже, — страница открывается', async () => {
+      const spy = jest.spyOn(openPageModule, 'openPage').mockResolvedValue(PAGE_OK);
+      const { ctrl } = make();
       const b: any = await ctrl.callTool(bearer('web', { scope: 'help' }), { url: 'https://example.com/' }, 'open_page');
-      expect(a).toEqual({ ok: false, error: 'Неизвестный инструмент: open_page' });
       expect(b).toEqual({ ok: false, error: 'Неизвестный инструмент: open_page' });
       expect(spy).not.toHaveBeenCalled();
-      expect(events.track).not.toHaveBeenCalled();
+      await ctrl.callTool(bearer('telegram'), { url: 'https://example.com/' }, 'open_page');
+      await ctrl.callTool(bearer('telegram', { scope: 'help' }), { url: 'https://example.com/' }, 'open_page');
+      expect(spy).toHaveBeenCalledTimes(2);
     });
 
     // Без подмен: настоящий openPage с настоящим safeGet. Адрес — IP-литерал

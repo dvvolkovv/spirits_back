@@ -132,9 +132,11 @@ describe('точка /mcp/products', () => {
     for (const t of tools as any[]) expect(Object.keys(t.inputSchema.properties)).not.toContain('userId');
   });
 
-  it('Telegram: продукты, сообщение в поддержку и справка — поиск файлов и open_page в боте не включены', () => {
+  // С 2026-12 ход Telegram с полными правами идёт через релей и получает набор
+  // веба (спека 2026-12-25-tg-bot-via-relay, раздел 3).
+  it('Telegram с полными правами — набор веба', () => {
     const { ctrl } = make();
-    expect(ctrl.listTools('telegram').map((t: any) => t.name)).toEqual(['manage_product', 'report_problem', 'linkeon_help']);
+    expect(ctrl.listTools('telegram').map((t: any) => t.name)).toEqual(ctrl.listTools('web').map((t: any) => t.name));
   });
 
   it('find_files: владелец из токена, userId из запроса выбрасывается', async () => {
@@ -144,9 +146,14 @@ describe('точка /mcp/products', () => {
     expect(tool.execute).not.toHaveBeenCalled();
   });
 
-  it('find_files с токеном Telegram — отказ, поиск не зовётся', async () => {
+  it('find_files с токеном Telegram: полные права — поиск владельца, область help — отказ', async () => {
     const { ctrl, files, tool } = make();
-    const r: any = await ctrl.callTool(`Bearer ${signProductToolToken('79030169187', 'telegram')}`, { query: 'x' }, 'find_files');
+    await ctrl.callTool(`Bearer ${signProductToolToken('79030169187', 'telegram')}`, { query: 'x' }, 'find_files');
+    expect(files.searchForUser).toHaveBeenCalledWith('79030169187', expect.objectContaining({ query: 'x' }));
+    files.searchForUser.mockClear();
+    const r: any = await ctrl.callTool(
+      `Bearer ${signProductToolToken('79030169187', 'telegram', { scope: 'help' })}`, { query: 'x' }, 'find_files',
+    );
     expect(r.ok).toBe(false);
     expect(files.searchForUser).not.toHaveBeenCalled();
     expect(tool.execute).not.toHaveBeenCalled();
@@ -165,9 +172,10 @@ describe('точка /mcp/products', () => {
   describe('справка linkeon_help', () => {
     const helpBearer = (opts: any = {}) => `Bearer ${signProductToolToken('u-owner', 'telegram', { scope: 'help', ...opts })}`;
 
-    it('по токену help показывается только справка', () => {
+    it('по токену help — справка, а в Telegram ещё страница по ссылке', () => {
       const { ctrl } = make();
-      expect(ctrl.listTools('telegram', { scope: 'help' }).map((t: any) => t.name)).toEqual(['linkeon_help']);
+      expect(ctrl.listTools('telegram', { scope: 'help' }).map((t: any) => t.name)).toEqual(['open_page', 'linkeon_help']);
+      expect(ctrl.listTools('web', { scope: 'help' }).map((t: any) => t.name)).toEqual(['linkeon_help']);
     });
 
     it('по токену help продукты и поиск файлов — отказ, ничего не зовётся', async () => {
@@ -248,12 +256,12 @@ describe('точка /mcp/products', () => {
       return tools.tools.map((t: any) => t.name);
     }
 
-    it('токен с областью help — сервер отдаёт только linkeon_help', async () => {
+    it('токен Telegram с областью help — сервер отдаёт справку и страницу по ссылке', async () => {
       const bearer = `Bearer ${signProductToolToken('u-owner', 'telegram', { scope: 'help' })}`;
       const names = await listViaRealServer(bearer);
       const { ctrl } = make();
       expect(names).toEqual(ctrl.listTools('telegram', { scope: 'help' }).map((t: any) => t.name));
-      expect(names).toEqual(['linkeon_help']);
+      expect(names).toEqual(['open_page', 'linkeon_help']);
     });
 
     it('токен без области, канал web — полный набор, как у ctrl.listTools(\'web\')', async () => {

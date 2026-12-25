@@ -45,10 +45,11 @@ import { openPage, PageRateLimiter } from '../chat/web-page/open-page';
 /**
  * Отдельная точка, а не ветка в точке инструментов linkeon (mcp.controller.ts),
  * СОЗНАТЕЛЬНО. Пользователь и там и здесь — из подписи, но токены разные: у
- * токена хода linkeon (linkeon-tool.token.ts) внутри только userId, а у токена
- * продуктов (product-tool.token.ts) свой тип и ещё канал (он же
- * product_turns.channel), метка хода (по ней чат забирает карточки продуктов)
- * и область help (в Telegram-группе с посторонними — только справка). И сюда
+ * токена хода linkeon (linkeon-tool.token.ts) внутри userId, канал и права
+ * (full | guest), а у токена продуктов (product-tool.token.ts) свой тип и свои
+ * поля: канал (он же product_turns.channel), метка хода (по ней чат забирает
+ * карточки продуктов) и область help (в Telegram-группе с посторонними —
+ * справка и страница по ссылке, ничего личного). И сюда
  * же по loopback ходит локальный CLI — Маша и Telegram-бот
  * (products-cli-tool.ts), а точку linkeon зовёт только релей.
  *
@@ -105,23 +106,21 @@ export class ProductsMcpController {
   }
 
   /**
-   * Инструменты по токену. Справка — всем; по токену с областью help — только
-   * она: такой получают ходы Telegram-группы с посторонними, где продукты и
-   * файлы владельца трогать нельзя, а сообщать в поддержку от их имени — тоже.
-   * Поиск файлов — только в вебе (TG-бот в эту фичу не входит); сообщить в
-   * поддержку — в обоих каналах. Страница по ссылке (open_page) — только в
-   * вебе: у CLI в Telegram свой WebFetch, а у релея он с 11.11.2026 выключен.
+   * Инструменты по токену. Справка — всем. По токену с областью help (ход
+   * Telegram, где пишет не владелец или в чате есть посторонние) — справка, а
+   * в Telegram ещё страница по ссылке: такие ходы идут через релей, у релея
+   * WebFetch с 11.11.2026 выключен, а страница — не личное. Продукты, файлы
+   * владельца и сообщения в поддержку от имени постороннего — нельзя.
+   * С 2026-12 ход Telegram с полными правами идёт через релей и получает тот
+   * же набор, что веб (спека 2026-12-25-tg-bot-via-relay, раздел 3).
    */
   private toolsFor(c: Pick<ProductToolClaims, 'channel' | 'client' | 'scope'>) {
     const help = linkeonHelpTool(this.clientOf(c));
-    if (c.scope === 'help') return [help];
-    // Комментарий к загрузке — только в вебе и только при включённой памяти
-    // загрузок (CHAT_UPLOADS_ENABLED): без флага реестр не пишется, и
-    // комментировать нечего. Telegram получит его в очереди 2.
+    if (c.scope === 'help') return c.channel === 'telegram' ? [OPEN_PAGE_TOOL, help] : [help];
+    // Комментарий к загрузке — только при включённой памяти загрузок
+    // (CHAT_UPLOADS_ENABLED): без флага реестр не пишется, и комментировать нечего.
     const notes = process.env.CHAT_UPLOADS_ENABLED === 'true' ? [NOTE_FILE_TOOL] : [];
-    return c.channel === 'telegram'
-      ? [...PRODUCT_TOOLS, REPORT_PROBLEM_TOOL, help]
-      : [...PRODUCT_TOOLS, FIND_FILES_TOOL, ...notes, OPEN_PAGE_TOOL, REPORT_PROBLEM_TOOL, help];
+    return [...PRODUCT_TOOLS, FIND_FILES_TOOL, ...notes, OPEN_PAGE_TOOL, REPORT_PROBLEM_TOOL, help];
   }
 
   /** Вынесено из makeServer ради проверяемости: контракт схемы — часть защиты. */

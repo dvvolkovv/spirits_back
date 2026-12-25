@@ -1,4 +1,4 @@
-import { ProductToolTokenOpts, signProductToolToken } from '../products/product-tool.token';
+import { ProductToolChannel, ProductToolTokenOpts, signProductToolToken } from '../products/product-tool.token';
 
 /**
  * Поля, которыми бэкенд передаёт релею доступ к инструменту продуктов.
@@ -18,14 +18,19 @@ import { ProductToolTokenOpts, signProductToolToken } from '../products/product-
  *
  * opts — язык, клиент и вид ассистента для справки (platform-kb) и метка хода
  * (opts.turn — по ней чат забирает карточки продуктов): едут в подписи токена.
+ *
+ * channel — канал хода в подписи (он же product_turns.channel и срок токена).
+ * По умолчанию web; ход Telegram через релей (спека 2026-12-25-tg-bot-via-relay)
+ * передаёт 'telegram'.
  */
 export function productsRelayFields(
   userId: string,
   opts: ProductToolTokenOpts = {},
+  channel: ProductToolChannel = 'web',
 ): { products_token: string; products_mcp_url: string } {
   const base = (process.env.BACKEND_URL || 'https://my.linkeon.io').replace(/\/$/, '');
   return {
-    products_token: signProductToolToken(userId, 'web', opts),
+    products_token: signProductToolToken(userId, channel, opts),
     products_mcp_url: `${base}/webhook/mcp/products`,
   };
 }

@@ -70,10 +70,10 @@ describe('note_file на точке /webhook/mcp/products', () => {
       expect(ctrl.listTools('web').map((t: any) => t.name)).toEqual(['manage_product', 'find_files', 'open_page', 'report_problem', 'linkeon_help']);
     });
 
-    it('Telegram и область help: note_file нет (бот — очередь 2)', () => {
+    it('Telegram с полными правами — как веб; область help — без note_file', () => {
       const { ctrl } = make();
-      expect(ctrl.listTools('telegram').map((t: any) => t.name)).not.toContain('note_file');
-      expect(ctrl.listTools('telegram', { scope: 'help' }).map((t: any) => t.name)).toEqual(['linkeon_help']);
+      expect(ctrl.listTools('telegram').map((t: any) => t.name)).toEqual(ctrl.listTools('web').map((t: any) => t.name));
+      expect(ctrl.listTools('telegram', { scope: 'help' }).map((t: any) => t.name)).toEqual(['open_page', 'linkeon_help']);
     });
 
     // Область help сильнее канала: веб-токен с областью help тоже получает
@@ -185,11 +185,10 @@ describe('note_file на точке /webhook/mcp/products', () => {
       expect(uploads.setNote).not.toHaveBeenCalled();
     });
 
-    it('токен Telegram — отказ, сервис не зовётся', async () => {
+    it('токен Telegram с полными правами — как веб: сервис зовётся', async () => {
       const { ctrl, uploads } = make();
-      const r: any = await ctrl.callTool(bearer('telegram'), { file_id: FILE_ID, note: 'текст' }, 'note_file');
-      expect(r.ok).toBe(false);
-      expect(uploads.setNote).not.toHaveBeenCalled();
+      await ctrl.callTool(bearer('telegram'), { file_id: FILE_ID, note: 'текст' }, 'note_file');
+      expect(uploads.setNote).toHaveBeenCalled();
     });
 
     it('токен с областью help — отказ, сервис не зовётся', async () => {
