@@ -299,9 +299,16 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
     return `${Math.round(hours / 24)} дн`;
   }
 
+  /**
+   * opts.chatTurnId — метка хода чата: generate_video хода с меткой (Telegram
+   * через релей) пишет её в video_jobs.chat_turn_id, и ход находит свои ролики
+   * по ней (задача 23 плана tg-bot-via-relay). Форма, поддержка, старый путь
+   * бота и веб зовут без неё.
+   */
   async createJob(
     userId: string,
     dto: CreateVideoJobDto,
+    opts: { chatTurnId?: string | null } = {},
   ): Promise<{ jobId: string; status: string; tokensSpent: number }> {
     // Единственный движок — Google (до 22.10.2026 Veo 3.1, теперь Gemini Omni
     // Flash, см. misc/veo.service.ts): text2video и image2video, длинные
@@ -309,7 +316,7 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
     // kling-v1-6 из эксплуатации, пакет сгорел, а живых роликов на нём с июля
     // не было. Вместе с ним ушли режимы extend и lipsync: у Veo их нет, и
     // createVeoJob отвечает на них 400 до списания токенов.
-    return this.createVeoJob(userId, { ...dto, model: dto.model ?? 'veo-3.1-fast' });
+    return this.createVeoJob(userId, { ...dto, model: dto.model ?? 'veo-3.1-fast' }, opts);
   }
 
   async getJob(userId: string, jobId: string): Promise<VideoJobRow> {
@@ -1095,6 +1102,7 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
   private async createVeoJob(
     userId: string,
     dto: CreateVideoJobDto,
+    opts: { chatTurnId?: string | null } = {},
   ): Promise<{ jobId: string; status: string; tokensSpent: number }> {
     if (!this.veo.isConfigured()) throw new BadRequestException('Veo is not configured (GOOGLE_AI_API_KEY)');
     // Внутренние вызовы (чат, TG-бот, поддержка) идут мимо валидации DTO, а
@@ -1275,11 +1283,18 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
         `SELECT consume_user_tokens($1, $2, $3, $4::jsonb)`,
         [userId, cost, 'Генерация видео', JSON.stringify({ mode, model, composed: true })],
       );
+      // Метка хода — колонкой только когда она есть: задание без метки (веб,
+      // форма, поддержка) пишется прежним INSERT и не зависит от миграции 005,
+      // сбой которой старт не роняет. chat_turn_id у него — NULL.
+      const turnId = opts.chatTurnId ?? null;
       const ins = await client.query(
         `INSERT INTO video_jobs (user_id, mode, model, quality, duration_sec, prompt, negative_prompt,
-            source_image_url, tokens_spent, status, target_duration_sec, composed_plan, own_voice)
-         VALUES ($1,$2,$3,'std',8,$4,$5,$6,$7,'pending',$8,$9,$10) RETURNING id`,
-        [userId, mode, model, prompt, dto.negativePrompt ?? null, imgUrlAbsolute, cost, target, JSON.stringify(plan), ownVoice],
+            source_image_url, tokens_spent, status, target_duration_sec, composed_plan, own_voice${turnId ? ', chat_turn_id' : ''})
+         VALUES ($1,$2,$3,'std',8,$4,$5,$6,$7,'pending',$8,$9,$10${turnId ? ',$11' : ''}) RETURNING id`,
+        [
+          userId, mode, model, prompt, dto.negativePrompt ?? null, imgUrlAbsolute, cost, target, JSON.stringify(plan), ownVoice,
+          ...(turnId ? [turnId] : []),
+        ],
       );
       jobId = (ins.rows[0] as any).id as string;
       await client.query('COMMIT');

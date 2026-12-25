@@ -581,8 +581,12 @@ export class ChatToolsService {
    * Права хода (канал и scope=guest) здесь не проверяются — это делает
    * вызывающий: src/mcp/mcp.controller.ts через src/mcp/linkeon-tool-access.ts.
    * Новый прямой вызов executeTool обязан проверить их сам.
+   *
+   * ctx.turn — метка хода из подписи токена инструментов (у веба null). Нужна
+   * только generate_video: задание помечается ходом, и ход Telegram находит
+   * свои ролики по метке (задача 23 плана tg-bot-via-relay).
    */
-  async executeTool(userId: string, name: string, input: any): Promise<ToolResult> {
+  async executeTool(userId: string, name: string, input: any, ctx: { turn?: string | null } = {}): Promise<ToolResult> {
     try {
       if (name === 'calculate_human_design') {
         // Бесплатный расчёт: токены не списываются, userId нужен только
@@ -785,7 +789,7 @@ export class ChatToolsService {
         // Тот же VideoService.createJob, что у формы /webhook/video/jobs, — чтобы
         // и форма, и инструмент чата отрабатывали одинаково.
         const dto = input as CreateVideoJobDto;
-        const r = await this.video.createJob(userId, dto);
+        const r = await this.video.createJob(userId, dto, { chatTurnId: ctx.turn ?? null });
         return {
           ok: true,
           kind: 'video',

@@ -39,13 +39,26 @@ const isScope = (v: unknown): v is LinkeonToolScope => (SCOPES as readonly unkno
 export interface LinkeonToolTokenOpts {
   channel?: LinkeonToolChannel;
   scope?: LinkeonToolScope;
+  /** Метка хода чата (uuid) — см. LinkeonToolClaims.turn. */
+  turn?: string;
 }
 
 export interface LinkeonToolClaims {
   userId: string;
   channel: LinkeonToolChannel;
   scope: LinkeonToolScope;
+  /**
+   * Метка хода, в котором выпущен токен: generate_video пишет её в
+   * video_jobs.chat_turn_id, и ход Telegram находит свои ролики по ней, а не
+   * по владельцу и времени (задача 23 плана tg-bot-via-relay). null — у веба
+   * и у старых токенов.
+   */
+  turn: string | null;
 }
+
+// Формат метки — как TURN_RE в src/products/product-tool.token.ts: ход
+// Telegram кладёт в оба токена одну и ту же метку.
+const TURN_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Сколько живёт токен — один срок для обоих каналов. Токен выпускается только
@@ -79,13 +92,18 @@ export function signLinkeonToolToken(userId: string, opts: LinkeonToolTokenOpts 
   if (channel === 'telegram' && opts.scope == null) {
     throw new Error('Для канала telegram права задаются явно');
   }
+  // Кривая метка при выпуске — ошибка в коде; при разборе она токен не
+  // роняет (см. verify), как у токена продуктов.
+  if (opts.turn !== undefined && !TURN_RE.test(opts.turn)) throw new Error('Метка хода — не uuid');
   const payload: Record<string, string> = { userId, type: LINKEON_TOOL_TOKEN_TYPE };
   if (channel !== 'web') payload.channel = channel;
   if (opts.scope === 'guest') payload.scope = 'guest';
+  // Последним и только при метке: токен без неё побайтно прежний.
+  if (opts.turn !== undefined) payload.turn = opts.turn;
   return jwt.sign(payload, secret(), { expiresIn: TTL_SECONDS });
 }
 
-/** Пользователь, канал и права из подписи — или исключение: звать инструмент нечем. */
+/** Пользователь, канал, права и метка хода из подписи — или исключение: звать инструмент нечем. */
 export function verifyLinkeonToolToken(token: string): LinkeonToolClaims {
   let payload: any;
   try {
@@ -108,5 +126,8 @@ export function verifyLinkeonToolToken(token: string): LinkeonToolClaims {
   if (!isChannel(channel)) throw new Error(`Неизвестный канал в токене: ${String(channel)}`);
   const scope: unknown = payload.scope ?? 'full';
   if (!isScope(scope)) throw new Error(`Неизвестные права в токене: ${String(scope)}`);
-  return { userId, channel, scope };
+  // Кривую метку подписать могли только вручную нашим секретом: токен не
+  // отвергаем, метка просто не найдёт ни одного ролика (как у продуктов).
+  const turn = typeof payload.turn === 'string' && TURN_RE.test(payload.turn) ? payload.turn : null;
+  return { userId, channel, scope, turn };
 }

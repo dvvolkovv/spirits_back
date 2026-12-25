@@ -114,7 +114,9 @@ export class McpController {
       return { content: [{ type: 'text' as const, text: JSON.stringify({ ok: false, error: denial }) }], isError: true };
     }
     this.logger.log(`tools/call ${name} userId=${userId}`);
-    const result: any = await this.tools.executeTool(userId, name, toolArgs);
+    // Метка хода — тоже только из подписи: по ней generate_video помечает
+    // задание, и ход Telegram находит свои ролики (задача 23 плана tg-bot-via-relay).
+    const result: any = await this.tools.executeTool(userId, name, toolArgs, { turn: claims.turn });
     const notified = !!result && result.ok === false && this.reportFailure(userId, String(name), result);
     // Копия, а не правка объекта инструмента: если ответ когда-нибудь закешируют, поля не протекут в чужие вызовы.
     const out = notified ? { ...result, supportNotified: true, supportNote: SUPPORT_NOTE } : result;

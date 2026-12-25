@@ -55,8 +55,9 @@ export function relayFsKey(sessionKey: string): string | undefined {
 }
 
 /**
- * opts — канал и права хода (спека 2026-12-25-tg-bot-via-relay, раздел 3):
- * едут в подписи токена. Без opts — веб и все права, как раньше.
+ * opts — канал и права хода (спека 2026-12-25-tg-bot-via-relay, раздел 3) и
+ * метка хода (turn — по ней generate_video помечает задание видео, задача 23
+ * плана): едут в подписи токена. Без opts — веб, все права и без метки, как раньше.
  */
 export function linkeonRelayFields(userId: string, sessionKey: string, opts: LinkeonToolTokenOpts = {}): LinkeonRelayFields {
   const base = (process.env.BACKEND_URL || 'https://my.linkeon.io').replace(/\/$/, '');
