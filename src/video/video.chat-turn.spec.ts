@@ -76,6 +76,8 @@ describe('VideoService.onModuleInit — миграция 005', () => {
     await svc.onModuleInit();
     svc.onModuleDestroy();
     const sqls = pg.query.mock.calls.map(([sql]) => sql);
+    // Обе на месте — иначе indexOf отдал бы -1, и сравнение порядка прошло бы впустую.
+    expect(sqls).toContain(SQL_004);
     expect(sqls).toContain(SQL_005);
     expect(sqls.indexOf(SQL_005)).toBeGreaterThan(sqls.indexOf(SQL_004));
     expect(sqls.filter((s) => s === SQL_005)).toHaveLength(1);

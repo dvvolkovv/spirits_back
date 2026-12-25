@@ -209,6 +209,46 @@ describe('runChannelTurn', () => {
       expect(r).toMatchObject({ failed: false, text: expect.stringContaining('Готово'), videoJobIds: [] });
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('connection reset'));
     });
+
+    it('ход ищет видео через videoJobsForTurn', async () => {
+      (axios.post as jest.Mock).mockResolvedValue({ data: sseStream([
+        { type: 'delta', text: 'Готово' },
+        { type: 'done', usage: USAGE, turnCostUsd: 0.01 },
+      ]) });
+      const svc = makeService();
+      const lookup = jest.spyOn(svc, 'videoJobsForTurn').mockResolvedValue([JOB]);
+      const r = await svc.runChannelTurn({ ...base, turnId: TURN });
+      expect(lookup).toHaveBeenCalledWith('u1', TURN);
+      expect(r.videoJobIds).toEqual([JOB]);
+    });
+
+    // Обрыв потока до done — runChannelTurn бросает, а ролик, заказанный до
+    // обрыва, оплачен и рендерится. Вызывающий (задача 16) ищет его этим
+    // методом в catch хода по той же метке.
+    describe('videoJobsForTurn — отдельно от хода', () => {
+      it('с меткой — задания по владельцу и метке', async () => {
+        const pg = pgWithJob();
+        await expect(makeService({ pg }).videoJobsForTurn('u1', TURN)).resolves.toEqual([JOB]);
+        const calls = videoCalls(pg);
+        expect(calls).toHaveLength(1);
+        expect(String(calls[0][0])).toMatch(/WHERE user_id = \$1 AND chat_turn_id = \$2\s+ORDER BY created_at/);
+        expect(calls[0][1]).toEqual(['u1', TURN]);
+      });
+
+      it.each([undefined, null, ''])('без метки (%p) — [] без запроса', async (turn) => {
+        const pg = pgWithJob();
+        await expect(makeService({ pg }).videoJobsForTurn('u1', turn as any)).resolves.toEqual([]);
+        expect(pg.query).not.toHaveBeenCalled();
+      });
+
+      it('сбой запроса — [] и предупреждение, не бросает', async () => {
+        const pg = { query: jest.fn(async () => { throw new Error('connection reset'); }) };
+        const svc = makeService({ pg });
+        const warn = jest.spyOn((svc as any).logger, 'warn').mockImplementation(() => undefined);
+        await expect(svc.videoJobsForTurn('u1', TURN)).resolves.toEqual([]);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('connection reset'));
+      });
+    });
   });
 
   it('кириллица на границе кусков потока — без «�»', async () => {
