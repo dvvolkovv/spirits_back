@@ -679,6 +679,25 @@ export class VideoService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
+    // 005 — метка хода чата (chat_turn_id): ход Telegram находит свои ролики по
+    // ней. Таблица живая — lock_timeout внутри файла; сбой старт не роняет и
+    // веб не задевает: задание без метки пишется прежним INSERT, без колонки.
+    // Откажет до списания только generate_video хода с меткой.
+    for (const p of [
+      path.join(__dirname, 'migrations', '005_video_jobs_chat_turn.sql'),
+      path.join(__dirname, '..', '..', 'src', 'video', 'migrations', '005_video_jobs_chat_turn.sql'),
+    ]) {
+      try {
+        if (fs.existsSync(p)) {
+          await this.pg.query(fs.readFileSync(p, 'utf8'));
+          this.logger.log(`video migration 005 applied from ${p}`);
+          break;
+        }
+      } catch (e: any) {
+        this.logger.error(`video migration 005 failed (${p}): ${e.message}`);
+      }
+    }
+
     this.pollTimer = setInterval(
       () => this.tick().catch((e) => this.logger.error(`tick error: ${e.message}`)),
       this.POLL_INTERVAL_MS,
