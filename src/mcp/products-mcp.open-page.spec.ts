@@ -135,10 +135,11 @@ describe('open_page на точке /webhook/mcp/products', () => {
 
     it('веб с областью help — «Неизвестный инструмент»; Telegram, и с help тоже, — страница открывается', async () => {
       const spy = jest.spyOn(openPageModule, 'openPage').mockResolvedValue(PAGE_OK);
-      const { ctrl } = make();
+      const { ctrl, events } = make();
       const b: any = await ctrl.callTool(bearer('web', { scope: 'help' }), { url: 'https://example.com/' }, 'open_page');
       expect(b).toEqual({ ok: false, error: 'Неизвестный инструмент: open_page' });
       expect(spy).not.toHaveBeenCalled();
+      expect(events.track).not.toHaveBeenCalled();
       await ctrl.callTool(bearer('telegram'), { url: 'https://example.com/' }, 'open_page');
       await ctrl.callTool(bearer('telegram', { scope: 'help' }), { url: 'https://example.com/' }, 'open_page');
       expect(spy).toHaveBeenCalledTimes(2);
