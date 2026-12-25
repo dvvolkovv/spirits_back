@@ -46,6 +46,21 @@ describe('markdownToTelegramText', () => {
     expect(markdownToTelegramText('Это *очень важно* для нас.')).toBe('Это очень важно для нас.');
   });
 
+  it('курсив внутри жирного снимается вместе с жирным; *** и жирный курсив — как раньше', () => {
+    expect(markdownToTelegramText('**Важно: *срок* до**')).toBe('Важно: срок до');
+    expect(markdownToTelegramText('***')).toBe('***');
+    expect(markdownToTelegramText('***жирный курсив***')).toBe('жирный курсив');
+  });
+
+  // Адреса разделов кабинета ассистенты дают путём (/profile?open=zoom): в
+  // Telegram путь бот принял бы за команду.
+  it('ссылка с путём — от кабинета, //чужой адрес и прочие схемы — только текст', () => {
+    expect(markdownToTelegramText('[Профиль](/profile?open=zoom)')).toBe('Профиль: https://my.linkeon.io/profile?open=zoom');
+    expect(markdownToTelegramText('[x](//evil.com)')).toBe('x');
+    expect(markdownToTelegramText('[x](javascript:alert(1))')).toBe('x');
+    expect(markdownToTelegramText('[Позвонить](tel:+79000000000)')).toBe('Позвонить');
+  });
+
   it('инлайн-код — как есть, разметка внутри не обрабатывается', () => {
     expect(markdownToTelegramText('`**не жирный**` и `[a](https://x.io)` и `_x_`'))
       .toBe('**не жирный** и [a](https://x.io) и _x_');
@@ -142,6 +157,8 @@ describe('разбор не встаёт на злых строках', () => {
     ['начала метки календаря', '[CALENDAR_PROPOSAL:'.repeat(N / 10)],
     ['начала меток веба', '{{link: x'.repeat(N / 10)],
     ['адрес и открывающие скобки', '![](https://x' + '('.repeat(N)],
+    ['начала ссылок с путём', '[a](/x'.repeat(N / 6)],
+    ['ссылка и открывающие скобки', '[a](javascript:' + '('.repeat(N)],
   ])('%s — быстрее 200 мс', (_name, s) => {
     const t0 = Date.now();
     splitRelayReply(s);
