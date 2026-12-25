@@ -113,6 +113,11 @@ maybe('сбор разговоров недели', () => {
     await tg(mixedGroup, 5001, 'user', 'вопрос владельца');
     await tg(mixedGroup, 6002, 'user', 'посторонний пишет');
     await tg(mixedGroup, 6002, 'user', 'и ещё');
+    // Личка с 2026-12 пишется и в ленту, в ту же сессию, что веб-чат (спека
+    // 2026-12-25-tg-bot-via-relay, 1а): та же реплика, что в tg_bot_messages выше.
+    await pool.query(`INSERT INTO custom_chat_history (session_id, sender_type, agent, content, created_at, channel) VALUES
+      ('79990000001_12', 'human', 12, 'личный вопрос', $1, 'telegram'),
+      ('79990000001_12', 'ai', 12, 'ответ', $1, 'telegram')`, [IN]);
     const t = (await pool.query(`INSERT INTO support_tickets (user_id) VALUES ('79990000001') RETURNING id`)).rows[0].id;
     await pool.query(`INSERT INTO support_messages (ticket_id, sender_type, content, created_at) VALUES ($1, 'user', 'не могу пополнить', $2), ($1, 'ai', 'помогу', $2)`, [t, IN]);
     await pool.query(`INSERT INTO voice_calls (user_id, agent_id, provider, status, transcript, started_at) VALUES
@@ -152,6 +157,12 @@ maybe('сбор разговоров недели', () => {
     expect(tgTexts).not.toContain('посторонний пишет');
     expect(out.signals.thirdPartyGroupsSkipped).toBe(1);
     expect(out.signals.unansweredRuns).toBeGreaterThanOrEqual(1);
+  });
+
+  it('реплика лички в ленте и в tg_bot_messages — один разговор Telegram, без веб-дубля', async () => {
+    const out = await svc.collect(week);
+    const withText = out.conversations.filter((c) => c.turns.some((t) => t.text === 'личный вопрос'));
+    expect(withText.map((c) => c.source)).toEqual(['tg']);
   });
 
   it('свой ассистент — без имени, звонок — расшифровкой, встреча — сигналом', async () => {

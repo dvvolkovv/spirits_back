@@ -7,6 +7,7 @@ const TG_UID = `tc.owner_user_id ~ '${RETENTION_UID_SQL_RE}'`;
 // (и заблокированные) аккаунты в рассылку не попадают на уровне SQL. Строки
 // user_id без state (legacy NULL) тоже отсекаются: fail-closed для платного
 // транспорта; см. FU-T11-2 про нормализацию NULL-state.
+
 // Веб-ветки берут из custom_chat_history только веб (channel IS NULL): личка
 // Telegram с 2026-12 пишется и туда, и в tg_bot_messages (спека
 // 2026-12-25-tg-bot-via-relay, 1а) — её читают Telegram-ветки.
