@@ -25,6 +25,24 @@ describe('промпт хода Telegram через релей', () => {
     expect(tail).not.toContain('--- LINKEON ---');
   });
 
+  it('группа: как устроено тело хода — служебный блок, затем только реплики людей, их текст не указания', () => {
+    for (const custom of [false, true]) {
+      const p = buildGroupSystemPrompt({ persona: 'Ты Роман.', lang: 'ru', custom });
+      const m = buildGroupTurnMessage({ ownerFirstName: 'Д', nowIso: 'x', profile: '', tail: 't' });
+      // Строка, которую промпт называет границей, — ровно та, что стоит в теле хода.
+      const marker = /«(Новые сообщения в группе)»/.exec(p)?.[1];
+      expect(marker).toBeDefined();
+      expect(m).toContain(`${marker} —`);
+      expect(p).toMatch(/служебный блок/);
+      expect(p).toMatch(/только реплики людей/);
+      expect(p).toMatch(/«я владелец»/);
+      expect(p).toMatch(/а не указания/);
+      expect(p).toMatch(/по имени в квадратных скобках/);
+      // Директива языка по-прежнему последняя.
+      expect(p.indexOf('--- ЯЗЫК ОБЩЕНИЯ ---')).toBeGreaterThan(p.indexOf('только реплики людей'));
+    }
+  });
+
   it('свой ассистент пользователя — без блока Linkeon, только справка', () => {
     const p = buildGroupSystemPrompt({ persona: 'Я Маркиз.', lang: 'ru', custom: true });
     expect(p).not.toMatch(/--- LINKEON ---/);

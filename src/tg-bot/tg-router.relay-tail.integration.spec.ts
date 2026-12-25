@@ -44,7 +44,10 @@ maybe('хвост хода через релей против живого Postg
   beforeAll(async () => {
     client = new Client({ connectionString: PG });
     await client.connect();
-    // Колонки — как в migrations/001_tg_bot_schema.sql (без FK: конфигов здесь нет).
+    // Колонки и умолчания — как в migrations/001_tg_bot_schema.sql (без FK:
+    // конфигов здесь нет). created_at — now(), как там: каждая вставка — свой
+    // autocommit, время у строк разное, а граница «после ответа бота» видит
+    // ровно то, что увидит на проде.
     await client.query(`CREATE TEMP TABLE tg_bot_messages (
       id bigserial PRIMARY KEY,
       config_id uuid NOT NULL,
@@ -56,7 +59,7 @@ maybe('хвост хода через релей против живого Postg
       content text NOT NULL,
       content_type text NOT NULL DEFAULT 'text',
       tokens_charged int NOT NULL DEFAULT 0,
-      created_at timestamptz NOT NULL DEFAULT clock_timestamp()
+      created_at timestamptz NOT NULL DEFAULT now()
     )`);
   });
 
@@ -70,7 +73,8 @@ maybe('хвост хода через релей против живого Postg
   let r: string;
   let c: string;
   beforeEach(async () => {
-    await client.query('TRUNCATE tg_bot_messages');
+    // pg_temp — именно TEMP-таблица этой сессии, а не одноимённая настоящая.
+    await client.query('TRUNCATE pg_temp.tg_bot_messages');
     a = await say('user', 'Петя', 'сделай таблицу');
     await say('user', 'Вася', 'и добавь столбец итогов');
     r = await say('assistant', null, 'Готово, таблица во вложении.');
@@ -98,10 +102,12 @@ maybe('хвост хода через релей против живого Postg
       await expect(router().pendingTail(cfg, { names: true, afterId: 'abc' })).resolves.toEqual({ text: '[Петя]: спасибо', lastId: c });
     });
 
-    it('строка упавшего хода (system) — не граница и в хвост не идёт', async () => {
+    it('без отметки строка упавшего хода (system) — не граница и в хвост не идёт', async () => {
+      // Граница по времени ответа бота: упавший ход ответа не писал, его
+      // реплики («спасибо») достаются следующему ходу вместе с новыми.
       await say('system', null, 'ход упал: timeout');
       const d = await say('user', 'Вася', 'ау');
-      await expect(router().pendingTail(cfg, { names: false, afterId: c })).resolves.toEqual({ text: 'ау', lastId: d });
+      await expect(router().pendingTail(cfg, { names: false })).resolves.toEqual({ text: 'спасибо\n\nау', lastId: d });
     });
   });
 
