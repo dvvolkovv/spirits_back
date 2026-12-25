@@ -10,12 +10,22 @@
  * runChannelTurn из video_jobs (ChannelTurnResult.videoJobIds), как веб.
  */
 
-const IMAGE_RE = /!\[[^\]]*\]\((https?:\/\/[^\s)]+)\)/g;
+/*
+ * Регулярки — без квадратичного бэктрекинга: ответ модели разбирается в
+ * процессе API (pm2 — один процесс), и злая строка из сотни тысяч «[» или
+ * пробелов держала бы его секундами. Поэтому текст в скобках не захватывает
+ * «[» (`[^\][]`), адрес — ни «[», ни «]», а разделитель таблицы проверяется по
+ * обрезанной строке без крайних `\s*`.
+ */
+const IMAGE_RE = /!\[[^\][]*\]\((https?:\/\/[^\s()[\]]+)\)/g;
+const LINK_RE = /\[([^\][]+)\]\((https?:\/\/[^\s()[\]]+)\)/g;
 const VIDEO_JOB_RE = /\[VIDEO_JOB:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\]/gi;
 /** Метки, которые веб рисует карточками; их инструменты в Telegram на этапе 1 выключены. */
-const WEB_MARKER_RE = /\[CALENDAR_PROPOSAL:[^\]]*\]/gi;
-const TABLE_RULE_RE = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/;
-const TABLE_ROW_RE = /^\s*\|.*\|\s*$/;
+const WEB_MARKER_RE = /\[CALENDAR_PROPOSAL:[^\][]*\]/gi;
+/** Разделитель таблицы — по строке после trim(). */
+const TABLE_RULE_RE = /^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?$/;
+/** Ответ модели столько не бывает; дальше — только время разбора. */
+const MAX_INPUT = 200_000;
 /**
  * Заглушка инлайн-кода: символы из области частного использования — в тексте
  * модели их нет (на всякий случай вычищаются), а правила разметки их не видят.
@@ -36,15 +46,24 @@ export interface RelayReplyParts {
   images: string[];
 }
 
+/** Длиннее MAX_INPUT — обрезать с «…», не разрезая суррогатную пару. */
+function capInput(s: string): string {
+  if (s.length <= MAX_INPUT) return s;
+  let cut = s.slice(0, MAX_INPUT);
+  const last = cut.charCodeAt(cut.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1);
+  return `${cut}…`;
+}
+
 export function splitRelayReply(raw: string): RelayReplyParts {
   const images: string[] = [];
-  let text = raw.replace(IMAGE_RE, (_m, url: string) => {
+  let text = capInput(raw).replace(IMAGE_RE, (_m, url: string) => {
     if (!images.includes(url)) images.push(url);
     return '';
   });
   text = text.replace(VIDEO_JOB_RE, '');
   text = text.replace(WEB_MARKER_RE, '');
-  return { text: markdownToTelegramText(text), images };
+  return { text: toTelegramText(text), images };
 }
 
 /**
@@ -54,6 +73,10 @@ export function splitRelayReply(raw: string): RelayReplyParts {
  * строки и возвращается в конце как есть: формула `=B2*C2*D2` — не курсив.
  */
 export function markdownToTelegramText(md: string): string {
+  return toTelegramText(capInput(md));
+}
+
+function toTelegramText(md: string): string {
   const out: string[] = [];
   let inFence = false;
   for (const raw of md.replace(/\r\n/g, '\n').replace(CODE_MARKS_RE, '').split('\n')) {
@@ -65,23 +88,23 @@ export function markdownToTelegramText(md: string): string {
       out.push(raw);
       continue;
     }
-    if (TABLE_RULE_RE.test(raw)) continue;
+    if (TABLE_RULE_RE.test(raw.trim())) continue;
     const codes: string[] = [];
     let line = raw.replace(/`([^`]+)`/g, (_m, c: string) => `${CODE_OPEN}${codes.push(c) - 1}${CODE_CLOSE}`);
-    if (TABLE_ROW_RE.test(line)) {
-      line = line.trim().replace(/^\|/, '').replace(/\|$/, '')
-        .split('|').map((c) => c.trim()).filter(Boolean).join(' — ');
+    const trimmed = line.trim();
+    if (trimmed.length > 1 && trimmed.startsWith('|') && trimmed.endsWith('|')) {
+      line = trimmed.slice(1, -1).split('|').map((c) => c.trim()).filter(Boolean).join(' — ');
     }
     line = line.replace(/^\s{0,3}#{1,6}\s+/, '');
     line = line.replace(/^(\s*)[-*+]\s+/, '$1• ');
-    line = line.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_m, t: string, u: string) => (t.trim() === u ? u : `${t}: ${u}`));
+    line = line.replace(LINK_RE, (_m, t: string, u: string) => (t.trim() === u ? u : `${t}: ${u}`));
     line = line.replace(/\*\*([^*]+)\*\*/g, '$1');
     line = line.replace(STAR_ITALIC_RE, '$1$2');
     // Курсив `_…_` — так релей помечает служебные реплики: `_(Ответила запасная
     // модель.)_`. Только на границах слов, чтобы my_plan_v2.xlsx остался целым.
     line = line.replace(/(^|\s)_([^_\n]+?)_(?=$|\s|[.,!?:;)])/g, '$1$2');
     line = line.replace(CODE_SLOT_RE, (_m, i: string) => codes[Number(i)]);
-    out.push(line.replace(/\s+$/, ''));
+    out.push(line.trimEnd());
   }
   return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
