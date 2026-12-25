@@ -25,7 +25,7 @@ import { CABINET_ORIGIN } from '../platform-kb/section-links';
  */
 const URL_BODY = String.raw`(?:[^\s()[\]]|\([^\s()[\]]*\))+`;
 const IMAGE_RE = new RegExp(String.raw`!\[[^\][]*\]\((${URL_BODY})\)`, 'g');
-const LINK_RE = new RegExp(String.raw`\[([^\][]+)\]\((https?:\/\/${URL_BODY})\)`, 'g');
+const LINK_RE = new RegExp(String.raw`\[([^\][]+)\]\((${URL_BODY})\)`, 'g');
 /** Метка веба `{{…}}` (spirits_front src/utils/customMarkdown.tsx). */
 const WEB_TAG_RE = /\{\{([^{}]*)\}\}/g;
 const VIDEO_JOB_RE = /\[VIDEO_JOB:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\]/gi;
@@ -108,7 +108,11 @@ function toTelegramText(md: string): string {
     line = line.replace(/^\s{0,3}#{1,6}\s+/, '');
     line = line.replace(/^(\s*)[-*+]\s+/, '$1• ');
     line = line.replace(WEB_TAG_RE, (_m, inner: string) => webTagText(inner));
-    line = line.replace(LINK_RE, (_m, t: string, u: string) => (t.trim() === u ? u : `${t}: ${u}`));
+    line = line.replace(LINK_RE, (_m, t: string, u: string) => linkText(t, u));
+    // Курсив — до жирного: в `**Важно: *срок* до**` жирное правило не видит
+    // пары из-за звёздочек внутри. И ещё раз после: от `***жирный курсив***`
+    // жирное оставляет `*…*`.
+    line = line.replace(STAR_ITALIC_RE, '$1$2');
     line = line.replace(/\*\*([^*]+)\*\*/g, '$1');
     line = line.replace(STAR_ITALIC_RE, '$1$2');
     // Курсив `_…_` — так релей помечает служебные реплики: `_(Ответила запасная
@@ -118,6 +122,20 @@ function toTelegramText(md: string): string {
     out.push(line.trimEnd());
   }
   return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/**
+ * Ссылка markdown → «текст: адрес». Путь (`/profile?open=zoom` — так
+ * ассистенты дают адреса разделов кабинета) — от кабинета: в Telegram
+ * «/profile» бот принял бы за команду. `//чужой.адрес` и прочие схемы
+ * (`javascript:`, `tel:`) — только текст: адрес не наш и не для простого текста.
+ */
+function linkText(text: string, url: string): string {
+  let abs: string;
+  if (/^https?:\/\//i.test(url)) abs = url;
+  else if (url.startsWith('/') && !url.startsWith('//')) abs = `${CABINET_ORIGIN}${url}`;
+  else return text;
+  return text.trim() === abs ? abs : `${text}: ${abs}`;
 }
 
 /**
