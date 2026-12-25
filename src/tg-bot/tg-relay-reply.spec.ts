@@ -46,9 +46,8 @@ describe('markdownToTelegramText', () => {
     expect(markdownToTelegramText('Это *очень важно* для нас.')).toBe('Это очень важно для нас.');
   });
 
-  it('курсив внутри жирного снимается вместе с жирным; *** и жирный курсив — как раньше', () => {
+  it('курсив внутри жирного снимается вместе с жирным; жирный курсив — как раньше', () => {
     expect(markdownToTelegramText('**Важно: *срок* до**')).toBe('Важно: срок до');
-    expect(markdownToTelegramText('***')).toBe('***');
     expect(markdownToTelegramText('***жирный курсив***')).toBe('жирный курсив');
   });
 
@@ -58,7 +57,24 @@ describe('markdownToTelegramText', () => {
     expect(markdownToTelegramText('[Профиль](/profile?open=zoom)')).toBe('Профиль: https://my.linkeon.io/profile?open=zoom');
     expect(markdownToTelegramText('[x](//evil.com)')).toBe('x');
     expect(markdownToTelegramText('[x](javascript:alert(1))')).toBe('x');
-    expect(markdownToTelegramText('[Позвонить](tel:+79000000000)')).toBe('Позвонить');
+  });
+
+  it('почта и телефон — «текст: адрес» без схемы', () => {
+    expect(markdownToTelegramText('[Позвонить](tel:+79000000000)')).toBe('Позвонить: +79000000000');
+    expect(markdownToTelegramText('[Почта](mailto:help@linkeon.io)')).toBe('Почта: help@linkeon.io');
+    expect(markdownToTelegramText('[help@linkeon.io](mailto:help@linkeon.io)')).toBe('help@linkeon.io');
+  });
+
+  it('строка-разделитель (* * *, - - -, ***, ___) — удаляется', () => {
+    expect(markdownToTelegramText('до\n* * *\nпосле')).toBe('до\nпосле');
+    expect(markdownToTelegramText('до\n- - -\nпосле')).toBe('до\nпосле');
+    expect(markdownToTelegramText('***')).toBe('');
+    expect(markdownToTelegramText('до\n___\nпосле')).toBe('до\nпосле');
+  });
+
+  it('цитата — без ведущего «>», пункт в цитате — пунктом', () => {
+    expect(markdownToTelegramText('> **жирный**\n> - пункт в цитате\n>> вложенная\n>'))
+      .toBe('жирный\n• пункт в цитате\nвложенная');
   });
 
   it('инлайн-код — как есть, разметка внутри не обрабатывается', () => {
@@ -124,9 +140,14 @@ describe('метки веба {{…}}', () => {
     const p = splitRelayReply(
       'Итог звонка.\n{{audio:id=0b8c3f2e-1111-4222-8333-944445555666}}\n' +
       '{{voice_call: id=0b8c3f2e-1111-4222-8333-944445555666}}\n' +
-      'Встреча {{meeting_join: code=ABCDEF title=Планёрка}} {{что-то:новое}}\nдалее',
+      'Встреча {{meeting_join: code=ABCDEF title=Планёрка}} {{audio}}\nдалее',
     );
     expect(p.text).toBe('Итог звонка.\n\nВстреча\nдалее');
+  });
+
+  it('фигурные скобки вне набора меток веба — обычный текст, не трогаем', () => {
+    expect(markdownToTelegramText('Привет, {{name}}! {{что-то:новое}} {{linkage}} {{audiobook: x}}'))
+      .toBe('Привет, {{name}}! {{что-то:новое}} {{linkage}} {{audiobook: x}}');
   });
 });
 
@@ -159,6 +180,9 @@ describe('разбор не встаёт на злых строках', () => {
     ['адрес и открывающие скобки', '![](https://x' + '('.repeat(N)],
     ['начала ссылок с путём', '[a](/x'.repeat(N / 6)],
     ['ссылка и открывающие скобки', '[a](javascript:' + '('.repeat(N)],
+    ['звёздочки через пробел и буква в конце', '* '.repeat(N / 2) + 'x'],
+    ['уголки цитаты', '>'.repeat(N) + 'x'],
+    ['начала меток озвучки', '{{audio'.repeat(N / 7)],
   ])('%s — быстрее 200 мс', (_name, s) => {
     const t0 = Date.now();
     splitRelayReply(s);
