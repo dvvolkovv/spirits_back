@@ -427,6 +427,12 @@ export interface ChannelTurnResult {
   usd: number;
   /** Файлы хода: адрес — копия в нашем хранилище, а если копия не вышла — релей. */
   files: Array<{ name: string; url: string }>;
+  /**
+   * Задания видео, созданные за ход (video_jobs владельца с начала хода), —
+   * их доставляет очередь бота. Меткам [VIDEO_JOB:…] в тексте не верим.
+   * Пусто у упавшего хода.
+   */
+  videoJobIds: string[];
   durationMs: number;
 }
 
@@ -3618,6 +3624,7 @@ ${LanguageService.buildDirective(userLanguage)}`;
    * CHANNEL_TURN_DEADLINE_MS), поток без done (no_done), done.failed (его
    * failReason), отказ CLI текстом (cli_fatal_text — текст не отдаётся).
    * Частичного списания, как у веба (partial-billing.ts), здесь нет.
+   * Видео удачного хода — videoJobIds из video_jobs, как у веба.
    *
    * Сессия занята запросом к релею, а у общего разговора ещё и ходом кабинета
    * этой пары, — RelaySessionBusyError без вызова релея: иначе релей
@@ -3749,6 +3756,7 @@ ${LanguageService.buildDirective(userLanguage)}`;
           tokens: 0,
           usd: 0,
           files: [],
+          videoJobIds: [],
           durationMs: Date.now() - startedAt,
         };
       }
@@ -3775,6 +3783,25 @@ ${LanguageService.buildDirective(userLanguage)}`;
         });
       }
 
+      // Видео хода — тем же запросом, что веб (streamUniversalAgent, блок
+      // «Detect video jobs created during this stream», ~стр. 3170 этого
+      // файла): задания пользователя с начала хода. Метки [VIDEO_JOB:…] из
+      // текста не годятся: generate_video запрещает модели их писать, а
+      // скопированную из общей с вебом истории метку бот прислал бы старым
+      // роликом. Сбой запроса ход не портит — видео без доставки, как у веба.
+      let videoJobIds: string[] = [];
+      try {
+        const jobs = await this.pg.query(
+          `SELECT id FROM video_jobs
+           WHERE user_id = $1 AND created_at >= $2::timestamptz
+           ORDER BY created_at ASC`,
+          [p.userId, new Date(startedAt).toISOString()],
+        );
+        videoJobIds = jobs.rows.map((r: any) => String(r.id));
+      } catch (e: any) {
+        this.logger.warn(`channel turn video jobs lookup failed: ${e?.message}`);
+      }
+
       const turnCost = new RelayTurnCost();
       for (const ev of collector.dones) turnCost.add(ev);
       const charge = capFallbackCharge(
@@ -3791,6 +3818,7 @@ ${LanguageService.buildDirective(userLanguage)}`;
         tokens: charge.tokens,
         usd: charge.usd,
         files,
+        videoJobIds,
         durationMs: Date.now() - startedAt,
       };
     } finally {

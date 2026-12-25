@@ -2,11 +2,16 @@
  * Ответ ассистента релея → то, что уходит в Telegram (спека
  * 2026-12-25-tg-bot-via-relay-design.md, раздел 2). Промпт релея написан под
  * веб: разметка, картинки `![](адрес)`, метки `[VIDEO_JOB:…]`. Бот шлёт
- * простой текст, картинки — фото, видео — через свою очередь доставки.
+ * простой текст, картинки — фото.
+ *
+ * Метки видео только вырезаются: generate_video запрещает модели их писать,
+ * и в тексте они бывают, только когда модель копирует их из общей с вебом
+ * истории лички, — бот прислал бы старый ролик ещё раз. Видео хода берёт
+ * runChannelTurn из video_jobs (ChannelTurnResult.videoJobIds), как веб.
  */
 
 const IMAGE_RE = /!\[[^\]]*\]\((https?:\/\/[^\s)]+)\)/g;
-const VIDEO_JOB_RE = /\[VIDEO_JOB:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\]/gi;
+const VIDEO_JOB_RE = /\[VIDEO_JOB:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\]/gi;
 /** Метки, которые веб рисует карточками; их инструменты в Telegram на этапе 1 выключены. */
 const WEB_MARKER_RE = /\[CALENDAR_PROPOSAL:[^\]]*\]/gi;
 const TABLE_RULE_RE = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/;
@@ -15,23 +20,17 @@ const TABLE_ROW_RE = /^\s*\|.*\|\s*$/;
 export interface RelayReplyParts {
   text: string;
   images: string[];
-  videoJobIds: string[];
 }
 
 export function splitRelayReply(raw: string): RelayReplyParts {
   const images: string[] = [];
-  const videoJobIds: string[] = [];
   let text = raw.replace(IMAGE_RE, (_m, url: string) => {
     if (!images.includes(url)) images.push(url);
     return '';
   });
-  text = text.replace(VIDEO_JOB_RE, (_m, id: string) => {
-    const v = id.toLowerCase();
-    if (!videoJobIds.includes(v)) videoJobIds.push(v);
-    return '';
-  });
+  text = text.replace(VIDEO_JOB_RE, '');
   text = text.replace(WEB_MARKER_RE, '');
-  return { text: markdownToTelegramText(text), images, videoJobIds };
+  return { text: markdownToTelegramText(text), images };
 }
 
 /**
