@@ -3895,6 +3895,31 @@ ${LanguageService.buildDirective(userLanguage)}`;
   }
 
   /**
+   * Строка ленты веб-чата из другого канала. Личка Telegram-бота — тот же
+   * разговор, что и веб (спека 2026-12-25-tg-bot-via-relay, раздел 1а):
+   * сессия пары та же, `channel` отличает строки в ленте и в сводках.
+   * Отдельно от saveUserMessageRow/saveAssistantMessageRow: их SQL и позиции
+   * параметров сверяют существующие спеки. Gate на живой аккаунт — тот же
+   * (Task 11), userId — последним параметром.
+   */
+  async saveChannelRow(
+    userId: string,
+    assistantId: string,
+    role: 'human' | 'ai',
+    content: string,
+    channel: 'telegram',
+    tokensUsed = 0,
+  ): Promise<void> {
+    const agentNum = /^\d+$/.test(assistantId) ? parseInt(assistantId, 10) : null;
+    await this.pg.query(
+      `INSERT INTO custom_chat_history (session_id, sender_type, agent, content, message_type, tokens_used, channel)
+       SELECT $1, $2, $3, $4, 'text', $5, $6
+       WHERE EXISTS (SELECT 1 FROM user_id u WHERE u.internal_id = $7 AND u.state = 'active')`,
+      [`${userId}_${assistantId}`, role, agentNum, content, tokensUsed, channel, userId],
+    );
+  }
+
+  /**
    * Сколько Linkeon-токенов списать за ход SDK-пути.
    *
    * Источники по убыванию точности:
@@ -4366,7 +4391,7 @@ ${LanguageService.buildDirective(userLanguage)}`;
   async getChatHistory(userId: string, assistantId: string, limit = 30, offset = 0): Promise<{ messages: any[]; hasMore: boolean }> {
     const sessionId = `${userId}_${assistantId}`;
     const res = await this.pg.query(
-      `SELECT id, sender_type, content, created_at, tokens_used FROM custom_chat_history
+      `SELECT id, sender_type, content, created_at, tokens_used, channel FROM custom_chat_history
        WHERE session_id = $1
        ORDER BY created_at DESC LIMIT $2 OFFSET $3`,
       [sessionId, limit + 1, offset],
@@ -4379,6 +4404,10 @@ ${LanguageService.buildDirective(userLanguage)}`;
       content: r.content,
       timestamp: r.created_at,
       tokensUsed: r.tokens_used || 0,
+      // Пометка «из Telegram» в ленте (спека 2026-12-25-tg-bot-via-relay, 1а).
+      // У веб-строк поля нет вовсе, а не `channel: null`: для них ответ прежний
+      // байт в байт, и фронт с бэком выкатываются в любом порядке (там же).
+      ...(r.channel ? { channel: r.channel } : {}),
     }));
     return { messages, hasMore };
   }
