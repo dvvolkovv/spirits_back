@@ -85,3 +85,32 @@ describe('relayHistoryText', () => {
     expect(relayHistoryText(p, [{ name: 'plan.xlsx' }])).toBe('Готово\n🖼 https://a/1.png\n📎 plan.xlsx');
   });
 });
+
+// Бэктрекинг регулярок на злом ответе модели держал бы весь API: pm2 — один
+// процесс. Замеры ревьюера: 32 000 «[» — 344 мс, рост квадратичный.
+describe('разбор не встаёт на злых строках', () => {
+  const N = 100_000;
+  it.each([
+    ['пробелы и буква в конце', ' '.repeat(N) + 'x'],
+    ['буква, пробелы, буква', 'a' + ' '.repeat(N) + 'b'],
+    ['разделитель таблицы и пробелы', '---' + ' '.repeat(N) + 'x'],
+    ['открывающие скобки', '['.repeat(N)],
+    ['начала картинок', '!['.repeat(N)],
+    ['начала ссылок', '[a](https://x'.repeat(N / 10)],
+    ['начала метки календаря', '[CALENDAR_PROPOSAL:'.repeat(N / 10)],
+  ])('%s — быстрее 200 мс', (_name, s) => {
+    const t0 = Date.now();
+    splitRelayReply(s);
+    markdownToTelegramText(s);
+    expect(Date.now() - t0).toBeLessThan(200);
+  });
+
+  it('вход длиннее 200 000 знаков обрезается с «…»', () => {
+    const t = markdownToTelegramText('a'.repeat(250_000));
+    expect(t).toHaveLength(200_001);
+    expect(t.endsWith('a…')).toBe(true);
+    const p = splitRelayReply('b'.repeat(250_000));
+    expect(p.text).toHaveLength(200_001);
+    expect(p.text.endsWith('b…')).toBe(true);
+  });
+});
