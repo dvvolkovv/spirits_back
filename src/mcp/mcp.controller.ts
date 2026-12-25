@@ -19,10 +19,11 @@ import {
 import { CHAT_TOOLS, ChatToolsService } from '../chat/chat-tools';
 import { ChatService } from '../chat/chat.service';
 import { ProblemReportService, SUPPORT_NOTE } from '../problem-report/problem-report.service';
-import { verifyLinkeonToolToken } from './linkeon-tool.token';
+import { LinkeonToolClaims, verifyLinkeonToolToken } from './linkeon-tool.token';
+import { linkeonToolDenial } from './linkeon-tool-access';
 
 /** Кто зовёт инструмент: релей с токеном хода (linkeon-tool.token.ts), пользователь из подписи. */
-export type McpCaller = { userId: string };
+export type McpCaller = LinkeonToolClaims;
 
 /**
  * Инструменты Linkeon для ассистентов релея (mcp__linkeon__*). Спека:
@@ -55,18 +56,19 @@ export class McpController {
     const raw = (authHeader || '').replace(/^Bearer\s+/i, '').trim();
     if (!raw) throw new UnauthorizedException('Нет токена');
     try {
-      return { userId: verifyLinkeonToolToken(raw).userId };
+      return verifyLinkeonToolToken(raw);
     } catch (e: any) {
       throw new UnauthorizedException(`Токен не принят: ${e?.message}`);
     }
   }
 
   /**
-   * tools/list: схемы инструментов как есть — пользователь в подписи токена,
-   * аргумента userId нет. Вынесено из makeServer ради проверяемости.
+   * tools/list: схемы инструментов, доступных этому ходу (linkeon-tool-access.ts) —
+   * пользователь и права в подписи токена, аргумента userId нет. Вынесено из
+   * makeServer ради проверяемости. Без claims — полный список веба.
    */
-  listTools() {
-    return CHAT_TOOLS.map((t) => {
+  listTools(claims: Pick<LinkeonToolClaims, 'channel' | 'scope'> = { channel: 'web', scope: 'full' }) {
+    return CHAT_TOOLS.filter((t) => linkeonToolDenial(t.name, claims) === null).map((t) => {
       const schema: any = t.input_schema ?? {};
       const properties: Record<string, any> = { ...(schema.properties ?? {}) };
       const required: string[] = [...(schema.required ?? [])];
@@ -75,14 +77,14 @@ export class McpController {
   }
 
   private makeServer(authHeader?: string): Server {
-    // Только проверка токена: без него — 401 до того, как поднимется сервер.
+    // Проверка токена и права хода: без токена — 401 до того, как поднимется сервер.
     // Пользователь отсюда не нужен — callTool разбирает токен на каждый вызов.
-    this.caller(authHeader);
+    const claims = this.caller(authHeader);
     const server = new Server(
       { name: 'linkeon-mcp', version: '1.0.0' },
       { capabilities: { tools: {} } },
     );
-    server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: this.listTools() }));
+    server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: this.listTools(claims) }));
     server.setRequestHandler(CallToolRequestSchema, async (req: any) => {
       const { name, arguments: args } = req.params ?? {};
       return this.callTool(authHeader, name, args);
@@ -95,7 +97,8 @@ export class McpController {
    * Вынесено из makeServer ради проверяемости — как в products-mcp.controller.ts.
    */
   async callTool(authHeader: string | undefined, name: string, args: any) {
-    const { userId } = this.caller(authHeader);
+    const claims = this.caller(authHeader);
+    const { userId } = claims;
     // userId из аргументов выбрасывается ЯВНО (как в products-mcp.controller.ts):
     // пользователь — только из подписи, поле модели не значит ничего.
     const { userId: argUserId, ...toolArgs } = args ?? {};
@@ -103,6 +106,13 @@ export class McpController {
     // ещё пишет userId в аргумент, но какой именно — не нужно и незачем
     // печатать (ни пользователя из подписи, ни чужого userId из аргумента).
     if (argUserId) this.logger.warn(`mcp: userId в аргументах проигнорирован, tool=${String(name).slice(0, 64)}`);
+    // Права хода (спека 2026-12-25-tg-bot-via-relay, раздел 3): отказ — модели,
+    // а не в поддержку: это не сбой инструмента.
+    const denial = linkeonToolDenial(String(name), claims);
+    if (denial) {
+      this.logger.log(`tools/call ${name} отклонён: channel=${claims.channel} scope=${claims.scope}`);
+      return { content: [{ type: 'text' as const, text: JSON.stringify({ ok: false, error: denial }) }], isError: true };
+    }
     this.logger.log(`tools/call ${name} userId=${userId}`);
     const result: any = await this.tools.executeTool(userId, name, toolArgs);
     const notified = !!result && result.ok === false && this.reportFailure(userId, String(name), result);
