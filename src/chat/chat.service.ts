@@ -387,7 +387,9 @@ export interface ChannelTurnParams {
   /**
    * Общий с вебом разговор (личка): ход встаёт в учёт кабинета этой пары
    * (activeTurns) — открытая вкладка показывает «ассистент работает» и
-   * придерживает новое сообщение, а не обрывает ход.
+   * придерживает новое сообщение, а не обрывает ход. id в форме веб-чата —
+   * число строкой или `custom:<id>`, не имя ассистента: иначе ключ кабинета
+   * `${userId}_${assistantId}` не совпадёт с вебовским.
    */
   conversationAssistantId?: string;
   systemPrompt: string;
@@ -421,6 +423,7 @@ export interface ChannelTurnResult {
   failReason?: string;
   /** Стоимость хода в токенах — та же формула, что у веб-хода. 0 у упавшего хода. */
   tokens: number;
+  /** Сколько долларов легло в основу списания (SdkCharge.usd). 0 у упавшего хода. */
   usd: number;
   /** Файлы хода: адрес — копия в нашем хранилище, а если копия не вышла — релей. */
   files: Array<{ name: string; url: string }>;
@@ -3609,12 +3612,18 @@ ${LanguageService.buildDirective(userLanguage)}`;
    * это стоимость всей сессии, инцидент 14.10.2026).
    *
    * Списания здесь нет: у бота платит владелец через TgBillingService, и
-   * токены считает вызывающий из `tokens`. Упавший ход (failed) — tokens 0.
+   * токены считает вызывающий из `tokens`. Упавший ход (failed) — tokens 0,
+   * файлы не копируются: у бота он не доставляется. Причины: шлагбаум выката
+   * (relay_draining, relay_superseded), дедлайн хода (deadline,
+   * CHANNEL_TURN_DEADLINE_MS), поток без done (no_done), done.failed (его
+   * failReason), отказ CLI текстом (cli_fatal_text — текст не отдаётся).
+   * Частичного списания, как у веба (partial-billing.ts), здесь нет.
    *
    * Сессия занята запросом к релею, а у общего разговора ещё и ходом кабинета
    * этой пары, — RelaySessionBusyError без вызова релея: иначе релей
-   * пре-эмптил бы идущий ход (activeChildren). Сбой запроса или потока, кроме
-   * шлагбаума выката, — бросок; метки хода снимаются и тогда.
+   * пре-эмптил бы идущий ход (activeChildren). Сбой запроса или потока до
+   * done — бросок Error с одним видом ошибки (без секрета релея и токенов
+   * формы); сбой потока после done ход не портит. Метки хода снимаются всегда.
    */
   async runChannelTurn(p: ChannelTurnParams): Promise<ChannelTurnResult> {
     const startedAt = Date.now();
