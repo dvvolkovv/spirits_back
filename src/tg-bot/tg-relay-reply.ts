@@ -16,6 +16,20 @@ const VIDEO_JOB_RE = /\[VIDEO_JOB:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4
 const WEB_MARKER_RE = /\[CALENDAR_PROPOSAL:[^\]]*\]/gi;
 const TABLE_RULE_RE = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/;
 const TABLE_ROW_RE = /^\s*\|.*\|\s*$/;
+/**
+ * Заглушка инлайн-кода: символы из области частного использования — в тексте
+ * модели их нет (на всякий случай вычищаются), а правила разметки их не видят.
+ */
+const CODE_OPEN = String.fromCharCode(0xe000);
+const CODE_CLOSE = String.fromCharCode(0xe001);
+const CODE_MARKS_RE = new RegExp(`[${CODE_OPEN}${CODE_CLOSE}]`, 'g');
+const CODE_SLOT_RE = new RegExp(`${CODE_OPEN}(\\d+)${CODE_CLOSE}`, 'g');
+/**
+ * Курсив звёздочками: снаружи — не звёздочка, не буква и не цифра, внутри —
+ * без звёздочек и без пробела по краям. Иначе `2*3*4` и `*.xlsx и *.csv`
+ * теряли звёздочки.
+ */
+const STAR_ITALIC_RE = /(^|[^*\p{L}\p{N}])\*(?=\S)([^*]*?[^*\s])\*(?![*\p{L}\p{N}])/gu;
 
 export interface RelayReplyParts {
   text: string;
@@ -36,12 +50,13 @@ export function splitRelayReply(raw: string): RelayReplyParts {
 /**
  * Markdown веба → простой текст. Бот шлёт без parse_mode: значки разметки
  * остались бы в сообщении как есть. Подчёркивания внутри слов не трогаем — они
- * бывают в именах файлов и адресах.
+ * бывают в именах файлов и адресах. Инлайн-код уходит в заглушки до разбора
+ * строки и возвращается в конце как есть: формула `=B2*C2*D2` — не курсив.
  */
 export function markdownToTelegramText(md: string): string {
   const out: string[] = [];
   let inFence = false;
-  for (const raw of md.replace(/\r\n/g, '\n').split('\n')) {
+  for (const raw of md.replace(/\r\n/g, '\n').replace(CODE_MARKS_RE, '').split('\n')) {
     if (/^\s*```/.test(raw)) {
       inFence = !inFence;
       continue;
@@ -51,7 +66,8 @@ export function markdownToTelegramText(md: string): string {
       continue;
     }
     if (TABLE_RULE_RE.test(raw)) continue;
-    let line = raw;
+    const codes: string[] = [];
+    let line = raw.replace(/`([^`]+)`/g, (_m, c: string) => `${CODE_OPEN}${codes.push(c) - 1}${CODE_CLOSE}`);
     if (TABLE_ROW_RE.test(line)) {
       line = line.trim().replace(/^\|/, '').replace(/\|$/, '')
         .split('|').map((c) => c.trim()).filter(Boolean).join(' — ');
@@ -60,11 +76,11 @@ export function markdownToTelegramText(md: string): string {
     line = line.replace(/^(\s*)[-*+]\s+/, '$1• ');
     line = line.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_m, t: string, u: string) => (t.trim() === u ? u : `${t}: ${u}`));
     line = line.replace(/\*\*([^*]+)\*\*/g, '$1');
-    line = line.replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1$2');
+    line = line.replace(STAR_ITALIC_RE, '$1$2');
     // Курсив `_…_` — так релей помечает служебные реплики: `_(Ответила запасная
     // модель.)_`. Только на границах слов, чтобы my_plan_v2.xlsx остался целым.
     line = line.replace(/(^|\s)_([^_\n]+?)_(?=$|\s|[.,!?:;)])/g, '$1$2');
-    line = line.replace(/`([^`]+)`/g, '$1');
+    line = line.replace(CODE_SLOT_RE, (_m, i: string) => codes[Number(i)]);
     out.push(line.replace(/\s+$/, ''));
   }
   return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
