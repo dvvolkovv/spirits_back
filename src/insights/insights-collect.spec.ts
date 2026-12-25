@@ -42,7 +42,8 @@ const SCHEMA = `
 DROP TABLE IF EXISTS custom_chat_history, ai_profiles_consolidated, user_id, agents, tg_bot_configs,
   tg_bot_messages, tg_user_identities, support_tickets, support_messages, voice_calls, events CASCADE;
 CREATE TABLE custom_chat_history (id serial PRIMARY KEY, session_id text NOT NULL, sender_type text NOT NULL,
-  agent int, content text NOT NULL, created_at timestamptz NOT NULL, message_type text NOT NULL DEFAULT 'text');
+  agent int, content text NOT NULL, created_at timestamptz NOT NULL, message_type text NOT NULL DEFAULT 'text',
+  channel varchar(16));
 CREATE TABLE ai_profiles_consolidated (user_id text PRIMARY KEY, email text, isadmin boolean DEFAULT false, profile_data jsonb DEFAULT '{}');
 CREATE TABLE user_id (internal_id text PRIMARY KEY, state text);
 CREATE TABLE agents (id int PRIMARY KEY, name text, display_name text);
