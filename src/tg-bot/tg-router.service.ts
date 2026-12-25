@@ -30,13 +30,36 @@ const CUSTOM_AGENT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9
 
 const PG_BIGINT_MAX = BigInt('9223372036854775807');
 
+/** Сколько реплик в хвосте хода через релей и предел его длины в знаках. */
+const TAIL_ROWS = 20;
+const TAIL_MAX_CHARS = 12_000;
+
 /**
- * Отметка хвоста хода через релей — id строки tg_bot_messages (bigserial; из pg
- * приходит строкой). Всё, кроме целого без знака в пределах bigint, — как нет
- * отметки: в базу такое не шлём, $2::bigint уронил бы запрос и с ним ход.
+ * Имя автора реплики в хвосте группы. Скобки и переводы строк вырезаются: имя
+ * в Telegram человек ставит себе сам, и «Вася]: …\n[Петя» иначе нарисовало бы
+ * в хвосте чужую реплику.
  */
-function tailMark(v: string | null | undefined): string | null {
-  return typeof v === 'string' && /^\d{1,19}$/.test(v) && BigInt(v) <= PG_BIGINT_MAX ? v : null;
+function tailAuthor(name: unknown): string {
+  return String(name ?? '').replace(/[\[\]]/g, '').replace(/\s+/g, ' ').trim() || 'user';
+}
+
+/**
+ * Длинный хвост — целыми строками с начала: свежие реплики важнее старых, а
+ * половинка строки читалась бы как отдельная реплика. Строка длиннее предела
+ * одна — остаётся её конец.
+ */
+function cutTail(text: string): { text: string; cut: boolean } {
+  if (text.length <= TAIL_MAX_CHARS) return { text, cut: false };
+  const lines = text.split('\n');
+  let len = text.length;
+  let start = 0;
+  while (start < lines.length - 1 && len > TAIL_MAX_CHARS) {
+    len -= lines[start].length + 1;
+    start++;
+  }
+  while (start < lines.length - 1 && lines[start] === '') start++;
+  const rest = lines.slice(start).join('\n');
+  return { text: rest.length > TAIL_MAX_CHARS ? rest.slice(-TAIL_MAX_CHARS) : rest, cut: true };
 }
 
 /**
@@ -463,6 +486,11 @@ ${recent}
       const agent = await this.agents.getAgentByName(preferred);
       if (agent) return { id: String(agent.id), systemPrompt: agent.system_prompt };
     }
+    if (preferred) {
+      this.logger.warn(
+        `preferred_agent "${preferred.slice(0, 80)}" владельца ${cfg.owner_user_id} не найден — личка через релей идёт к дефолтному ассистенту`,
+      );
+    }
     return { id: DEFAULT_AGENT_ID, systemPrompt: null };
   }
 
@@ -506,6 +534,24 @@ ${recent}
   }
 
   /**
+   * Отметка хвоста хода через релей — id строки tg_bot_messages (bigserial; из
+   * pg приходит строкой, из JSONB настроек может прийти числом). Всё, кроме
+   * целого без знака в пределах bigint, — как нет отметки: в базу такое не шлём,
+   * $2::bigint уронил бы запрос и с ним ход. Непустая отвергнутая — в лог.
+   */
+  private tailMark(v: string | number | null | undefined, cfg: TgBotConfigRow, what: string): string | null {
+    if (v === null || v === undefined || v === '') return null;
+    const mark =
+      typeof v === 'number'
+        ? Number.isSafeInteger(v) && v >= 0 ? String(v) : null
+        : typeof v === 'string' && /^\d{1,19}$/.test(v) && BigInt(v) <= PG_BIGINT_MAX ? v : null;
+    if (mark === null) {
+      this.logger.warn(`config ${cfg.id}: отметка хвоста ${what} отвергнута, ход без неё: ${String(v).slice(0, 40)}`);
+    }
+    return mark;
+  }
+
+  /**
    * Реплики людей, на которые отвечает ход через релей. У релея своя сессия:
    * чего нет в хвосте, того он не видел — реплик группы между ходами, на которые
    * бот не отвечал (strict, smart), и реплик, пришедших, ПОКА шёл прошлый ход
@@ -518,22 +564,31 @@ ${recent}
    * конфига) или она кривая — граница прежняя: после последнего ответа бота
    * (строка 'system' упавшего хода — не граница); реплики «во время хода» так
    * теряются, поэтому это только для первого хода.
+   * Честное ограничение отметки: id из bigserial выдаётся при INSERT, а видна
+   * строка становится после коммита, так что теоретически реплика с меньшим id
+   * может проявиться уже после того, как отметка ушла дальше. Окно — миллисекунды
+   * одиночного autocommit в persistUserMessage.
    *
    * lastId — id самой новой реплики, попавшей в хвост (строкой: bigint из pg),
-   * будущая отметка. Новых реплик нет — { text: '', lastId: null }.
-   * names — «[Имя]: текст» для группы, просто текст для лички.
+   * будущая отметка. Новых реплик нет — { text: '', lastId: null }. Больше
+   * TAIL_ROWS — первой строкой пометка о пропуске (узнаём по лишней строке
+   * выборки, в хвост она не идёт).
+   * names — группа: «[Имя]: текст», продолжение реплики — с отступом, чтобы её
+   * строка не выдала себя за служебную или за чужую реплику. Без names (личка) —
+   * просто текст.
    */
   async pendingTail(
     cfg: TgBotConfigRow,
-    opts: { names: boolean; afterId?: string | null },
+    opts: { names: boolean; afterId?: string | number | null },
   ): Promise<{ text: string; lastId: string | null }> {
-    const afterId = tailMark(opts.afterId);
+    const afterId = this.tailMark(opts.afterId, cfg, 'afterId');
+    // Порядок — по индексу idx_tg_bot_messages_config (config_id, created_at DESC).
     const r = afterId
       ? await this.pg.query(
           `SELECT id, tg_user_name, content FROM tg_bot_messages
             WHERE config_id = $1 AND role = 'user' AND id > $2::bigint
-            ORDER BY id DESC
-            LIMIT 20`,
+            ORDER BY created_at DESC, id DESC
+            LIMIT ${TAIL_ROWS + 1}`,
           [cfg.id, afterId],
         )
       : await this.pg.query(
@@ -543,21 +598,26 @@ ${recent}
                 (SELECT max(created_at) FROM tg_bot_messages WHERE config_id = $1 AND role = 'assistant'),
                 '-infinity'::timestamptz)
             ORDER BY created_at DESC, id DESC
-            LIMIT 20`,
+            LIMIT ${TAIL_ROWS + 1}`,
           [cfg.id],
         );
     if (!r.rows.length) return { text: '', lastId: null };
-    // Самая большая id, а не первая строка: без отметки порядок — по времени,
-    // и при равном created_at отметка не должна оставить позади уже поданное.
-    const lastId = r.rows
-      .map((row: any) => String(row.id))
+    const skipped = r.rows.length > TAIL_ROWS;
+    const rows: any[] = r.rows.slice(0, TAIL_ROWS);
+    // Самая большая id, а не первая строка: порядок — по времени, и при равном
+    // created_at отметка не должна оставить позади уже поданное.
+    const lastId = rows
+      .map((row) => String(row.id))
       .reduce((max: string, id: string) => (BigInt(id) > BigInt(max) ? id : max));
-    // Копия, а не reverse() на месте: rows не наш массив.
-    const lines = [...r.rows].reverse().map((row: any) =>
-      opts.names ? `[${row.tg_user_name || 'user'}]: ${row.content ?? ''}` : String(row.content ?? ''),
+    // rows — своя копия (slice), разворот на месте её и только её.
+    const lines = rows.reverse().map((row) =>
+      opts.names
+        ? `[${tailAuthor(row.tg_user_name)}]: ${String(row.content ?? '').replace(/\r\n?|[\n\u2028\u2029]/g, '\n  ')}`
+        : String(row.content ?? ''),
     );
-    const text = lines.join('\n\n');
-    return { text: text.length > 12_000 ? `…\n${text.slice(-12_000)}` : text, lastId };
+    const { text, cut } = cutTail(lines.join('\n\n'));
+    const note = skipped ? '(пропущено более ранних реплик)' : cut ? '…' : null;
+    return { text: note ? `${note}\n${text}` : text, lastId };
   }
 
   /**
@@ -574,8 +634,8 @@ ${recent}
    * Не relayHistoryText: так в tg-relay-reply.ts называется строка ответа для
    * tg_bot_messages — другое.
    */
-  async relayColdHistory(cfg: TgBotConfigRow, opts: { upToId?: string | null } = {}): Promise<string> {
-    const upToId = tailMark(opts.upToId);
+  async relayColdHistory(cfg: TgBotConfigRow, opts: { upToId?: string | number | null } = {}): Promise<string> {
+    const upToId = this.tailMark(opts.upToId, cfg, 'upToId');
     const history = await this.loadHistory(cfg.id, upToId);
     let end = history.length;
     if (!upToId) while (end > 0 && history[end - 1].role !== 'assistant') end--;
@@ -670,7 +730,8 @@ ${recent}
   private async loadHistory(
     configId: string,
     // Отметка хвоста хода через релей (relayColdHistory): реплики людей — до неё
-    // включительно, ответы бота — все. Уже проверена tailMark.
+    // включительно, ответы бота — все. Уже проверена tailMark. Порядок — по
+    // индексу idx_tg_bot_messages_config, как без отметки.
     upToId?: string | null,
   ): Promise<Array<{ role: 'user' | 'assistant'; content: string; tgUserId: string | null }>> {
     const r = upToId
@@ -679,7 +740,7 @@ ${recent}
              FROM tg_bot_messages
             WHERE config_id = $1 AND role IN ('user','assistant')
               AND (id <= $2::bigint OR role = 'assistant')
-            ORDER BY id DESC
+            ORDER BY created_at DESC, id DESC
             LIMIT 20`,
           [configId, upToId],
         )
