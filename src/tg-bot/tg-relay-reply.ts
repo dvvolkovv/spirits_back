@@ -26,8 +26,16 @@ import { CABINET_ORIGIN } from '../platform-kb/section-links';
 const URL_BODY = String.raw`(?:[^\s()[\]]|\([^\s()[\]]*\))+`;
 const IMAGE_RE = new RegExp(String.raw`!\[[^\][]*\]\((${URL_BODY})\)`, 'g');
 const LINK_RE = new RegExp(String.raw`\[([^\][]+)\]\((${URL_BODY})\)`, 'g');
-/** Метка веба `{{…}}` (spirits_front src/utils/customMarkdown.tsx). */
-const WEB_TAG_RE = /\{\{([^{}]*)\}\}/g;
+/**
+ * Метка веба `{{слово:…}}` или `{{слово}}` — только из набора кабинета
+ * (spirits_front src/utils/customMarkdown.tsx). `{{name}}` в обычном тексте —
+ * шаблон, а не метка, его не трогаем.
+ */
+const WEB_TAG_RE = /\{\{\s*(audio|button|link|meeting_join|voice_call)\s*(?::([^{}]*))?\}\}/gi;
+/** Строка-разделитель целиком: `***`, `* * *`, `- - -`, `___` — по строке после trim(). */
+const HR_RE = /^([-*_])(?:\s*\1){2,}$/;
+/** Ведущие `>` цитаты, в том числе вложенной. */
+const QUOTE_RE = /^\s{0,3}(?:>\s?)+/;
 const VIDEO_JOB_RE = /\[VIDEO_JOB:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\]/gi;
 /** Метки, которые веб рисует карточками; их инструменты в Telegram на этапе 1 выключены. */
 const WEB_MARKER_RE = /\[CALENDAR_PROPOSAL:[^\][]*\]/gi;
@@ -88,16 +96,18 @@ export function markdownToTelegramText(md: string): string {
 function toTelegramText(md: string): string {
   const out: string[] = [];
   let inFence = false;
-  for (const raw of md.replace(/\r\n/g, '\n').replace(CODE_MARKS_RE, '').split('\n')) {
-    if (/^\s*```/.test(raw)) {
+  for (const source of md.replace(/\r\n/g, '\n').replace(CODE_MARKS_RE, '').split('\n')) {
+    if (/^\s*```/.test(source)) {
       inFence = !inFence;
       continue;
     }
     if (inFence) {
-      out.push(raw);
+      out.push(source);
       continue;
     }
-    if (TABLE_RULE_RE.test(raw.trim())) continue;
+    // Цитата — без «>»: дальше строка разбирается как обычная (`> - пункт` → `• пункт`).
+    const raw = source.replace(QUOTE_RE, '');
+    if (HR_RE.test(raw.trim()) || TABLE_RULE_RE.test(raw.trim())) continue;
     const codes: string[] = [];
     let line = raw.replace(/`([^`]+)`/g, (_m, c: string) => `${CODE_OPEN}${codes.push(c) - 1}${CODE_CLOSE}`);
     const trimmed = line.trim();
@@ -107,7 +117,7 @@ function toTelegramText(md: string): string {
     }
     line = line.replace(/^\s{0,3}#{1,6}\s+/, '');
     line = line.replace(/^(\s*)[-*+]\s+/, '$1• ');
-    line = line.replace(WEB_TAG_RE, (_m, inner: string) => webTagText(inner));
+    line = line.replace(WEB_TAG_RE, (_m, tag: string, body?: string) => webTagText(tag, body ?? ''));
     line = line.replace(LINK_RE, (_m, t: string, u: string) => linkText(t, u));
     // Курсив — до жирного: в `**Важно: *срок* до**` жирное правило не видит
     // пары из-за звёздочек внутри. И ещё раз после: от `***жирный курсив***`
@@ -127,14 +137,18 @@ function toTelegramText(md: string): string {
 /**
  * Ссылка markdown → «текст: адрес». Путь (`/profile?open=zoom` — так
  * ассистенты дают адреса разделов кабинета) — от кабинета: в Telegram
- * «/profile» бот принял бы за команду. `//чужой.адрес` и прочие схемы
- * (`javascript:`, `tel:`) — только текст: адрес не наш и не для простого текста.
+ * «/profile» бот принял бы за команду. Почта и телефон — без схемы: Telegram
+ * сам делает их нажимаемыми. `//чужой.адрес` и прочие схемы (`javascript:`) —
+ * только текст: адрес не наш и не для простого текста.
  */
 function linkText(text: string, url: string): string {
   let abs: string;
   if (/^https?:\/\//i.test(url)) abs = url;
   else if (url.startsWith('/') && !url.startsWith('//')) abs = `${CABINET_ORIGIN}${url}`;
+  else if (/^mailto:/i.test(url)) abs = url.slice('mailto:'.length).split('?')[0];
+  else if (/^tel:/i.test(url)) abs = url.slice('tel:'.length);
   else return text;
+  if (!abs) return text;
   return text.trim() === abs ? abs : `${text}: ${abs}`;
 }
 
@@ -145,13 +159,10 @@ function linkText(text: string, url: string): string {
  * встреча — в Telegram не оживёт и вырезается. Разбор — как у кабинета: у
  * ссылки адрес — всё после «url:», у кнопки подпись — до первой «|».
  */
-function webTagText(inner: string): string {
-  const head = /^\s*(\w+)\s*:/.exec(inner);
-  if (!head) return '';
-  const body = inner.slice(head[0].length);
+function webTagText(tag: string, body: string): string {
   const bar = body.indexOf('|');
   const label = (bar < 0 ? body : body.slice(0, bar)).trim();
-  switch (head[1].toLowerCase()) {
+  switch (tag.toLowerCase()) {
     case 'button':
       return label;
     case 'link': {
