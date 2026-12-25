@@ -43,10 +43,17 @@ export interface ProductToolTokenOpts {
   agent?: ProductToolAgent;
   /** Метка хода чата (uuid) — см. ProductToolClaims.turn. */
   turn?: string;
+  /**
+   * Потолок срока в секундах — не поле подписи: срок берётся меньший из этого
+   * и срока канала (TTL_SECONDS). Им токен, который уходит на релей
+   * (products-relay-fields.ts), укорачивают до хода там; продлить срок канала
+   * им нельзя.
+   */
+  ttlSeconds?: number;
 }
 
 /** Что несёт проверенный токен. */
-export interface ProductToolClaims extends Omit<ProductToolTokenOpts, 'turn'> {
+export interface ProductToolClaims extends Omit<ProductToolTokenOpts, 'turn' | 'ttlSeconds'> {
   userId: string;
   channel: ProductToolChannel;
   /**
@@ -81,10 +88,13 @@ function extraClaims(src: any): ProductToolTokenOpts {
 /**
  * Сколько живёт токен — по каналу.
  *   • web: заметно дольше бюджета хода (10 мин) и заметно короче суток.
- *   • telegram: у хода бота таймаута нет вовсе (tg-router: timeoutMs 0 —
- *     прогресс виден статусом в чате), и 30 минут оборвали бы доступ к
- *     продуктам посреди долгого хода. 2 часа — дольше любого разумного хода
- *     бота и всё так же заметно короче суток.
+ *   • telegram: у хода бота на ЛОКАЛЬНОМ CLI таймаута нет вовсе (tg-router:
+ *     timeoutMs 0 — прогресс виден статусом в чате), и 30 минут оборвали бы
+ *     доступ к продуктам посреди долгого хода. 2 часа — дольше любого
+ *     разумного хода бота и всё так же заметно короче суток; токен там сервер
+ *     не покидает. Ход Telegram через релей ограничен ~13 минутами, а токен
+ *     уходит за периметр — productsRelayFields срезает срок до 30 минут
+ *     (opts.ttlSeconds).
  */
 const TTL_SECONDS: Record<ProductToolChannel, number> = {
   web: 30 * 60,
@@ -119,12 +129,19 @@ export function signProductToolToken(
   if (!ttl) throw new Error(`Неизвестный канал: ${channel}`);
   // Метка хода — не через extraClaims: при разборе кривая метка не роняет
   // токен (карточки просто не найдутся), а при выпуске — ошибка в коде.
-  const { turn, ...rest } = opts;
+  // Потолок срока — тоже мимо подписи: это параметр выпуска, а не claim.
+  const { turn, ttlSeconds, ...rest } = opts;
   if (turn !== undefined && !TURN_RE.test(turn)) throw new Error('Метка хода — не uuid');
+  // 0 и меньше jsonwebtoken подписал бы — токен мёртв с первой секунды, и
+  // инструмент молча пропал бы из хода; NaN и дробное он отвергает невнятной
+  // ошибкой. Всё это — ошибка в коде: отказ своим текстом.
+  if (ttlSeconds !== undefined && !(Number.isInteger(ttlSeconds) && ttlSeconds > 0)) {
+    throw new Error(`Срок токена — целое число секунд больше нуля: ${ttlSeconds}`);
+  }
   return jwt.sign(
     { userId, type: PRODUCT_TOOL_TOKEN_TYPE, channel, ...extraClaims(rest), ...(turn ? { turn } : {}) },
     secret(),
-    { expiresIn: ttl },
+    { expiresIn: ttlSeconds === undefined ? ttl : Math.min(ttl, ttlSeconds) },
   );
 }
 

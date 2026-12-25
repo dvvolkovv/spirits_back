@@ -19,10 +19,17 @@ import { ProductToolChannel, ProductToolTokenOpts, signProductToolToken } from '
  * opts — язык, клиент и вид ассистента для справки (platform-kb) и метка хода
  * (opts.turn — по ней чат забирает карточки продуктов): едут в подписи токена.
  *
- * channel — канал хода в подписи (он же product_turns.channel и срок токена).
- * По умолчанию web; ход Telegram через релей (спека 2026-12-25-tg-bot-via-relay)
- * передаёт 'telegram'.
+ * channel — канал хода в подписи (он же product_turns.channel). По умолчанию
+ * web; ход Telegram через релей (спека 2026-12-25-tg-bot-via-relay) передаёт
+ * 'telegram'.
+ *
+ * Срок — не дольше 30 минут при любом канале (ttlSeconds): токен уходит на
+ * релей, за периметр, а ход там ограничен ~13 минутами (таймаут 600 с плюс
+ * шлагбаум выката ~150 с). Двухчасовой срок канала telegram — для локального
+ * CLI бота (products-cli-tool.ts), где токен сервер не покидает.
  */
+const RELAY_TOKEN_TTL_SECONDS = 30 * 60;
+
 export function productsRelayFields(
   userId: string,
   opts: ProductToolTokenOpts = {},
@@ -30,7 +37,7 @@ export function productsRelayFields(
 ): { products_token: string; products_mcp_url: string } {
   const base = (process.env.BACKEND_URL || 'https://my.linkeon.io').replace(/\/$/, '');
   return {
-    products_token: signProductToolToken(userId, channel, opts),
+    products_token: signProductToolToken(userId, channel, { ...opts, ttlSeconds: RELAY_TOKEN_TTL_SECONDS }),
     products_mcp_url: `${base}/webhook/mcp/products`,
   };
 }
