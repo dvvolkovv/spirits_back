@@ -7,7 +7,9 @@ import { ChatUploadsService } from '../chat/chat-uploads/chat-uploads.service';
 /**
  * note_file — комментарий ассистента к загрузке пользователя. Живёт на той же
  * защищённой точке, что find_files: владелец — из подписи токена, аргумента
- * userId нет. Только веб и только при CHAT_UPLOADS_ENABLED=true.
+ * userId нет. Только при CHAT_UPLOADS_ENABLED=true и только с полными правами:
+ * в вебе и в Telegram (набор Telegram с полными правами — как у веба, спека
+ * 2026-12-25-tg-bot-via-relay, раздел 3). В области help note_file нет.
  */
 const FILE_ID = '66666666-6666-4666-8666-666666666666';
 

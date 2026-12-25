@@ -189,8 +189,9 @@ describe('точка /mcp/products', () => {
     });
 
     // report_problem — тоже не входит в область help (toolsFor возвращает для
-    // неё ровно [help]): посторонний в группе Telegram не должен слать
-    // обращения в поддержку от имени владельца бота.
+    // неё справку, а в Telegram ещё страницу по ссылке — спека
+    // 2026-12-25-tg-bot-via-relay, раздел 3): посторонний в группе Telegram не
+    // должен слать обращения в поддержку от имени владельца бота.
     it('по токену help report_problem — отказ «Неизвестный инструмент», reportFromAssistant не зовётся', async () => {
       const { ctrl, problems } = make();
       const r: any = await ctrl.callTool(helpBearer(), { assistant: 'Кира', kind: 'my_failure', summary: 'x' }, 'report_problem');
