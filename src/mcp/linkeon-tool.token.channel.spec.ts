@@ -34,7 +34,7 @@ describe('токен инструментов Linkeon: канал и права'
     expect(() => signLinkeonToolToken('u1', { channel: 'sms' as any })).toThrow(/канал/);
   });
 
-  // Унаследованный ключ объекта сроков: проверка канала — по списку, не по ключам.
+  // Унаследованный ключ объекта (toString): проверка канала — по списку, не по ключам.
   it('канал toString при выпуске — тоже ошибка', () => {
     expect(() => signLinkeonToolToken('u1', { channel: 'toString' as any })).toThrow(/канал/);
   });

@@ -48,15 +48,14 @@ export interface LinkeonToolClaims {
 }
 
 /**
- * Сколько живёт токен — по каналу. web: дольше любого хода (веб — до 10 минут
- * с продолжениями, agentReply — 5) и заметно короче суток. telegram: у хода
- * бота таймаута нет (прогресс виден статусом в чате), 2 часа — как у токена
- * продуктов того же канала.
+ * Сколько живёт токен — один срок для обоих каналов. Токен выпускается только
+ * для релея (linkeon-relay-fields.ts; локальный CLI бота его не получает) и
+ * уходит за периметр, а ход через релей ограничен ~13 минутами (таймаут 600 с
+ * плюс шлагбаум выката ~150 с) — и в вебе, и в Telegram. 30 минут — дольше
+ * любого хода и заметно короче суток. Канал в подписи остаётся ради запретов
+ * (linkeon-tool-access.ts), на срок он не влияет.
  */
-const TTL_SECONDS: Record<LinkeonToolChannel, number> = {
-  web: 30 * 60,
-  telegram: 2 * 60 * 60,
-};
+const TTL_SECONDS = 30 * 60;
 
 function secret(): string {
   return process.env.JWT_SECRET || 'default_secret_change_me';
@@ -72,7 +71,8 @@ export function signLinkeonToolToken(userId: string, opts: LinkeonToolTokenOpts 
     throw new Error('Токен хода без пользователя не выпускается');
   }
   const channel: unknown = opts.channel ?? 'web';
-  // Незнакомый канал — отказ: без срока jwt.sign выпустил бы вечный токен.
+  // Незнакомый канал — отказ: подписать его могли бы только по ошибке в коде, а
+  // на разборе такой токен всё равно не примут.
   if (!isChannel(channel)) throw new Error(`Неизвестный канал: ${String(channel)}`);
   if (opts.scope != null && !isScope(opts.scope)) throw new Error(`Неизвестные права: ${String(opts.scope)}`);
   // Путь Telegram, забывший opts.scope, молча получил бы полные права — отказ.
@@ -82,7 +82,7 @@ export function signLinkeonToolToken(userId: string, opts: LinkeonToolTokenOpts 
   const payload: Record<string, string> = { userId, type: LINKEON_TOOL_TOKEN_TYPE };
   if (channel !== 'web') payload.channel = channel;
   if (opts.scope === 'guest') payload.scope = 'guest';
-  return jwt.sign(payload, secret(), { expiresIn: TTL_SECONDS[channel] });
+  return jwt.sign(payload, secret(), { expiresIn: TTL_SECONDS });
 }
 
 /** Пользователь, канал и права из подписи — или исключение: звать инструмент нечем. */
