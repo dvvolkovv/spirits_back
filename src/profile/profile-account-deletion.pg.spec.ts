@@ -196,6 +196,14 @@ maybe('profile account deletion against PostgreSQL (Task 17)', () => {
     );
   }
 
+  async function seedTelegramHistory(userId: string, content: string): Promise<void> {
+    await pool.query(
+      `INSERT INTO custom_chat_history (session_id, sender_type, content, message_type, channel)
+       VALUES ($1,'human',$2,'text','telegram')`,
+      [`${userId}_12`, content],
+    );
+  }
+
   async function seedIdentity(userId: string, provider: string, sub: string): Promise<void> {
     await pool.query(
       `INSERT INTO user_identities (user_id, provider, provider_sub, email_verified)
@@ -355,6 +363,8 @@ maybe('profile account deletion against PostgreSQL (Task 17)', () => {
       ALTER SEQUENCE custom_chat_history_id_seq OWNED BY custom_chat_history.id;
       ALTER TABLE ONLY custom_chat_history ALTER COLUMN id SET DEFAULT nextval('custom_chat_history_id_seq'::regclass);
     `);
+    // Колонка канала (спека 2026-12-25-tg-bot-via-relay, 1а) — настоящей миграцией, как на проде.
+    await pool.query(readFileSync('src/chat/migrations/001_custom_chat_history_channel.sql', 'utf8'));
 
     // ai_profiles_consolidated — дословно (:841) + seq (:10461 region)
     // + UNIQUE(user_id) (:10637).
@@ -528,6 +538,9 @@ maybe('profile account deletion against PostgreSQL (Task 17)', () => {
     await seedHistory(USER, 'просто реплика');
     await seedHistory(COLLISION, 'COLLISION-CONTENT');
     await seedHistory(OTHER, 'чужая реплика');
+    // Личка Telegram в общей ленте (спека 2026-12-25-tg-bot-via-relay, 1а) — та же сессия, уходит вместе с веб-строками.
+    await seedTelegramHistory(USER, 'идея из Telegram');
+    await seedTelegramHistory(OTHER, 'чужая идея из Telegram');
     await pool.query(
       `INSERT INTO action_plans (user_id, session_id, assistant_id, title, summary, items)
        VALUES ($1,$2,'a1','план','резюме','[]'::jsonb)`,
@@ -592,8 +605,12 @@ maybe('profile account deletion against PostgreSQL (Task 17)', () => {
     // История: своя стерта, коллизия и чужая целы.
     expect(await historyCount(USER)).toBe(0);
     expect(await rows(
-      `SELECT session_id FROM custom_chat_history ORDER BY session_id`))
-      .toEqual([{ session_id: `${COLLISION}_12` }, { session_id: `${OTHER}_12` }]);
+      `SELECT session_id, channel FROM custom_chat_history ORDER BY session_id, channel NULLS FIRST`))
+      .toEqual([
+        { session_id: `${COLLISION}_12`, channel: null },
+        { session_id: `${OTHER}_12`, channel: null },
+        { session_id: `${OTHER}_12`, channel: 'telegram' },
+      ]);
     // Action plans.
     expect(await rows(`SELECT user_id FROM action_plans`))
       .toEqual([{ user_id: OTHER }]);
