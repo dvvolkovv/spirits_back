@@ -10,8 +10,10 @@ const DTO = { mode: 'text2video', prompt: 'кот на подоконнике' }
 
 function make() {
   const video = { createJob: jest.fn(async () => ({ jobId: 'job-1', status: 'processing', tokensSpent: 90_000 })) };
-  // misc, pg, video — по позиции конструктора.
-  const svc = new ChatToolsService({} as any, {} as any, video as any, {} as any, {} as any, {} as any);
+  // misc, pg, video — по позиции конструктора; остальное generate_video не трогает.
+  const svc = new ChatToolsService(
+    {} as any, {} as any, video as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any,
+  );
   return { svc, video };
 }
 
