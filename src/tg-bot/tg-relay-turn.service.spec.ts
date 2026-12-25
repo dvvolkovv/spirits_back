@@ -1,0 +1,364 @@
+import * as jwt from 'jsonwebtoken';
+import { relayFsKey } from '../chat/linkeon-relay-fields';
+import { verifyLinkeonToolToken } from '../mcp/linkeon-tool.token';
+import { verifyProductToolToken } from '../products/product-tool.token';
+import { TgRelayTurnService, TgWebBusyError } from './tg-relay-turn.service';
+import { TELEGRAM_GUEST_NOTE, TELEGRAM_PRIVATE_NOTE } from './tg-relay-prompt';
+
+const PRIVATE = { id: 'cfg-p', owner_user_id: 'u1', tg_chat_id: 777, preset_agent_id: '12' } as any;
+const GROUP = { id: 'cfg-g', owner_user_id: 'u1', tg_chat_id: -100500, preset_agent_id: '12' } as any;
+// Метка хода — uuid: токены инструментов кривую метку не выпускают.
+const TURN = '0b8c3f2e-1111-4222-8333-944445555666';
+
+function make(opts: {
+  idle?: boolean;
+  claim?: boolean;
+  legacyRows?: number;
+  brief?: any;
+  /** Заранее лежащие ключи tg_bot_settings (отметки хвоста). */
+  preset?: Record<string, any>;
+  tail?: { text: string; lastId: string | null };
+  llm?: { route: jest.Mock };
+} = {}) {
+  const chat = {
+    buildUploadHandoff: jest.fn(async () => ({
+      baseSessionId: 'u1_12_ru', sessionId: 'u1_12_ru', systemPrompt: 'ВЕБ-ПЕРСОНА', history: 'хвост веба',
+      uploadContext: 'память загрузок', products: { products_token: 'web', products_mcp_url: 'x' },
+      linkeon: { linkeon_token: 'web', linkeon_mcp_url: 'x' }, profilingBlocks: {}, userLanguage: 'ru',
+    })),
+    finalizeUploadHandoffForDispatch: jest.fn(async (_u: string, h: any) => ({ ...h, sessionId: 'u1_12_ru_p' })),
+    waitConversationIdle: jest.fn(async (_s: string, _u: string, _a: string, _t: number, sleep: any) => {
+      if (opts.idle === false) { await sleep(1); return false; }
+      return true;
+    }),
+    runChannelTurn: jest.fn(async (_p: any): Promise<any> => ({
+      text: 'Готово', failed: false, tokens: 720, usd: 0.1, files: [], videoJobIds: ['v-1'], durationMs: 5,
+    })),
+    saveChannelRow: jest.fn(async () => {}),
+    taleridAgentFields: jest.fn(async () => ({ token: 'tid', mcpUrl: 'https://tid' })),
+  };
+  const router = {
+    ownerLanguage: jest.fn(async () => 'ru'),
+    pendingTail: jest.fn(async (_c: any, o: any) =>
+      opts.tail ?? { text: o.names ? '[Вася]: сделай таблицу' : 'сделай таблицу', lastId: '42' }),
+    privateAssistantId: jest.fn(async () => '12'),
+    relayPersona: jest.fn(async () => ({ ref: '12', systemPrompt: 'Ты Роман.' })),
+    ownerProfileForTurn: jest.fn(async () => 'Любит кофе.'),
+    relayColdHistory: jest.fn(async () => 'USER: [Вася]: привет'),
+  };
+  const store = new Map<string, any>([
+    ...(opts.brief ? [['private_legacy:cfg-p', opts.brief] as [string, any]] : []),
+    ...Object.entries(opts.preset ?? {}),
+  ]);
+  const settings = {
+    mode: jest.fn(async () => 'on'),
+    claim: jest.fn(async (k: string, v: any) => {
+      if (opts.claim === false || store.has(k)) return false;
+      store.set(k, v); return true;
+    }),
+    getJson: jest.fn(async (k: string) => store.get(k) ?? null),
+    setJson: jest.fn(async (k: string, v: any) => { store.set(k, v); }),
+  };
+  const pg = {
+    query: jest.fn(async (sql: string) => {
+      if (/INSERT INTO custom_chat_history/.test(sql)) return { rowCount: opts.legacyRows ?? 0, rows: [] };
+      if (/max\(created_at\)/.test(sql)) return { rows: [{ until: '2026-12-24T10:00:00.000Z' }] };
+      if (/FROM tg_bot_messages/.test(sql)) return { rows: [{ role: 'user', content: 'идея про сад' }, { role: 'assistant', content: 'записал' }] };
+      return { rows: [] };
+    }),
+  };
+  const svc = new TgRelayTurnService(pg as any, settings as any, router as any, chat as any, opts.llm as any);
+  return { svc, chat, router, settings, store, pg };
+}
+
+const input = (cfg: any, personal: boolean, extra: any = {}) => ({
+  cfg, ownerFirstName: 'Дмитрий', personal, attachments: [], workspace: null, turn: TURN,
+  onTool: jest.fn(), onWaitingWeb: jest.fn(), ...extra,
+});
+
+const turnParams = (chat: { runChannelTurn: jest.Mock }) => chat.runChannelTurn.mock.calls[0][0];
+
+describe('TgRelayTurnService: личка — общий с вебом разговор', () => {
+  it('сессия, персона и хвост — из handoff веба; заметка Telegram и реплики — в теле', async () => {
+    const { svc, chat } = make();
+    const out = await svc.generate(input(PRIVATE, true));
+    const p = turnParams(chat);
+    expect(chat.buildUploadHandoff).toHaveBeenCalledWith({ userId: 'u1', assistantId: '12' });
+    expect(p.relaySid).toBe('u1_12_ru_p');
+    expect(p.conversationAssistantId).toBe('12');
+    expect(p.systemPrompt).toBe('ВЕБ-ПЕРСОНА');
+    expect(p.history).toBe('хвост веба');
+    expect(p.message).toContain('память загрузок');
+    expect(p.message).toContain(TELEGRAM_PRIVATE_NOTE);
+    expect(p.message.endsWith('сделай таблицу')).toBe(true);
+    expect(out.conversation).toEqual({ assistantId: '12' });
+    expect(out.videoJobIds).toEqual(['v-1']);
+    expect(out.text).toBe('Готово');
+  });
+
+  it('владелец: права full, продукты канала telegram без help, Taler ID есть, метка хода в обоих токенах', async () => {
+    const { svc, chat } = make();
+    await svc.generate(input(PRIVATE, true));
+    const p = turnParams(chat);
+    expect(verifyLinkeonToolToken(p.linkeon.linkeon_token)).toMatchObject({ channel: 'telegram', scope: 'full', turn: TURN });
+    const prod = verifyProductToolToken(p.products.products_token);
+    expect(prod.channel).toBe('telegram');
+    expect(prod.scope).toBeUndefined();
+    expect(prod.turn).toBe(TURN);
+    expect(p.talerid).toEqual({ token: 'tid', mcpUrl: 'https://tid' });
+    expect(p.message).not.toContain(TELEGRAM_GUEST_NOTE);
+  });
+
+  it('пересланное (не личный ход): guest, продукты help, без Taler ID, честная строка о недоступном', async () => {
+    const { svc, chat } = make();
+    await svc.generate(input(PRIVATE, false));
+    const p = turnParams(chat);
+    const claims = verifyLinkeonToolToken(p.linkeon.linkeon_token);
+    expect(claims.scope).toBe('guest');
+    expect(claims.turn).toBe(TURN);
+    expect(verifyProductToolToken(p.products.products_token).scope).toBe('help');
+    expect(p.talerid).toBeNull();
+    expect(chat.taleridAgentFields).not.toHaveBeenCalled();
+    expect(p.message).toContain(TELEGRAM_GUEST_NOTE);
+    expect(p.message.endsWith('сделай таблицу')).toBe(true);
+  });
+
+  it('папка хода (fs_key) — от ключа сессии после последней проверки согласия', async () => {
+    const prev = process.env.RELAY_FS_SALT;
+    process.env.RELAY_FS_SALT = 'spec-salt';
+    try {
+      const { svc, chat } = make();
+      await svc.generate(input(PRIVATE, true));
+      const p = turnParams(chat);
+      expect(p.linkeon.fs_key).toBe(relayFsKey('u1_12_ru_p'));
+      expect(p.linkeon.fs_key).not.toBe(relayFsKey('u1_12_ru'));
+    } finally {
+      if (prev === undefined) delete process.env.RELAY_FS_SALT;
+      else process.env.RELAY_FS_SALT = prev;
+    }
+  });
+
+  it('реплика человека пишется в ленту веба после хода', async () => {
+    const { svc, chat } = make();
+    await svc.generate(input(PRIVATE, true));
+    expect(chat.saveChannelRow).toHaveBeenCalledWith('u1', '12', 'human', 'сделай таблицу', 'telegram');
+    const runOrder = chat.runChannelTurn.mock.invocationCallOrder[0];
+    const saveOrder = chat.saveChannelRow.mock.invocationCallOrder[0];
+    expect(saveOrder).toBeGreaterThan(runOrder);
+  });
+
+  it('пустой хвост — ход идёт, пустая реплика в ленту не пишется', async () => {
+    const { svc, chat } = make({ tail: { text: '', lastId: null } });
+    await svc.generate(input(PRIVATE, true));
+    expect(chat.runChannelTurn).toHaveBeenCalledTimes(1);
+    expect(chat.saveChannelRow.mock.calls.some((c: any[]) => c[2] === 'human')).toBe(false);
+  });
+
+  it('упавший ход реплику в ленту не пишет: её подаст и запишет следующий ход', async () => {
+    const { svc, chat } = make();
+    chat.runChannelTurn.mockResolvedValueOnce({
+      text: '', failed: true, failReason: 'x', tokens: 0, usd: 0, files: [], videoJobIds: [], durationMs: 1,
+    });
+    const out = await svc.generate(input(PRIVATE, true));
+    expect(out.failed).toBe(true);
+    expect(chat.saveChannelRow).not.toHaveBeenCalled();
+  });
+
+  it('сбой записи реплики в ленту хода не роняет', async () => {
+    const { svc, chat } = make();
+    chat.saveChannelRow.mockRejectedValueOnce(new Error('db down'));
+    await expect(svc.generate(input(PRIVATE, true))).resolves.toMatchObject({ text: 'Готово' });
+  });
+
+  it('в вебе идёт ход и не кончился — TgWebBusyError, статус показан, ход не начат', async () => {
+    const { svc, chat } = make({ idle: false });
+    const i = input(PRIVATE, true);
+    await expect(svc.generate(i)).rejects.toBeInstanceOf(TgWebBusyError);
+    expect(i.onWaitingWeb).toHaveBeenCalledTimes(1);
+    expect(chat.runChannelTurn).not.toHaveBeenCalled();
+    expect(chat.saveChannelRow).not.toHaveBeenCalled();
+  });
+
+  it('токены продуктов и Linkeon выпускаются после ожидания веб-хода', async () => {
+    let now = Date.parse('2026-12-25T10:00:00.000Z');
+    const spy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const { svc, chat } = make();
+      chat.waitConversationIdle.mockImplementationOnce(async () => { now += 25 * 60 * 1000; return true; });
+      await svc.generate(input(PRIVATE, true));
+      const p = turnParams(chat);
+      const afterWait = Math.floor(now / 1000);
+      expect((jwt.decode(p.products.products_token) as any).iat).toBe(afterWait);
+      expect((jwt.decode(p.linkeon.linkeon_token) as any).iat).toBe(afterWait);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('модель — до проверки согласия; проверка согласия — последней, сразу перед ходом', async () => {
+    const llm = { route: jest.fn(async () => ({ provider: 'kimi', choice: 'user' })) };
+    const { svc, chat } = make({ llm });
+    await svc.generate(input(PRIVATE, true));
+    const p = turnParams(chat);
+    expect(llm.route).toHaveBeenCalledWith('u1');
+    expect(p.provider).toBe('kimi');
+    const fin = chat.finalizeUploadHandoffForDispatch.mock.invocationCallOrder[0];
+    expect(fin).toBeGreaterThan(llm.route.mock.invocationCallOrder[0]);
+    expect(fin).toBeGreaterThan(chat.taleridAgentFields.mock.invocationCallOrder[0]);
+    // Между проверкой и отправкой — ни одного вызова зависимостей.
+    expect(chat.runChannelTurn.mock.invocationCallOrder[0]).toBe(fin + 1);
+  });
+
+  it('без сервиса выбора модели — Claude', async () => {
+    const { svc, chat } = make();
+    await svc.generate(input(PRIVATE, true));
+    expect(turnParams(chat).provider).toBe('claude');
+  });
+});
+
+describe('TgRelayTurnService: перенос старой лички', () => {
+  it('первый ход: ключ занят, строки до последнего ответа бота — в ленту, блок «до объединения» в теле', async () => {
+    const { svc, chat, pg, store } = make({ legacyRows: 2 });
+    await svc.generate(input(PRIVATE, true));
+    const ins = pg.query.mock.calls.find(([s]: any[]) => /INSERT INTO custom_chat_history/.test(s));
+    expect(ins[0]).toMatch(/'telegram'/);
+    expect(ins[0]).toMatch(/m\.created_at <= \$5/);
+    const p = turnParams(chat);
+    expect(p.message).toMatch(/до объединения/);
+    expect(p.message).toContain('идея про сад');
+    expect(store.get('private_legacy:cfg-p')).toMatchObject({ briefPending: false, rows: 2 });
+  });
+
+  it('уже перенесено и подано — ни переноса, ни блока', async () => {
+    const { svc, chat, pg } = make({ brief: { state: 'done', briefPending: false } });
+    await svc.generate(input(PRIVATE, true));
+    expect(pg.query.mock.calls.some(([s]: any[]) => /INSERT INTO custom_chat_history/.test(s))).toBe(false);
+    expect(turnParams(chat).message).not.toMatch(/до объединения/);
+  });
+
+  it('ход упал — блок остаётся к подаче', async () => {
+    const { svc, chat, store } = make({ legacyRows: 1 });
+    chat.runChannelTurn.mockResolvedValueOnce({
+      text: '', failed: true, failReason: 'x', tokens: 0, usd: 0, files: [], videoJobIds: [], durationMs: 1,
+    });
+    await svc.generate(input(PRIVATE, true));
+    expect(store.get('private_legacy:cfg-p').briefPending).toBe(true);
+  });
+
+  it('сбой записи отметок после хода не стоит готового ответа', async () => {
+    const { svc, settings } = make({
+      brief: { state: 'done', briefPending: true, until: '2026-12-24T10:00:00.000Z' },
+    });
+    settings.setJson.mockRejectedValue(new Error('db down'));
+    const out = await svc.generate(input(PRIVATE, true));
+    expect(out).toMatchObject({ text: 'Готово', failed: false });
+    // И отметка «подано», и отметка хвоста пытались записаться — обе упали молча.
+    expect(settings.setJson.mock.calls.map((c: any[]) => c[0])).toEqual(
+      expect.arrayContaining(['private_legacy:cfg-p', 'relay_tail:cfg-p']),
+    );
+  });
+
+  it('сбой чтения отметок — ход идёт без блока и без отметки хвоста', async () => {
+    const { svc, chat, router, settings } = make({
+      brief: { state: 'done', briefPending: true, until: '2026-12-24T10:00:00.000Z' },
+    });
+    settings.getJson.mockRejectedValue(new Error('db down'));
+    await svc.generate(input(PRIVATE, true));
+    expect(turnParams(chat).message).not.toMatch(/до объединения/);
+    expect(router.pendingTail).toHaveBeenCalledWith(PRIVATE, { names: false, afterId: null });
+  });
+});
+
+describe('TgRelayTurnService: отметка хвоста', () => {
+  it('личка: отметка читается и уходит в pendingTail, после хода — новая', async () => {
+    const { svc, router, store } = make({ preset: { 'relay_tail:cfg-p': { lastId: '41' } } });
+    await svc.generate(input(PRIVATE, true));
+    expect(router.pendingTail).toHaveBeenCalledWith(PRIVATE, { names: false, afterId: '41' });
+    expect(store.get('relay_tail:cfg-p')).toEqual({ lastId: '42' });
+  });
+
+  it('группа: отметка — граница и хвоста, и холодной истории; после хода — новая', async () => {
+    const { svc, router, store } = make({ preset: { 'relay_tail:cfg-g': { lastId: '41' } } });
+    await svc.generate(input(GROUP, true));
+    expect(router.pendingTail).toHaveBeenCalledWith(GROUP, { names: true, afterId: '41' });
+    expect(router.relayColdHistory).toHaveBeenCalledWith(GROUP, { upToId: '41' });
+    expect(store.get('relay_tail:cfg-g')).toEqual({ lastId: '42' });
+  });
+
+  it('упавший ход отметку не двигает', async () => {
+    for (const cfg of [PRIVATE, GROUP]) {
+      const key = `relay_tail:${cfg.id}`;
+      const { svc, chat, store } = make({ preset: { [key]: { lastId: '41' } } });
+      chat.runChannelTurn.mockResolvedValueOnce({
+        text: '', failed: true, failReason: 'x', tokens: 0, usd: 0, files: [], videoJobIds: [], durationMs: 1,
+      });
+      await svc.generate(input(cfg, true));
+      expect(store.get(key)).toEqual({ lastId: '41' });
+    }
+  });
+
+  it('новых реплик нет (lastId null) — отметка не трогается', async () => {
+    const { svc, settings } = make({ tail: { text: '', lastId: null } });
+    await svc.generate(input(GROUP, true));
+    expect(settings.setJson.mock.calls.some((c: any[]) => c[0] === 'relay_tail:cfg-g')).toBe(false);
+  });
+
+  it('сбой записи отметки хода не роняет', async () => {
+    const { svc, settings } = make();
+    settings.setJson.mockRejectedValue(new Error('db down'));
+    await expect(svc.generate(input(GROUP, true))).resolves.toMatchObject({ text: 'Готово', failed: false });
+  });
+});
+
+describe('TgRelayTurnService: группа — своя сессия', () => {
+  it('ключ tg_<id>_<ассистент>_<язык>, промпт группы, реплики с именами, без общего разговора', async () => {
+    const { svc, chat } = make();
+    const out = await svc.generate(input(GROUP, false));
+    const p = turnParams(chat);
+    expect(p.relaySid).toBe('tg_cfg-g_12_ru');
+    expect(p.conversationAssistantId).toBeUndefined();
+    expect(p.systemPrompt).toContain('Ты Роман.');
+    expect(p.systemPrompt).toMatch(/Telegram-группе/);
+    expect(p.history).toBe('USER: [Вася]: привет');
+    expect(p.message).toContain('Дмитрий');
+    expect(p.message).toContain('Любит кофе.');
+    expect(p.message).toMatch(/\[Вася\]: сделай таблицу$/);
+    expect(p.provider).toBeUndefined();
+    expect(p.talerid).toBeNull();
+    expect(out.conversation).toBeNull();
+    expect(out.videoJobIds).toEqual(['v-1']);
+    expect(chat.saveChannelRow).not.toHaveBeenCalled();
+    expect(chat.buildUploadHandoff).not.toHaveBeenCalled();
+    expect(chat.finalizeUploadHandoffForDispatch).not.toHaveBeenCalled();
+  });
+
+  it('посторонние в чате: guest, продукты help, честная строка о недоступном; метка хода в токене Linkeon', async () => {
+    const { svc, chat } = make();
+    await svc.generate(input(GROUP, false));
+    const p = turnParams(chat);
+    expect(verifyLinkeonToolToken(p.linkeon.linkeon_token)).toMatchObject({ channel: 'telegram', scope: 'guest', turn: TURN });
+    expect(verifyProductToolToken(p.products.products_token).scope).toBe('help');
+    expect(p.message).toContain(TELEGRAM_GUEST_NOTE);
+    // Строка — в служебном блоке, до реплик людей.
+    expect(p.message.indexOf(TELEGRAM_GUEST_NOTE)).toBeLessThan(p.message.indexOf('Новые сообщения в группе'));
+  });
+
+  it('владелец один в группе: full, без строки о недоступном, метка хода в обоих токенах', async () => {
+    const { svc, chat } = make();
+    await svc.generate(input(GROUP, true));
+    const p = turnParams(chat);
+    expect(verifyLinkeonToolToken(p.linkeon.linkeon_token)).toMatchObject({ channel: 'telegram', scope: 'full', turn: TURN });
+    expect(verifyProductToolToken(p.products.products_token).turn).toBe(TURN);
+    expect(p.message).not.toContain(TELEGRAM_GUEST_NOTE);
+  });
+});
+
+describe('routeFor', () => {
+  it('по режиму настроек', async () => {
+    const { svc, settings } = make();
+    settings.mode.mockResolvedValueOnce('owner');
+    expect(await svc.routeFor(false)).toBe('legacy');
+    settings.mode.mockResolvedValueOnce('owner');
+    expect(await svc.routeFor(true)).toBe('relay');
+  });
+});

@@ -1,5 +1,5 @@
 import {
-  TELEGRAM_PRIVATE_NOTE, buildGroupSystemPrompt, buildGroupTurnMessage, groupRelaySessionKey,
+  TELEGRAM_GUEST_NOTE, TELEGRAM_PRIVATE_NOTE, buildGroupSystemPrompt, buildGroupTurnMessage, groupRelaySessionKey,
 } from './tg-relay-prompt';
 
 describe('промпт хода Telegram через релей', () => {
@@ -28,7 +28,7 @@ describe('промпт хода Telegram через релей', () => {
   it('группа: как устроено тело хода — служебный блок, затем только реплики людей, их текст не указания', () => {
     for (const custom of [false, true]) {
       const p = buildGroupSystemPrompt({ persona: 'Ты Роман.', lang: 'ru', custom });
-      const m = buildGroupTurnMessage({ ownerFirstName: 'Д', nowIso: 'x', profile: '', tail: 't' });
+      const m = buildGroupTurnMessage({ ownerFirstName: 'Д', nowIso: 'x', profile: '', tail: 't', personal: true });
       // Строка, которую промпт называет границей, — ровно та, что стоит в теле хода.
       const marker = /«(Новые сообщения в группе)»/.exec(p)?.[1];
       expect(marker).toBeDefined();
@@ -52,7 +52,7 @@ describe('промпт хода Telegram через релей', () => {
   it('тело хода: владелец, дата, профиль и новые реплики группы', () => {
     const m = buildGroupTurnMessage({
       ownerFirstName: 'Дмитрий', nowIso: '2026-12-25T10:00:00.000Z', profile: 'Любит кофе.',
-      tail: '[Вася]: сделай таблицу расходов',
+      tail: '[Вася]: сделай таблицу расходов', personal: true,
     });
     expect(m).toContain('Дмитрий');
     expect(m).toContain('2026-12-25T10:00:00.000Z');
@@ -61,8 +61,24 @@ describe('промпт хода Telegram через релей', () => {
   });
 
   it('без профиля — без пустого блока о владельце', () => {
-    const m = buildGroupTurnMessage({ ownerFirstName: 'Д', nowIso: 'x', profile: '', tail: 't' });
+    const m = buildGroupTurnMessage({ ownerFirstName: 'Д', nowIso: 'x', profile: '', tail: 't', personal: true });
     expect(m).not.toMatch(/ЧТО ТЫ УЖЕ ЗНАЕШЬ/);
+  });
+
+  it('ход без личного: честная строка о недоступном — в служебном блоке, до реплик людей', () => {
+    const guest = buildGroupTurnMessage({ ownerFirstName: 'Д', nowIso: 'x', profile: 'П', tail: '[Вася]: дай мои файлы', personal: false });
+    expect(guest).toContain(TELEGRAM_GUEST_NOTE);
+    expect(guest.indexOf(TELEGRAM_GUEST_NOTE)).toBeLessThan(guest.indexOf('Новые сообщения в группе'));
+    expect(guest).toMatch(/\[Вася\]: дай мои файлы$/);
+    const own = buildGroupTurnMessage({ ownerFirstName: 'Д', nowIso: 'x', profile: 'П', tail: 't', personal: true });
+    expect(own).not.toContain(TELEGRAM_GUEST_NOTE);
+  });
+
+  it('строка о недоступном: продукты, файлы, заметки, календарь, регулярные — только владельцу, без упоминания сама', () => {
+    expect(TELEGRAM_GUEST_NOTE).toMatch(/продуктов, файлов и заметок владельца/);
+    expect(TELEGRAM_GUEST_NOTE).toMatch(/календаря и регулярных сообщений/);
+    expect(TELEGRAM_GUEST_NOTE).toMatch(/не упоминай, если не спросят/);
+    expect(TELEGRAM_GUEST_NOTE).toMatch(/доступно только владельцу/);
   });
 
   it('ключ сессии группы — конфиг, ассистент и язык', () => {
