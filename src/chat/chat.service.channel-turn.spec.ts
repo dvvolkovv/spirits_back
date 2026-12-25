@@ -1,6 +1,6 @@
 import { Readable } from 'stream';
 import axios from 'axios';
-import { ChatService, RelaySessionBusyError } from './chat.service';
+import { CHANNEL_TURN_DEADLINE_MS, ChatService, RelaySessionBusyError } from './chat.service';
 import { RelayDrainingError } from './relay-drain-retry';
 import { SEAT_TOKENS_PER_USD } from '../common/billing-rates';
 
@@ -23,23 +23,42 @@ jest.mock('form-data', () => jest.fn().mockImplementation(() => {
  * спека 2026-12-25-tg-bot-via-relay-design.md, разделы 1, 1а и 4.
  */
 
+/** Строка потока релея. */
+const sse = (ev: any) => `data: ${JSON.stringify(ev)}\n`;
+
 /** Поток релея: событие — строкой `data: {json}\n`, Buffer — как есть (куски посреди символа). */
 function sseStream(events: any[]): Readable {
   const s = new Readable({ read() {} });
   process.nextTick(() => {
-    for (const ev of events) s.push(Buffer.isBuffer(ev) ? ev : `data: ${JSON.stringify(ev)}\n`);
+    for (const ev of events) s.push(Buffer.isBuffer(ev) ? ev : sse(ev));
     s.push(null);
   });
   return s;
 }
 
-function makeService(store?: { persist: jest.Mock }) {
+/**
+ * Поток, который обрывается без `end`: события уходят, а на следующем круге
+ * цикла поток разрушается — с ошибкой или без (тогда только `close`).
+ */
+function brokenStream(events: any[], err?: Error): Readable {
+  const s = new Readable({ read() {} });
+  process.nextTick(() => {
+    for (const ev of events) s.push(sse(ev));
+    setImmediate(() => s.destroy(err));
+  });
+  return s;
+}
+
+/** Даёт ходу дойти до чтения потока: промисы и nextTick без настоящего ожидания. */
+const flush = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
+
+function makeService(opts: { store?: { persist: jest.Mock } } = {}) {
   const pg = { query: jest.fn(async () => ({ rows: [] })) };
   const language = { resolveUserLanguage: jest.fn(async () => 'ru') };
   return new ChatService(
     pg as any, null as any, null as any, null as any, language as any,
     undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-    store as any,
+    opts.store as any,
   );
 }
 
@@ -126,7 +145,7 @@ describe('runChannelTurn', () => {
         { name: 'b.csv', url: '/files/abc/b.csv' },
       ] },
     ]) });
-    const r = await makeService(store).runChannelTurn(base);
+    const r = await makeService({ store }).runChannelTurn(base);
     expect(store.persist).toHaveBeenCalledWith(
       ['https://r.linkeon.io/files/abc/plan.xlsx', 'https://r.linkeon.io/files/abc/b.csv'],
       expect.objectContaining({ userId: 'u1' }),
@@ -187,17 +206,101 @@ describe('runChannelTurn', () => {
     expect(svc.getActiveTurn('u1', '12').active).toBe(true);
   });
 
-  it('сбой потока — бросает, метки хода сняты', async () => {
+  it('сбой потока до done — бросает свою ошибку, метки хода сняты', async () => {
     const svc = makeService();
-    (axios.post as jest.Mock).mockImplementation(async () => {
-      const s = new Readable({ read() {} });
-      process.nextTick(() => s.destroy(new Error('socket hang up')));
-      return { data: s };
-    });
-    await expect(svc.runChannelTurn({ ...base, conversationAssistantId: '12' })).rejects.toThrow('socket hang up');
+    (axios.post as jest.Mock).mockImplementation(async () => ({
+      data: brokenStream([{ type: 'delta', text: 'начало' }], new Error('socket hang up')),
+    }));
+    await expect(svc.runChannelTurn({ ...base, conversationAssistantId: '12' }))
+      .rejects.toThrow(/^relay channel turn failed: Error$/);
     expect(svc.getActiveTurn('u1', '12').active).toBe(false);
     expect(svc.getActiveStreamCount()).toBe(0);
     expect(await svc.waitConversationIdle('tg_7_12_ru', 'u1', '12', 0, async () => {})).toBe(true);
+  });
+
+  it('сбой запроса к релею — наружу только вид ошибки: без секрета релея и токенов формы', async () => {
+    const axiosErr: any = Object.assign(new Error('Request failed with status code 500'), {
+      name: 'AxiosError',
+      code: 'ERR_BAD_RESPONSE',
+      isAxiosError: true,
+      config: { headers: { 'X-Agent-Secret': 'relay-sekret' }, data: { linkeon_token: 'tok-secret' } },
+      response: { status: 500 },
+    });
+    (axios.post as jest.Mock).mockRejectedValue(axiosErr);
+    const svc = makeService();
+    const err: any = await svc.runChannelTurn({ ...base, conversationAssistantId: '12' }).catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err).not.toBe(axiosErr);
+    expect(err.message).toBe('relay channel turn failed: AxiosError code=ERR_BAD_RESPONSE status=500');
+    const dump = JSON.stringify({ message: err.message, stack: err.stack, ...err });
+    expect(dump).not.toMatch(/relay-sekret|tok-secret|linkeon_token|X-Agent-Secret/);
+    expect(svc.getActiveTurn('u1', '12').active).toBe(false);
+    expect(svc.getActiveStreamCount()).toBe(0);
+  });
+
+  it('сбой потока после done — ход законченный: не бросает, ответ и стоимость на месте', async () => {
+    (axios.post as jest.Mock).mockImplementation(async () => ({
+      data: brokenStream(
+        [{ type: 'delta', text: 'Готово' }, { type: 'done', usage: USAGE, turnCostUsd: 0.1 }],
+        new Error('socket hang up'),
+      ),
+    }));
+    const r = await makeService().runChannelTurn(base);
+    expect(r).toMatchObject({ failed: false, text: 'Готово', tokens: Math.ceil(0.1 * SEAT_TOKENS_PER_USD) });
+  });
+
+  it('поток закрылся без end и без ошибки — failed no_done, ход не висит', async () => {
+    (axios.post as jest.Mock).mockImplementation(async () => ({ data: brokenStream([{ type: 'delta', text: 'обрыв' }]) }));
+    const r = await makeService().runChannelTurn(base);
+    expect(r).toMatchObject({ failed: true, failReason: 'no_done', tokens: 0 });
+  });
+
+  describe('дедлайн хода', () => {
+    // nextTick, setImmediate и микрозадачи — настоящие: на них живут потоки.
+    beforeEach(() => { jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] }); });
+    afterEach(() => { jest.useRealTimers(); });
+
+    it('поток завис (heartbeat без конца) — к сроку поток закрыт, failed deadline, метки сняты', async () => {
+      const svc = makeService();
+      const before = svc.getActiveStreamCount();
+      const s = new Readable({ read() {} });
+      process.nextTick(() => s.push(sse({ type: 'delta', text: 'думаю' })));
+      (axios.post as jest.Mock).mockResolvedValue({ data: s });
+      const turn = svc.runChannelTurn({ ...base, conversationAssistantId: '12' });
+      await flush();
+      jest.advanceTimersByTime(CHANNEL_TURN_DEADLINE_MS - 1);
+      await flush();
+      expect(s.destroyed).toBe(false);
+      jest.advanceTimersByTime(1);
+      const r = await turn;
+      expect(r).toMatchObject({ failed: true, failReason: 'deadline', tokens: 0, usd: 0 });
+      expect(s.destroyed).toBe(true);
+      expect(svc.getActiveTurn('u1', '12').active).toBe(false);
+      expect(svc.getActiveStreamCount()).toBe(before);
+      expect(await svc.waitConversationIdle('tg_7_12_ru', 'u1', '12', 0, async () => {})).toBe(true);
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('релей ответил уже после срока — поток закрывается сразу, failed deadline', async () => {
+      const svc = makeService();
+      let answer!: (v: any) => void;
+      (axios.post as jest.Mock).mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+      const turn = svc.runChannelTurn(base);
+      await flush();
+      jest.advanceTimersByTime(CHANNEL_TURN_DEADLINE_MS);
+      const s = new Readable({ read() {} });
+      answer({ data: s });
+      const r = await turn;
+      expect(r).toMatchObject({ failed: true, failReason: 'deadline', tokens: 0 });
+      expect(s.destroyed).toBe(true);
+      expect(svc.getActiveStreamCount()).toBe(0);
+    });
+
+    it('обычный ход таймер за собой снимает', async () => {
+      (axios.post as jest.Mock).mockResolvedValue({ data: sseStream([{ type: 'done', usage: USAGE, turnCostUsd: 0.01 }]) });
+      await makeService().runChannelTurn(base);
+      expect(jest.getTimerCount()).toBe(0);
+    });
   });
 
   it('шлагбаум выката до конца бюджета — failed без текста и без списания', async () => {
