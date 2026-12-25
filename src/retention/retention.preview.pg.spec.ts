@@ -27,8 +27,10 @@ maybe('retention preview against PostgreSQL', () => {
     await admin.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`);
     await admin.query(`CREATE SCHEMA ${SCHEMA}`);
     pool = new Pool({ connectionString: PG, max: 3, options: `-c search_path=${SCHEMA}` });
+    // channel — колонка канала ленты (src/chat/migrations/001_custom_chat_history_channel.sql):
+    // веб-ветки сегментов фильтруют channel IS NULL.
     await pool.query(`
-      CREATE TABLE custom_chat_history (session_id text, sender_type text, created_at timestamptz);
+      CREATE TABLE custom_chat_history (session_id text, sender_type text, created_at timestamptz, channel varchar(16));
       CREATE TABLE tg_bot_configs (id bigserial PRIMARY KEY, owner_user_id text, preset_agent_id text);
       CREATE TABLE tg_bot_messages (config_id bigint, role text, created_at timestamptz);
       CREATE TABLE agents (id serial PRIMARY KEY, name text, display_name text);

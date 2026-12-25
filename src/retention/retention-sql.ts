@@ -7,10 +7,13 @@ const TG_UID = `tc.owner_user_id ~ '${RETENTION_UID_SQL_RE}'`;
 // (и заблокированные) аккаунты в рассылку не попадают на уровне SQL. Строки
 // user_id без state (legacy NULL) тоже отсекаются: fail-closed для платного
 // транспорта; см. FU-T11-2 про нормализацию NULL-state.
+// Веб-ветки берут из custom_chat_history только веб (channel IS NULL): личка
+// Telegram с 2026-12 пишется и туда, и в tg_bot_messages (спека
+// 2026-12-25-tg-bot-via-relay, 1а) — её читают Telegram-ветки.
 export const GENERAL_SEGMENT_SQL = `WITH last_chat AS (
   SELECT split_part(session_id,'_',1) AS uid, split_part(session_id,'_',2) AS assistant_id, max(created_at) AS last_at
     FROM custom_chat_history
-   WHERE sender_type='human' AND ${UID}
+   WHERE sender_type='human' AND channel IS NULL AND ${UID}
      AND split_part(session_id,'_',1) <> ALL($1) AND split_part(session_id,'_',1) !~ $2
    GROUP BY 1,2
   UNION ALL
@@ -36,7 +39,7 @@ export const CURIOUS_SEGMENT_SQL = `WITH last_chat AS (
   SELECT uid, max(last_at) AS last_at FROM (
     SELECT split_part(session_id,'_',1) AS uid, max(created_at) AS last_at
       FROM custom_chat_history
-     WHERE sender_type='human' AND ${UID}
+     WHERE sender_type='human' AND channel IS NULL AND ${UID}
        AND split_part(session_id,'_',1) <> ALL($1) AND split_part(session_id,'_',1) !~ $2
      GROUP BY 1
     UNION ALL

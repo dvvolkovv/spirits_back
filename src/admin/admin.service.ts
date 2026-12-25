@@ -1903,6 +1903,10 @@ export class AdminService implements OnModuleInit {
              FROM custom_chat_history
              WHERE session_id LIKE $1 || '\\_%' ESCAPE '\\'
                AND sender_type = 'human'
+               -- channel IS NULL: личка Telegram с 2026-12 пишется и сюда, и в
+               -- tg_bot_messages (спека 2026-12-25-tg-bot-via-relay, 1а); её
+               -- считает Telegram-ветка ниже.
+               AND channel IS NULL
                AND created_at >= now() - make_interval(days => $2)
              GROUP BY 1
              UNION ALL
@@ -2102,6 +2106,10 @@ export class AdminService implements OnModuleInit {
            FROM custom_chat_history c
            LEFT JOIN agents a ON a.id = c.agent
            WHERE c.session_id LIKE $1 || '\\_%' ESCAPE '\\'
+             -- channel IS NULL: личка Telegram с 2026-12 пишется и сюда, и в
+             -- tg_bot_messages (спека 2026-12-25-tg-bot-via-relay, 1а); её
+             -- показывает Telegram-ветка ниже.
+             AND c.channel IS NULL
            UNION ALL
            SELECT
              'tg-' || m.id::text,

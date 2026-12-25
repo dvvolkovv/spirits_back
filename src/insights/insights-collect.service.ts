@@ -86,12 +86,18 @@ export class InsightsCollectService {
     return { conversations, signals, names };
   }
 
+  /**
+   * Веб-чат. Личка Telegram с 2026-12 пишется и в эту ленту, и в
+   * tg_bot_messages (спека 2026-12-25-tg-bot-via-relay, 1а) — её собирает
+   * telegram(), здесь только channel IS NULL, иначе разговор попал бы дважды.
+   */
   private async web(p: unknown[], agents: Map<string, string>): Promise<Conversation[]> {
     const r = await this.pg.query(
       `SELECT h.session_id, split_part(h.session_id, '_', 1) AS user_id, split_part(h.session_id, '_', 2) AS assistant_ref,
               h.sender_type, h.content
          FROM custom_chat_history h
         WHERE h.created_at >= $1 AND h.created_at < $2 AND h.message_type = 'text'
+          AND h.channel IS NULL
           AND ${liveUserSql(`split_part(h.session_id, '_', 1)`)}
         ORDER BY h.session_id, h.created_at, h.id`,
       p,
