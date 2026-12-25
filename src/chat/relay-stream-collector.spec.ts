@@ -53,7 +53,7 @@ describe('RelayStreamCollector', () => {
 
   it('хвост без перевода строки дочитывается в end(); мусорные строки пропускаются', () => {
     const c = new RelayStreamCollector();
-    c.feed('data: {битый json}\n: ping\n');
+    c.feed('data: {битый json}\n: ping\ndata: null\n');
     c.feed(`data: ${JSON.stringify({ type: 'delta', text: 'хвост' })}`);
     c.end();
     expect(c.text()).toBe('хвост');
