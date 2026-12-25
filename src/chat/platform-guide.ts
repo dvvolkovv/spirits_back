@@ -185,13 +185,24 @@ export function customAssistantHelpLine(tool: string): string {
 /**
  * Блок для Telegram-бота со штатным ассистентом (tg-bot/tg-router.service.ts).
  * Кабинет назван адресом: в группе бывают люди, которые Linkeon не видели.
- * В Telegram нет файлов на выдачу, кода, календаря, рутин и звонка — в веб-чате
- * они есть. Озвучка есть и там (голосовые ответы бота), её в список не ставим.
+ * Старый путь (локальный CLI): нет файлов на выдачу, кода, календаря, рутин и
+ * звонка — в веб-чате они есть. relay — ход через релей (спека
+ * 2026-12-25-tg-bot-via-relay): инструменты те же, что в вебе, кроме календаря
+ * и регулярных сообщений (этап 2). Озвучка есть в обоих (голосовые ответы бота).
  * helpTool — справка есть в ходе; initiative — только в ходе владельца.
  * Ссылки — только полным адресом (linksRule('plain')): бот шлёт простой текст.
  */
-export function telegramPlatformGuide(lang: string, opts: { helpTool?: string; initiative?: boolean } = {}): string {
+export function telegramPlatformGuide(
+  lang: string,
+  opts: { helpTool?: string; initiative?: boolean; relay?: boolean } = {},
+): string {
   const l = labelsFor(lang);
+  const toolsLine = opts.relay
+    ? 'Здесь у тебя те же инструменты, что в веб-чате Linkeon: документы и таблицы файлами, расчёты кодом, картинки, ' +
+      'видео. Календарь и регулярные сообщения в Telegram пока недоступны — их предложи сделать в веб-чате.'
+    : 'В веб-чате Linkeon у ассистентов больше инструментов, чем здесь: документы и таблицы файлами, расчёты кодом, ' +
+      'календарь, регулярные сообщения и голосовой звонок. Просят то, чего в этом чате нет, — так и скажи и предложи ' +
+      'сделать это в веб-чате.';
   return [
     '--- LINKEON ---',
     'Этот бот — ассистент Linkeon. У Linkeon есть веб-кабинет my.linkeon.io. Если спрашивают, что это за бот, что ещё ' +
@@ -199,9 +210,7 @@ export function telegramPlatformGuide(lang: string, opts: { helpTool?: string; i
       'так, как они подписаны (в кавычках). Чего в списке нет, не выдумывай.',
     platformSections(lang),
     linksRule('plain'),
-    'В веб-чате Linkeon у ассистентов больше инструментов, чем здесь: документы и таблицы файлами, расчёты кодом, ' +
-      'календарь, регулярные сообщения и голосовой звонок. Просят то, чего в этом чате нет, — так и скажи и предложи ' +
-      'сделать это в веб-чате.',
+    toolsLine,
     `Такой же бот для своей Telegram-группы заводится в «${l.studio}» → «${l.studioBots}».`,
     ...(opts.helpTool ? [helpRule(l, opts.helpTool)] : []),
     ...(opts.initiative ? [INITIATIVE_RULE] : []),
