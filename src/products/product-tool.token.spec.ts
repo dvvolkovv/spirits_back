@@ -90,6 +90,25 @@ describe('токен инструмента продуктов', () => {
     expect(p.exp - p.iat).toBe(2 * 60 * 60);
   });
 
+  // ttlSeconds — потолок срока, а не поле подписи: токен, который уходит на
+  // релей (products-relay-fields.ts), живёт не дольше хода там. Продлить срок
+  // канала им нельзя.
+  it('ttlSeconds ограничивает срок сверху и в подпись не попадает', () => {
+    const t = signProductToolToken('79030169187', 'telegram', { ttlSeconds: 30 * 60 });
+    const p: any = jwt.decode(t);
+    expect(p.exp - p.iat).toBe(30 * 60);
+    expect(p.ttlSeconds).toBeUndefined();
+    expect(verifyProductToolToken(t)).toEqual({ userId: '79030169187', channel: 'telegram', turn: null });
+    const longer: any = jwt.decode(signProductToolToken('79030169187', 'web', { ttlSeconds: 24 * 60 * 60 }));
+    expect(longer.exp - longer.iat).toBe(30 * 60);
+  });
+
+  // NaN дал бы exp: NaN — токен, который jsonwebtoken не считает просроченным
+  // никогда; 0 и меньше — мёртвый токен. И то и другое — ошибка в коде.
+  it.each([[0], [-60], [NaN], [1.5]])('ttlSeconds=%p — отказ при выпуске', (ttlSeconds) => {
+    expect(() => signProductToolToken('79030169187', 'web', { ttlSeconds })).toThrow(/Срок/);
+  });
+
   // Срок берётся по каналу; незнакомый канал без проверки дал бы expiresIn
   // undefined — то есть токен без срока вовсе.
   it('незнакомый канал при выпуске — отказ, а не вечный токен', () => {

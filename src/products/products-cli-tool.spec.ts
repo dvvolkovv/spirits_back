@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import * as fs from 'fs';
 import * as path from 'path';
+import * as jwt from 'jsonwebtoken';
 import { PATH_METADATA } from '@nestjs/common/constants';
 import { helpCliMcp, LINKEON_HELP_CLI_TOOL_NAME, OPEN_PAGE_CLI_PROMPT, OPEN_PAGE_CLI_TOOL_NAME, productsCliMcp, PRODUCTS_CLI_TOOL_NAME, REPORT_PROBLEM_CLI_TOOL_NAME } from './products-cli-tool';
 import { OPEN_PAGE_TOOL_NAME } from '../chat/web-page/open-page.tool';
@@ -75,6 +76,15 @@ describe('инструмент продуктов для локального CL
       channel: 'telegram',
       turn: null,
     });
+  });
+
+  // Локальный путь бота: токен не покидает сервер, у хода таймаута нет — срок
+  // канала, 2 часа. Потолок 30 минут — только у токена для релея
+  // (products-relay-fields.ts).
+  it('локальный CLI Telegram — токен на 2 часа, и у справки тоже', () => {
+    const exp = (bearer: string) => { const p: any = jwt.decode(bearer.replace(/^Bearer /, '')); return p.exp - p.iat; };
+    expect(exp(bearerOf(productsCliMcp('70000000000', 'telegram')))).toBe(2 * 60 * 60);
+    expect(exp(String(helpCliMcp('70000000000', 'telegram').mcpServers.products.headers?.Authorization))).toBe(2 * 60 * 60);
   });
 
   // Имя складывает CLI: mcp__<ключ сервера>__<имя инструмента>. Ключ — наш

@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import * as jwt from 'jsonwebtoken';
 import { productsRelayFields } from './products-relay-fields';
 import { verifyProductToolToken } from '../products/product-tool.token';
 
@@ -58,5 +59,16 @@ describe('поля инструмента продуктов для релея',
   it('язык, клиент и вид ассистента для справки едут в подписи токена', () => {
     const f = productsRelayFields('u-test', { lang: 'en', client: 'app', agent: 'custom' });
     expect(verifyProductToolToken(f.products_token)).toEqual({ userId: 'u-test', channel: 'web', lang: 'en', client: 'app', agent: 'custom', turn: null });
+  });
+
+  // Токен уходит за периметр, а ход через релей ограничен ~13 минутами: срок
+  // как у веба и для Telegram. Локальный CLI бота (products-cli-tool.ts) —
+  // по-прежнему 2 часа: там токен сервер не покидает.
+  it('токен Telegram для релея — 30 минут, поля ttlSeconds в подписи нет', () => {
+    const f = productsRelayFields('u-test', { client: 'telegram' }, 'telegram');
+    const p: any = jwt.decode(f.products_token);
+    expect(p.exp - p.iat).toBe(30 * 60);
+    expect(p.ttlSeconds).toBeUndefined();
+    expect(verifyProductToolToken(f.products_token).channel).toBe('telegram');
   });
 });
