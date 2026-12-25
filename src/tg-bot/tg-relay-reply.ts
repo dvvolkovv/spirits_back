@@ -10,15 +10,24 @@
  * runChannelTurn из video_jobs (ChannelTurnResult.videoJobIds), как веб.
  */
 
+import { CABINET_ORIGIN } from '../platform-kb/section-links';
+
 /*
  * Регулярки — без квадратичного бэктрекинга: ответ модели разбирается в
  * процессе API (pm2 — один процесс), и злая строка из сотни тысяч «[» или
  * пробелов держала бы его секундами. Поэтому текст в скобках не захватывает
  * «[» (`[^\][]`), адрес — ни «[», ни «]», а разделитель таблицы проверяется по
  * обрезанной строке без крайних `\s*`.
+ *
+ * Адрес — с одним уровнем скобок: `https://a/x_(1).png`, вики `Foo_(bar)`.
+ * Картинка — с любым адресом: не по http (`data:`, путь) она вырезается
+ * целиком, а не остаётся в тексте простынёй base64.
  */
-const IMAGE_RE = /!\[[^\][]*\]\((https?:\/\/[^\s()[\]]+)\)/g;
-const LINK_RE = /\[([^\][]+)\]\((https?:\/\/[^\s()[\]]+)\)/g;
+const URL_BODY = String.raw`(?:[^\s()[\]]|\([^\s()[\]]*\))+`;
+const IMAGE_RE = new RegExp(String.raw`!\[[^\][]*\]\((${URL_BODY})\)`, 'g');
+const LINK_RE = new RegExp(String.raw`\[([^\][]+)\]\((https?:\/\/${URL_BODY})\)`, 'g');
+/** Метка веба `{{…}}` (spirits_front src/utils/customMarkdown.tsx). */
+const WEB_TAG_RE = /\{\{([^{}]*)\}\}/g;
 const VIDEO_JOB_RE = /\[VIDEO_JOB:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\]/gi;
 /** Метки, которые веб рисует карточками; их инструменты в Telegram на этапе 1 выключены. */
 const WEB_MARKER_RE = /\[CALENDAR_PROPOSAL:[^\][]*\]/gi;
@@ -58,7 +67,7 @@ function capInput(s: string): string {
 export function splitRelayReply(raw: string): RelayReplyParts {
   const images: string[] = [];
   let text = capInput(raw).replace(IMAGE_RE, (_m, url: string) => {
-    if (!images.includes(url)) images.push(url);
+    if (/^https?:\/\//i.test(url) && !images.includes(url)) images.push(url);
     return '';
   });
   text = text.replace(VIDEO_JOB_RE, '');
@@ -93,10 +102,12 @@ function toTelegramText(md: string): string {
     let line = raw.replace(/`([^`]+)`/g, (_m, c: string) => `${CODE_OPEN}${codes.push(c) - 1}${CODE_CLOSE}`);
     const trimmed = line.trim();
     if (trimmed.length > 1 && trimmed.startsWith('|') && trimmed.endsWith('|')) {
-      line = trimmed.slice(1, -1).split('|').map((c) => c.trim()).filter(Boolean).join(' — ');
+      // Пустые ячейки остаются: иначе столбцы съезжают.
+      line = trimmed.slice(1, -1).split('|').map((c) => c.trim()).join(' — ');
     }
     line = line.replace(/^\s{0,3}#{1,6}\s+/, '');
     line = line.replace(/^(\s*)[-*+]\s+/, '$1• ');
+    line = line.replace(WEB_TAG_RE, (_m, inner: string) => webTagText(inner));
     line = line.replace(LINK_RE, (_m, t: string, u: string) => (t.trim() === u ? u : `${t}: ${u}`));
     line = line.replace(/\*\*([^*]+)\*\*/g, '$1');
     line = line.replace(STAR_ITALIC_RE, '$1$2');
@@ -107,6 +118,33 @@ function toTelegramText(md: string): string {
     out.push(line.trimEnd());
   }
   return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/**
+ * Метка веба → текст. Их модель копирует из общей с вебом истории лички.
+ * Ссылка — «текст: адрес» (путь — от кабинета: в Telegram «/profile» бот
+ * принял бы за команду), кнопка — её подпись. Остальное — озвучка, звонок,
+ * встреча — в Telegram не оживёт и вырезается. Разбор — как у кабинета: у
+ * ссылки адрес — всё после «url:», у кнопки подпись — до первой «|».
+ */
+function webTagText(inner: string): string {
+  const head = /^\s*(\w+)\s*:/.exec(inner);
+  if (!head) return '';
+  const body = inner.slice(head[0].length);
+  const bar = body.indexOf('|');
+  const label = (bar < 0 ? body : body.slice(0, bar)).trim();
+  switch (head[1].toLowerCase()) {
+    case 'button':
+      return label;
+    case 'link': {
+      const url = bar < 0 ? '' : body.slice(bar + 1).trim().replace(/^url\s*:\s*/i, '');
+      if (!url) return label;
+      const abs = /^https?:\/\//i.test(url) ? url : `${CABINET_ORIGIN}${url.startsWith('/') ? '' : '/'}${url}`;
+      return label && label !== abs ? `${label}: ${abs}` : abs;
+    }
+    default:
+      return '';
+  }
 }
 
 /** Строка истории бота (tg_bot_messages): текст, картинки и имена файлов хода. */
