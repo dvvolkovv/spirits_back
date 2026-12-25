@@ -140,7 +140,7 @@ describe('метки веба {{…}}', () => {
     const p = splitRelayReply(
       'Итог звонка.\n{{audio:id=0b8c3f2e-1111-4222-8333-944445555666}}\n' +
       '{{voice_call: id=0b8c3f2e-1111-4222-8333-944445555666}}\n' +
-      'Встреча {{meeting_join: code=ABCDEF title=Планёрка}} {{audio}}\nдалее',
+      'Встреча {{meeting_join: code=ABCDEF title=Планёрка}}\nдалее',
     );
     expect(p.text).toBe('Итог звонка.\n\nВстреча\nдалее');
   });
@@ -157,6 +157,13 @@ describe('метки веба {{…}}', () => {
     );
     expect(p.images).toEqual([]);
     expect(p.text).toBe('Вот:\n\nПривет, {{name}}!');
+  });
+
+  // У настоящих меток (кабинет и старый путь бота) двоеточие есть всегда;
+  // голые {{link}} и {{image}} — заглушки в тексте («подставьте {{link}}»).
+  it('{{link}} и {{image}} без двоеточия остаются', () => {
+    expect(markdownToTelegramText('Подставьте {{link}} и {{image}}, а также {{file}}, {{video}}, {{button}}, {{audio}}.'))
+      .toBe('Подставьте {{link}} и {{image}}, а также {{file}}, {{video}}, {{button}}, {{audio}}.');
   });
 
   it('фигурные скобки вне набора меток веба — обычный текст, не трогаем', () => {
@@ -198,6 +205,8 @@ describe('разбор не встаёт на злых строках', () => {
     ['уголки цитаты', '>'.repeat(N) + 'x'],
     ['начала меток озвучки', '{{audio'.repeat(N / 7)],
     ['начала маркеров бота', '{{image_'.repeat(N / 8)],
+    ['скобки метки и пробелы', '{{' + ' '.repeat(N)],
+    ['маркер без закрывающих скобок', '{{image:' + 'x'.repeat(N)],
   ])('%s — быстрее 200 мс', (_name, s) => {
     const t0 = Date.now();
     splitRelayReply(s);

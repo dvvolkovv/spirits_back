@@ -27,8 +27,9 @@ const URL_BODY = String.raw`(?:[^\s()[\]]|\([^\s()[\]]*\))+`;
 const IMAGE_RE = new RegExp(String.raw`!\[[^\][]*\]\((${URL_BODY})\)`, 'g');
 const LINK_RE = new RegExp(String.raw`\[([^\][]+)\]\((${URL_BODY})\)`, 'g');
 /**
- * Метка `{{слово:…}}` или `{{слово}}` — только из известного набора.
- * `{{name}}` в обычном тексте — шаблон, а не метка, его не трогаем.
+ * Метка `{{слово:…}}` — только из известного набора и только с двоеточием:
+ * оно есть у всех настоящих меток, а `{{name}}`, `{{link}}`, `{{image}}` в
+ * обычном тексте — заглушки («подставьте {{link}}»), их не трогаем.
  * - Кабинета (spirits_front src/utils/customMarkdown.tsx): audio, button,
  *   link, meeting_join, voice_call — модель копирует их из общей с вебом
  *   истории лички.
@@ -39,7 +40,7 @@ const LINK_RE = new RegExp(String.raw`\[([^\][]+)\]\((${URL_BODY})\)`, 'g');
  *   вырезается.
  */
 const WEB_TAG_RE =
-  /\{\{\s*(audio|button|link|meeting_join|voice_call|image_compose|image_edit|image|upscale|video|file)\s*(?::([^{}]*))?\}\}/gi;
+  /\{\{\s*(audio|button|link|meeting_join|voice_call|image_compose|image_edit|image|upscale|video|file)\s*:([^{}]*)\}\}/gi;
 /** Строка-разделитель целиком: `***`, `* * *`, `- - -`, `___` — по строке после trim(). */
 const HR_RE = /^([-*_])(?:\s*\1){2,}$/;
 /** Ведущие `>` цитаты, в том числе вложенной. */
@@ -125,7 +126,7 @@ function toTelegramText(md: string): string {
     }
     line = line.replace(/^\s{0,3}#{1,6}\s+/, '');
     line = line.replace(/^(\s*)[-*+]\s+/, '$1• ');
-    line = line.replace(WEB_TAG_RE, (_m, tag: string, body?: string) => webTagText(tag, body ?? ''));
+    line = line.replace(WEB_TAG_RE, (_m, tag: string, body: string) => webTagText(tag, body));
     line = line.replace(LINK_RE, (_m, t: string, u: string) => linkText(t, u));
     // Курсив — до жирного: в `**Важно: *срок* до**` жирное правило не видит
     // пары из-за звёздочек внутри. И ещё раз после: от `***жирный курсив***`

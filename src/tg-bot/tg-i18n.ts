@@ -517,7 +517,7 @@ const fr: Catalog = frenchTypography({
   video_failed: '⚠️ Impossible de générer la vidéo.',
   video_expired: '⚠️ La vidéo a été générée, mais n’a pas pu être livrée — le lien a expiré.',
   relay_waiting_web: '⏳ Je termine une réponse dans le chat web, puis je réponds ici.',
-  relay_web_busy: '⏳ Une réponse est encore en cours dans le chat web. Votre message est enregistré — écrivez ici un peu plus tard et je répondrai à tout d’un coup.',
+  relay_web_busy: '⏳ Une réponse est encore en cours dans le chat web. Votre message est enregistré — écrivez ici un peu plus tard et je répondrai à tout en une seule fois.',
   relay_file_failed: '⚠️ Impossible d’envoyer le fichier « {name} ». Demandez-moi de le renvoyer.',
 
   meeting_who: 'L’assistant va rejoindre la réunion.',
@@ -641,7 +641,7 @@ const es: Catalog = {
   video_failed: '⚠️ No se pudo generar el vídeo.',
   video_expired: '⚠️ El vídeo se generó, pero no se pudo entregar: el enlace caducó.',
   relay_waiting_web: '⏳ Estoy terminando una respuesta en el chat web; después respondo aquí.',
-  relay_web_busy: '⏳ Todavía hay una respuesta en curso en el chat web. Tu mensaje está guardado: escribe aquí de nuevo un poco más tarde y te responderé todo a la vez.',
+  relay_web_busy: '⏳ Todavía hay una respuesta en curso en el chat web. Tu mensaje está guardado: escribe aquí de nuevo un poco más tarde y te responderé a todo a la vez.',
   relay_file_failed: '⚠️ No se pudo enviar el archivo «{name}». Pídeme que lo envíe otra vez.',
 
   meeting_who: 'El asistente entrará en la reunión.',
