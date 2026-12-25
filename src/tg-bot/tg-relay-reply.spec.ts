@@ -34,6 +34,22 @@ describe('markdownToTelegramText', () => {
   it('курсив звёздочками и подчёркиваниями в одной строке', () => {
     expect(markdownToTelegramText('*важно* и _тоже_')).toBe('важно и тоже');
   });
+
+  // Звёздочка рядом с буквой или цифрой — не курсив: формулы, умножение, маски.
+  it('звёздочки в формуле, умножении и масках файлов остаются', () => {
+    expect(markdownToTelegramText('Формула `=B2*C2*D2` в ячейке E2')).toBe('Формула =B2*C2*D2 в ячейке E2');
+    expect(markdownToTelegramText('2*3*4 = 24')).toBe('2*3*4 = 24');
+    expect(markdownToTelegramText('Файлы *.xlsx и *.csv')).toBe('Файлы *.xlsx и *.csv');
+  });
+
+  it('курсив звёздочками в обычной фразе по-прежнему снимается', () => {
+    expect(markdownToTelegramText('Это *очень важно* для нас.')).toBe('Это очень важно для нас.');
+  });
+
+  it('инлайн-код — как есть, разметка внутри не обрабатывается', () => {
+    expect(markdownToTelegramText('`**не жирный**` и `[a](https://x.io)` и `_x_`'))
+      .toBe('**не жирный** и [a](https://x.io) и _x_');
+  });
 });
 
 describe('splitRelayReply', () => {
