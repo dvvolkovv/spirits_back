@@ -43,12 +43,6 @@ export function outputFileLines(files: RelayOutputFile[], agentUrl: string): str
   return files.map((f) => `[Скачать ${f.name}](${base}${f.url})`);
 }
 
-/** Имя и адрес из собственной строки бэка `[Скачать имя](адрес)`; другая строка — null. */
-export function parseLinkLine(line: string): { name: string; url: string } | null {
-  const m = line.match(LINK_LINE_RE);
-  return m ? { name: m[1], url: m[2] } : null;
-}
-
 /**
  * Ссылки `[Скачать имя](адрес релея)` → на наше хранилище.
  *

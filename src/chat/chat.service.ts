@@ -48,6 +48,8 @@ import { ProductActionsService } from '../products/product-actions.service';
 import { productActionTail, stripProductActionBlocks } from '../products/product-action-tail';
 import { ChatFileStore, PERSIST_TURN_BUDGET_MS } from './chat-files/chat-file-store';
 import { RelayOutputFile, collectOutputFiles, outputFileLines, storeRelayLinks } from './chat-files/relay-links';
+import { relayFilesPrefix } from './chat-files/file-meta';
+import { RelayStreamCollector } from './relay-stream-collector';
 import { ChatUploadsService } from './chat-uploads/chat-uploads.service';
 import { errKind } from './chat-uploads/err-kind';
 import { BalanceContextService } from '../tokens/balance-context.service';
@@ -363,6 +365,56 @@ export interface ChargedAgentReply extends AgentReplyOutcome {
   tokens: number;
   costUsd: number;
   charge: SdkCharge;
+  durationMs: number;
+}
+
+/** Файл, который внешний канал отдаёт в ход релея (multipart-поле `files`). */
+export interface ChannelTurnFile {
+  name: string;
+  buffer: Buffer;
+  contentType: string;
+}
+
+/**
+ * Ход релея для внешнего канала (Telegram) — ChatService.runChannelTurn.
+ * Спека 2026-12-25-tg-bot-via-relay-design.md, разделы 1 и 1а.
+ */
+export interface ChannelTurnParams {
+  /** Кто платит и от чьего имени инструменты — владелец бота. */
+  userId: string;
+  /** Ключ сессии релея, уже готовый: личка — из buildUploadHandoff, группа — свой. */
+  relaySid: string;
+  /**
+   * Общий с вебом разговор (личка): ход встаёт в учёт кабинета этой пары
+   * (activeTurns) — открытая вкладка показывает «ассистент работает» и
+   * придерживает новое сообщение, а не обрывает ход.
+   */
+  conversationAssistantId?: string;
+  systemPrompt: string;
+  /** Хвост переписки — релей вставит его только при холодном старте сессии. */
+  history?: string;
+  message: string;
+  files?: ChannelTurnFile[];
+  products?: { products_token: string; products_mcp_url: string };
+  linkeon: LinkeonRelayFields;
+  talerid?: { token: string; mcpUrl: string } | null;
+  /** Шаг работы — для статуса в чате: имя инструмента и, если релей прислал, его обрезанные аргументы. */
+  onTool?: (tool: string, input?: string) => void;
+  /** Метка строки billing[…] в журнале. */
+  billingContext: string;
+  /** Ассистент — для алерта страховки списания. */
+  alertAssistantId: string;
+}
+
+export interface ChannelTurnResult {
+  text: string;
+  failed: boolean;
+  failReason?: string;
+  /** Стоимость хода в токенах — та же формула, что у веб-хода. 0 у упавшего хода. */
+  tokens: number;
+  usd: number;
+  /** Файлы хода: адрес — копия в нашем хранилище, а если копия не вышла — релей. */
+  files: Array<{ name: string; url: string }>;
   durationMs: number;
 }
 
@@ -3525,6 +3577,180 @@ ${LanguageService.buildDirective(userLanguage)}`;
     userId: string, assistantId: string, message: string, sessionIdOverride?: string, opts: AgentReplyOpts = {},
   ): Promise<ChargedAgentReply> {
     return this.agentReply(userId, assistantId, message, sessionIdOverride, true, opts);
+  }
+
+  /**
+   * Ход релея для внешнего канала — Telegram-бот (спека
+   * 2026-12-25-tg-bot-via-relay-design.md). Промпт целиком от вызывающего:
+   * у бота свои ассистенты пользователя и свой промпт группы, а личка берёт
+   * персону, ключ сессии и хвост из buildUploadHandoff — тот же разговор, что
+   * и веб. Остальное — как у хода с вложениями (uploadAndChat): учёт идущих
+   * ходов, шлагбаум выката, копия файлов хода в хранилище, стоимость хода по
+   * computeSdkCharge от turnCostUsd (не done.costUsd — у возобновлённой сессии
+   * это стоимость всей сессии, инцидент 14.10.2026).
+   *
+   * Списания здесь нет: у бота платит владелец через TgBillingService, и
+   * токены считает вызывающий из `tokens`. Упавший ход (failed) — tokens 0.
+   *
+   * Сессия занята запросом к релею, а у общего разговора ещё и ходом кабинета
+   * этой пары, — RelaySessionBusyError без вызова релея: иначе релей
+   * пре-эмптил бы идущий ход (activeChildren). Сбой запроса или потока, кроме
+   * шлагбаума выката, — бросок; метки хода снимаются и тогда.
+   */
+  async runChannelTurn(p: ChannelTurnParams): Promise<ChannelTurnResult> {
+    const startedAt = Date.now();
+    const AGENT_URL = process.env.AGENT_URL || 'https://r.linkeon.io';
+    // Модель — личный выбор владельца или общий рубильник, как у веб-хода.
+    // До проверки занятости: проверка и метки ниже — в одном tick, без await
+    // между ними. Иначе за время этого запроса в сессию успел бы войти
+    // веб-ход, и метка этого хода перезаписала бы его.
+    const route = await resolveAnswerProvider(false, p.userId, this.llmProvider);
+    const FormData = require('form-data');
+    // Форма multipart — поток: на каждый повтор под шлагбаумом — новая.
+    const buildForm = () => {
+      const fd = new FormData();
+      for (const f of p.files ?? []) fd.append('files', f.buffer, { filename: f.name, contentType: f.contentType });
+      fd.append('message', p.message);
+      fd.append('sessionId', p.relaySid);
+      // Без поля релей подставил бы свой «universal agent» вместо персоны.
+      if (p.systemPrompt) fd.append('systemPrompt', p.systemPrompt);
+      if (p.history) fd.append('history', p.history);
+      if (p.products) {
+        fd.append('products_token', p.products.products_token);
+        fd.append('products_mcp_url', p.products.products_mcp_url);
+      }
+      appendLinkeonFields(fd, p.linkeon);
+      if (p.talerid) {
+        fd.append('talerid_token', p.talerid.token);
+        fd.append('talerid_mcp_url', p.talerid.mcpUrl);
+      }
+      for (const [k, v] of Object.entries(relayProviderFields(false, route.provider))) fd.append(k, v);
+      return fd;
+    };
+
+    const turnKey = p.conversationAssistantId ? `${p.userId}_${p.conversationAssistantId}` : null;
+    // Ход кабинета открывает activeTurns сразу, а до релея (relayRunning)
+    // доходит через несколько await — у общего разговора смотрим обе метки.
+    // Между waitConversationIdle и этим местом у вызывающего свои await, и
+    // веб-ход, вошедший туда, ловится здесь.
+    if (this.relayRunning.has(p.relaySid) || (turnKey !== null && this.activeTurns.has(turnKey))) {
+      throw new RelaySessionBusyError(p.relaySid);
+    }
+    const turnMark = turnKey ? this.openTurn(turnKey) : 0;
+    const relayMark = this.beginRelayRun(p.relaySid);
+    this.beginStream();
+    try {
+      const collector = new RelayStreamCollector(p.onTool);
+      let drainFailure: string | null = null;
+      try {
+        const resp: any = await this.postRelayTurn(p.relaySid, relayMark, null, () => {
+          const fd = buildForm();
+          return axios.post(`${AGENT_URL}/chat`, fd, {
+            headers: { ...fd.getHeaders(), ...relayAuthHeaders() },
+            responseType: 'stream',
+            timeout: 600000,
+            maxRedirects: 0,
+          });
+        });
+        await new Promise<void>((resolve, reject) => {
+          // Строки собирает декодер потока: chunk.toString() на каждый кусок
+          // резал бы кириллицу на границе кусков, и в ответе Telegram — чистом
+          // тексте — появлялось бы «�».
+          resp.data.setEncoding('utf8');
+          resp.data.on('data', (chunk: string) => collector.feed(chunk));
+          resp.data.on('end', () => { collector.end(); resolve(); });
+          resp.data.on('error', reject);
+        });
+      } catch (e) {
+        if (!(e instanceof RelayDrainingError)) throw e;
+        // Шлагбаум выката — штатный исход: ход не состоялся, списывать нечего.
+        logRelayDrainOutcome(this.logger, e);
+        drainFailure = e.superseded ? 'relay_superseded' : 'relay_draining';
+      } finally {
+        // Процесс релея закончился — метку снимаем ДО копирования файлов
+        // (см. комментарий у объявления relayRunning).
+        this.endRelayRun(p.relaySid, relayMark);
+      }
+
+      const text = drainFailure ? '' : stripProductActionBlocks(this.stripToolTags(collector.text())).trim();
+      let files: Array<{ name: string; url: string }> = [];
+      if (!drainFailure && collector.outputFiles.length > 0) {
+        // Копия к нам: на релее файлы живут во временном /tmp. storeRelayLinks
+        // не бросает и без хранилища возвращает строки как были — с адресом релея.
+        const lines = outputFileLines(collector.outputFiles, AGENT_URL);
+        const stored = await this.storeRelayLinks(lines, AGENT_URL, { userId: p.userId });
+        // Файл — по индексу, а не обратным разбором строки: storeRelayLinks
+        // отдаёт строки один к одному, а имя придумывает модель — `x](y.txt`
+        // жадный разбор понял бы неверно, имя с переводом строки не разобрал
+        // бы вовсе, и файл молча пропал бы.
+        const relayBase = relayFilesPrefix(AGENT_URL).slice(0, -'/files/'.length);
+        files = collector.outputFiles.map((f, i) => {
+          const prefix = `[Скачать ${f.name}](`;
+          const line = stored[i] ?? lines[i];
+          // Строку сменила копия в хранилище — адрес из неё; иначе — адрес релея.
+          const url = line !== lines[i] && line.startsWith(prefix) && line.endsWith(')')
+            ? line.slice(prefix.length, -1)
+            : `${relayBase}${f.url}`;
+          return { name: f.name, url };
+        });
+      }
+
+      const failed = !!drainFailure || collector.failed || !collector.gotDone;
+      const failReason = drainFailure
+        ?? (collector.failed ? collector.failReason : !collector.gotDone ? 'no_done' : undefined);
+      if (failed) {
+        return { text, failed, failReason, tokens: 0, usd: 0, files, durationMs: Date.now() - startedAt };
+      }
+      const turnCost = new RelayTurnCost();
+      for (const ev of collector.dones) turnCost.add(ev);
+      const charge = capFallbackCharge(
+        this.computeSdkCharge(collector.usage, collector.costUsd, text, turnCost.usd),
+        collector.fallback ? await this.fallbackTurnCap(p.userId) : null,
+      );
+      const logLine = `billing[${p.billingContext}:${charge.source}]: tokens=${charge.tokens} ${charge.note}`;
+      if (charge.source === 'length') this.logger.warn(logLine);
+      else this.logger.log(logLine);
+      this.alertTurnCostFloor(p.userId, p.alertAssistantId, charge, charge.tokens);
+      return {
+        text,
+        failed,
+        failReason,
+        tokens: charge.tokens,
+        usd: charge.usd,
+        files,
+        durationMs: Date.now() - startedAt,
+      };
+    } finally {
+      this.endStream();
+      if (turnKey) this.closeTurn(turnKey, turnMark);
+    }
+  }
+
+  /**
+   * Ждёт, пока в разговоре нет идущего хода: ни запроса к релею по этой сессии
+   * (relayRunning), ни хода кабинета этой пары (activeTurns). Для лички
+   * Telegram — общего с вебом разговора (спека 2026-12-25-tg-bot-via-relay,
+   * 1а): иначе её ход пре-эмптил бы ответ, который сейчас пишется в вебе.
+   * true — дождались, false — вышло время.
+   *
+   * Между «свободно» и меткой runChannelTurn у вызывающего есть await —
+   * если туда успеет веб-ход, runChannelTurn честно бросит
+   * RelaySessionBusyError: у него проверка и метки в одном tick.
+   */
+  async waitConversationIdle(
+    relaySid: string,
+    userId: string,
+    assistantId: string,
+    timeoutMs: number,
+    sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  ): Promise<boolean> {
+    const key = `${userId}_${assistantId}`;
+    const deadline = Date.now() + timeoutMs;
+    while (this.relayRunning.has(relaySid) || this.activeTurns.has(key)) {
+      if (Date.now() >= deadline) return false;
+      await sleep(2000);
+    }
+    return true;
   }
 
   async recordAgentVersionTestCharge(
