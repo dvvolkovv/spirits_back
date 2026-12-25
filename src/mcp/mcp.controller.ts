@@ -110,7 +110,7 @@ export class McpController {
     // а не в поддержку: это не сбой инструмента.
     const denial = linkeonToolDenial(String(name), claims);
     if (denial) {
-      this.logger.log(`tools/call ${name} отклонён: channel=${claims.channel} scope=${claims.scope}`);
+      this.logger.log(`tools/call ${String(name).slice(0, 64)} отклонён: channel=${claims.channel} scope=${claims.scope}`);
       return { content: [{ type: 'text' as const, text: JSON.stringify({ ok: false, error: denial }) }], isError: true };
     }
     this.logger.log(`tools/call ${name} userId=${userId}`);
