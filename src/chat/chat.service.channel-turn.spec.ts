@@ -131,45 +131,70 @@ describe('runChannelTurn', () => {
     expect(r.tokens).toBe(Math.ceil(0.1 * SEAT_TOKENS_PER_USD));
   });
 
-  describe('видео хода — из video_jobs, как у веба', () => {
+  // Задача 23: видео хода — по метке хода (video_jobs.chat_turn_id, её пишет
+  // generate_video из токена инструментов), а не по владельцу и времени: ходы
+  // разных групп одного владельца, его веб-ход и форма видео пишут тот же user_id.
+  describe('видео хода — по метке хода', () => {
     const JOB = '0b8c3f2e-1111-4222-8333-944445555666';
+    const TURN = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
     const pgWithJob = () => ({
       query: jest.fn(async (sql: string, _params?: any[]) => (/FROM video_jobs/.test(sql) ? { rows: [{ id: JOB }] } : { rows: [] })),
     });
-    const videoCall = (pg: { query: jest.Mock }) => pg.query.mock.calls.find(([sql]) => /FROM video_jobs/.test(String(sql))) as any[] | undefined;
+    const videoCalls = (pg: { query: jest.Mock }) => pg.query.mock.calls.filter(([sql]) => /FROM video_jobs/.test(String(sql))) as any[][];
 
-    it('задания пользователя с начала хода — в videoJobIds; меткам в тексте не верим', async () => {
+    it('с меткой — задания этого хода в videoJobIds; меткам в тексте не верим', async () => {
       (axios.post as jest.Mock).mockResolvedValue({ data: sseStream([
         // Метку модель скопировала из общей с вебом истории — это старый ролик.
         { type: 'delta', text: 'Ролик в работе. [VIDEO_JOB:11111111-2222-4333-8444-555555555555]' },
         { type: 'done', usage: USAGE, turnCostUsd: 0.01 },
       ]) });
       const pg = pgWithJob();
-      const before = Date.now();
-      const r = await makeService({ pg }).runChannelTurn(base);
-      const after = Date.now();
+      const r = await makeService({ pg }).runChannelTurn({ ...base, turnId: TURN });
       expect(r.failed).toBe(false);
       expect(r.videoJobIds).toEqual([JOB]);
-      const call = videoCall(pg)!;
-      expect(String(call[0])).toMatch(/user_id = \$1 AND created_at >= \$2/);
-      expect(call[1][0]).toBe('u1');
-      const border = Date.parse(call[1][1]);
-      expect(border).toBeGreaterThanOrEqual(before);
-      expect(border).toBeLessThanOrEqual(after);
+      const calls = videoCalls(pg);
+      expect(calls).toHaveLength(1);
+      expect(String(calls[0][0])).toMatch(/WHERE user_id = \$1 AND chat_turn_id = \$2\s+ORDER BY created_at/);
+      // По времени больше не ищем: это и было источником утечки между группами.
+      expect(String(calls[0][0])).not.toMatch(/created_at >=/);
+      expect(calls[0][1]).toEqual(['u1', TURN]);
     });
 
-    it('упавший ход — videoJobIds пуст, video_jobs не спрашиваем', async () => {
+    // Видео оплачено при создании задания и рендерится — придёт и у упавшего хода.
+    it.each([
+      ['done.failed (max_turns)', [{ type: 'delta', text: 'Начал' }, { type: 'done', failed: true, failReason: 'max_turns', usage: USAGE, turnCostUsd: 0.5 }], 'max_turns'],
+      ['поток без done', [{ type: 'delta', text: 'Начал' }], 'no_done'],
+    ])('упавший ход (%s) — видео по метке тоже в videoJobIds', async (_label, events, reason) => {
+      (axios.post as jest.Mock).mockResolvedValue({ data: sseStream(events as any[]) });
+      const pg = pgWithJob();
+      const r = await makeService({ pg }).runChannelTurn({ ...base, turnId: TURN });
+      expect(r).toMatchObject({ failed: true, failReason: reason, tokens: 0, videoJobIds: [JOB] });
+      expect(videoCalls(pg)).toHaveLength(1);
+      expect(videoCalls(pg)[0][1]).toEqual(['u1', TURN]);
+    });
+
+    it('без метки — videoJobIds пуст, video_jobs не спрашиваем', async () => {
       (axios.post as jest.Mock).mockResolvedValue({ data: sseStream([
-        { type: 'delta', text: 'Начал' },
+        { type: 'delta', text: 'Готово' },
+        { type: 'done', usage: USAGE, turnCostUsd: 0.01 },
+      ]) });
+      const pg = pgWithJob();
+      const r = await makeService({ pg }).runChannelTurn(base);
+      expect(r).toMatchObject({ failed: false, videoJobIds: [] });
+      expect(videoCalls(pg)).toHaveLength(0);
+    });
+
+    it('без метки и упавший — тоже без запроса', async () => {
+      (axios.post as jest.Mock).mockResolvedValue({ data: sseStream([
         { type: 'done', failed: true, failReason: 'max_turns', usage: USAGE, turnCostUsd: 0.5 },
       ]) });
       const pg = pgWithJob();
       const r = await makeService({ pg }).runChannelTurn(base);
       expect(r).toMatchObject({ failed: true, videoJobIds: [] });
-      expect(videoCall(pg)).toBeUndefined();
+      expect(videoCalls(pg)).toHaveLength(0);
     });
 
-    it('сбой запроса к video_jobs — ход не падает, videoJobIds пуст', async () => {
+    it('сбой запроса к video_jobs — ход не падает, videoJobIds пуст, предупреждение в журнал', async () => {
       (axios.post as jest.Mock).mockResolvedValue({ data: sseStream([
         { type: 'delta', text: 'Готово' },
         { type: 'done', usage: USAGE, turnCostUsd: 0.01 },
@@ -178,8 +203,11 @@ describe('runChannelTurn', () => {
         if (/FROM video_jobs/.test(sql)) throw new Error('connection reset');
         return { rows: [] };
       }) };
-      const r = await makeService({ pg }).runChannelTurn(base);
+      const svc = makeService({ pg });
+      const warn = jest.spyOn((svc as any).logger, 'warn').mockImplementation(() => undefined);
+      const r = await svc.runChannelTurn({ ...base, turnId: TURN });
       expect(r).toMatchObject({ failed: false, text: expect.stringContaining('Готово'), videoJobIds: [] });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('connection reset'));
     });
   });
 

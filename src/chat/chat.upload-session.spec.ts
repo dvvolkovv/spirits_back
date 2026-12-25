@@ -390,7 +390,7 @@ describe('uploadAndChat: инструменты Linkeon и папка хода',
 
   it('везёт токен хода, адрес точки и fs_key той же сессии, что у текстового хода', async () => {
     const f = await upload(makePg());
-    expect(verifyLinkeonToolToken(f.linkeon_token)).toEqual({ userId: 'u1', channel: 'web', scope: 'full' });
+    expect(verifyLinkeonToolToken(f.linkeon_token)).toEqual({ userId: 'u1', channel: 'web', scope: 'full', turn: null });
     expect(f.linkeon_mcp_url).toMatch(/\/webhook\/mcp\/linkeon$/);
     expect(f.fs_key).toBe(relayFsKey(relaySessionKey('u1', '12', 'ru')));
   });

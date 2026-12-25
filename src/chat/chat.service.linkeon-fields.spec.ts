@@ -99,7 +99,7 @@ describe('streamUniversalAgent: поля инструментов Linkeon', () =
     await h.run();
     const f = fieldsOf(h.post.mock.calls[0][1]);
     expect(f.sessionId).toBe(SID);
-    expect(verifyLinkeonToolToken(f.linkeon_token)).toEqual({ userId: 'u-test', channel: 'web', scope: 'full' });
+    expect(verifyLinkeonToolToken(f.linkeon_token)).toEqual({ userId: 'u-test', channel: 'web', scope: 'full', turn: null });
     expect(f.linkeon_mcp_url).toMatch(/^https:\/\/.+\/webhook\/mcp\/linkeon$/);
     expect(f.fs_key).toBe(relayFsKey(SID));
   });
@@ -211,7 +211,7 @@ describe('agentReply: поля инструментов Linkeon — только
     const f = last();
     const sid = relaySessionKey('u-routine', '12', 'ru');
     expect(f.sessionId).toBe(sid);
-    expect(verifyLinkeonToolToken(f.linkeon_token)).toEqual({ userId: 'u-routine', channel: 'web', scope: 'full' });
+    expect(verifyLinkeonToolToken(f.linkeon_token)).toEqual({ userId: 'u-routine', channel: 'web', scope: 'full', turn: null });
     expect(f.fs_key).toBe(relayFsKey(sid));
   });
 
@@ -219,7 +219,7 @@ describe('agentReply: поля инструментов Linkeon — только
     const { svc, last } = replyHarness();
     await svc.generateAgentReplyWithCharge('u-voice', '12', 'вопрос', 'voice_12_1', { linkeonTools: true });
     const f = last();
-    expect(verifyLinkeonToolToken(f.linkeon_token)).toEqual({ userId: 'u-voice', channel: 'web', scope: 'full' });
+    expect(verifyLinkeonToolToken(f.linkeon_token)).toEqual({ userId: 'u-voice', channel: 'web', scope: 'full', turn: null });
     expect(f.fs_key).toBe(relayFsKey('voice_12_1'));
   });
 });

@@ -41,7 +41,7 @@ describe('точка инструментов Linkeon: пользователь 
   it('пользователь — из подписи токена', async () => {
     const { ctrl, tools } = make();
     await ctrl.callTool(bearer('u-owner'), 'generate_image', { prompt: 'кот' });
-    expect(tools.executeTool).toHaveBeenCalledWith('u-owner', 'generate_image', { prompt: 'кот' });
+    expect(tools.executeTool).toHaveBeenCalledWith('u-owner', 'generate_image', { prompt: 'кот' }, { turn: null });
   });
 
   // Главная защита точки: поле userId, которое пишет модель, не значит ничего
@@ -49,7 +49,7 @@ describe('точка инструментов Linkeon: пользователь 
   it('userId в аргументах ничего не значит и до инструмента не доезжает', async () => {
     const { ctrl, tools } = make();
     await ctrl.callTool(bearer('u-owner'), 'generate_image', { prompt: 'кот', userId: '70000000000' });
-    expect(tools.executeTool).toHaveBeenCalledWith('u-owner', 'generate_image', { prompt: 'кот' });
+    expect(tools.executeTool).toHaveBeenCalledWith('u-owner', 'generate_image', { prompt: 'кот' }, { turn: null });
   });
 
   it('без Bearer — 401, инструмент не зовётся', async () => {
@@ -99,7 +99,7 @@ describe('точка инструментов Linkeon: пользователь 
     expect(listed.tools.length).toBe(CHAT_TOOLS.length);
     for (const t of listed.tools) expect(Object.keys((t.inputSchema as any).properties ?? {})).not.toContain('userId');
     await client.callTool({ name: 'generate_image', arguments: { prompt: 'кот', userId: '70000000000' } });
-    expect(tools.executeTool).toHaveBeenCalledWith('u-owner', 'generate_image', { prompt: 'кот' });
+    expect(tools.executeTool).toHaveBeenCalledWith('u-owner', 'generate_image', { prompt: 'кот' }, { turn: null });
     await client.close();
   });
 
@@ -113,7 +113,7 @@ describe('точка инструментов Linkeon: пользователь 
     const logged = JSON.stringify(warn.mock.calls);
     expect(logged).not.toContain('70000000000');
     expect(logged).not.toContain('u-owner');
-    expect(tools.executeTool).toHaveBeenCalledWith('u-owner', 'generate_image', { prompt: 'x' });
+    expect(tools.executeTool).toHaveBeenCalledWith('u-owner', 'generate_image', { prompt: 'x' }, { turn: null });
   });
 
   it('без userId в аргументах на пути по токену — строка-счётчик не пишется', async () => {
@@ -132,7 +132,7 @@ describe('точка инструментов Linkeon: пользователь 
     try {
       const { ctrl, tools } = make();
       await ctrl.callTool(bearer('u-owner'), 'generate_image', { prompt: 'кот', userId: '70000000000' });
-      expect(tools.executeTool).toHaveBeenCalledWith('u-owner', 'generate_image', { prompt: 'кот' });
+      expect(tools.executeTool).toHaveBeenCalledWith('u-owner', 'generate_image', { prompt: 'кот' }, { turn: null });
     } finally {
       delete process.env.MCP_SECRET;
     }

@@ -549,6 +549,7 @@ maybe('synthetic deletion lifecycle — полная цепочка против
     await migration('video/migrations/002_composed_video.sql');
     await migration('video/migrations/003_own_voice.sql');
     await migration('video/migrations/004_image_tokens.sql');
+    await migration('video/migrations/005_video_jobs_chat_turn.sql');
     await migration('speech/migrations/001_speech_clips.sql');
     await migration('speech/migrations/002_speech_listens.sql');
     // tg-bot/003 ссылается FK на video_jobs — поэтому после video.

@@ -29,7 +29,7 @@ describe('точка инструментов Linkeon: сбой инструме
     const result = { ok: false, error: KIRA_ERROR };
     const { ctrl, problems, chat, tools } = make(result);
     const r = await ctrl.callTool(bearer('u1'), 'generate_video', { mode: 'text2video', prompt: 'тайный промпт' });
-    expect(tools.executeTool).toHaveBeenCalledWith('u1', 'generate_video', { mode: 'text2video', prompt: 'тайный промпт' });
+    expect(tools.executeTool).toHaveBeenCalledWith('u1', 'generate_video', { mode: 'text2video', prompt: 'тайный промпт' }, { turn: null });
     expect(chat.activeAssistantFor).toHaveBeenCalledWith('u1');
     expect(problems.reportToolFailure).toHaveBeenCalledWith({ userId: 'u1', assistantId: '22', tool: 'generate_video', error: KIRA_ERROR });
     expect(r.isError).toBe(true);

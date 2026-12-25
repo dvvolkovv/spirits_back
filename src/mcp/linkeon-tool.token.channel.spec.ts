@@ -8,7 +8,7 @@ const ttl = (t: string) => { const p: any = jwt.decode(t); return p.exp - p.iat;
 describe('токен инструментов Linkeon: канал и права', () => {
   it('по умолчанию — веб, все права, 30 минут; поля в подписи не пишутся', () => {
     const t = signLinkeonToolToken('u1');
-    expect(verifyLinkeonToolToken(t)).toEqual({ userId: 'u1', channel: 'web', scope: 'full' });
+    expect(verifyLinkeonToolToken(t)).toEqual({ userId: 'u1', channel: 'web', scope: 'full', turn: null });
     expect(ttl(t)).toBe(30 * 60);
     const p: any = jwt.decode(t);
     expect(p.channel).toBeUndefined();
@@ -19,7 +19,7 @@ describe('токен инструментов Linkeon: канал и права'
   // у веба, хотя канал в подписи остаётся (на нём держатся запреты Telegram).
   it('Telegram — 30 минут, как веб; права guest едут в подписи', () => {
     const t = signLinkeonToolToken('u1', { channel: 'telegram', scope: 'guest' });
-    expect(verifyLinkeonToolToken(t)).toEqual({ userId: 'u1', channel: 'telegram', scope: 'guest' });
+    expect(verifyLinkeonToolToken(t)).toEqual({ userId: 'u1', channel: 'telegram', scope: 'guest', turn: null });
     expect(ttl(t)).toBe(30 * 60);
   });
 
@@ -49,6 +49,59 @@ describe('токен инструментов Linkeon: канал и права'
 
   it('linkeonRelayFields передаёт канал и права в токен', () => {
     const f = linkeonRelayFields('u1', 'tg_1_12_ru', { channel: 'telegram', scope: 'guest' });
-    expect(verifyLinkeonToolToken(f.linkeon_token)).toEqual({ userId: 'u1', channel: 'telegram', scope: 'guest' });
+    expect(verifyLinkeonToolToken(f.linkeon_token)).toEqual({ userId: 'u1', channel: 'telegram', scope: 'guest', turn: null });
+  });
+});
+
+/**
+ * Метка хода (задача 23): по ней generate_video пишет video_jobs.chat_turn_id,
+ * а ход Telegram находит свои ролики. Формат — как у токена продуктов (uuid).
+ */
+describe('токен инструментов Linkeon: метка хода', () => {
+  const TURN = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
+  afterEach(() => jest.restoreAllMocks());
+
+  it('метка едет в подписи и возвращается при разборе', () => {
+    const t = signLinkeonToolToken('u1', { channel: 'telegram', scope: 'full', turn: TURN });
+    expect(verifyLinkeonToolToken(t)).toEqual({ userId: 'u1', channel: 'telegram', scope: 'full', turn: TURN });
+    expect((jwt.decode(t) as any).turn).toBe(TURN);
+  });
+
+  it('у веба метка тоже принимается', () => {
+    expect(verifyLinkeonToolToken(signLinkeonToolToken('u1', { turn: TURN })).turn).toBe(TURN);
+  });
+
+  it.each(['', 'not-a-uuid', `${TURN}x`, `{${TURN}}`])('кривая метка %p при выпуске — ошибка в коде', (turn) => {
+    expect(() => signLinkeonToolToken('u1', { turn })).toThrow(/метка хода/i);
+  });
+
+  it('без метки — turn: null, поля в подписи нет', () => {
+    const t = signLinkeonToolToken('u1', { channel: 'telegram', scope: 'guest' });
+    expect(verifyLinkeonToolToken(t).turn).toBeNull();
+    expect(Object.keys(jwt.decode(t) as any)).not.toContain('turn');
+  });
+
+  // Веб метку не передаёт: его токен должен остаться тем же до байта — с
+  // теми же полями в том же порядке, что до задачи 23.
+  it('токен без метки побайтно прежний', () => {
+    jest.spyOn(Date, 'now').mockReturnValue(1_767_000_000_000);
+    expect(signLinkeonToolToken('u1')).toBe(
+      jwt.sign({ userId: 'u1', type: LINKEON_TOOL_TOKEN_TYPE }, SECRET, { expiresIn: 30 * 60 }),
+    );
+    expect(signLinkeonToolToken('u1', { channel: 'telegram', scope: 'guest' })).toBe(
+      jwt.sign({ userId: 'u1', type: LINKEON_TOOL_TOKEN_TYPE, channel: 'telegram', scope: 'guest' }, SECRET, { expiresIn: 30 * 60 }),
+    );
+  });
+
+  // Подписать кривую метку могли только вручную нашим секретом. Как у
+  // продуктов: токен не роняется, метка просто не находит ни одного ролика.
+  it('кривая метка в подписи — turn: null, токен принимается', () => {
+    const bad = jwt.sign({ userId: 'u1', type: LINKEON_TOOL_TOKEN_TYPE, turn: 'nope' }, SECRET, { expiresIn: 60 });
+    expect(verifyLinkeonToolToken(bad)).toEqual({ userId: 'u1', channel: 'web', scope: 'full', turn: null });
+  });
+
+  it('linkeonRelayFields передаёт метку в токен', () => {
+    const f = linkeonRelayFields('u1', 'tg_1_12_ru', { channel: 'telegram', scope: 'full', turn: TURN });
+    expect(verifyLinkeonToolToken(f.linkeon_token).turn).toBe(TURN);
   });
 });

@@ -18,12 +18,12 @@ describe('токен хода для инструментов Linkeon', () => {
   });
 
   it('выпуск и разбор: тот же пользователь, по умолчанию канал web и права full', () => {
-    expect(verifyLinkeonToolToken(signLinkeonToolToken('79030169187'))).toEqual({ userId: '79030169187', channel: 'web', scope: 'full' });
+    expect(verifyLinkeonToolToken(signLinkeonToolToken('79030169187'))).toEqual({ userId: '79030169187', channel: 'web', scope: 'full', turn: null });
   });
 
   it('пользователь с почтовым входом (UUID) — так же', () => {
     const id = '0b7c2a4e-1f3d-4c8a-9e2b-5d6f7a8b9c0d';
-    expect(verifyLinkeonToolToken(signLinkeonToolToken(id))).toEqual({ userId: id, channel: 'web', scope: 'full' });
+    expect(verifyLinkeonToolToken(signLinkeonToolToken(id))).toEqual({ userId: id, channel: 'web', scope: 'full', turn: null });
   });
 
   it('в подписи только userId и тип; срок — 30 минут', () => {
@@ -70,7 +70,7 @@ describe('токен хода для инструментов Linkeon', () => {
       const old = signLinkeonToolToken('u-1');
       process.env.JWT_SECRET_PREVIOUS = 'linkeon-tool-spec';
       process.env.JWT_SECRET = 'linkeon-tool-spec-new';
-      expect(verifyLinkeonToolToken(old)).toEqual({ userId: 'u-1', channel: 'web', scope: 'full' });
+      expect(verifyLinkeonToolToken(old)).toEqual({ userId: 'u-1', channel: 'web', scope: 'full', turn: null });
     });
 
     it('без JWT_SECRET_PREVIOUS — отказ', () => {

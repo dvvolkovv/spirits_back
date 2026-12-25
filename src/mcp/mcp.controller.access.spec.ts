@@ -47,13 +47,13 @@ describe('инструменты Linkeon: что кому можно', () => {
     expect(textOf(denied).error).toBe(TELEGRAM_STAGE2_DENIAL);
     const ok = await ctrl.callTool(bearer({ channel: 'telegram', scope: 'full' }), 'read_calendar', { days: 7 });
     expect(ok.isError).toBe(false);
-    expect(tools.executeTool).toHaveBeenCalledWith('u1', 'read_calendar', { days: 7 });
+    expect(tools.executeTool).toHaveBeenCalledWith('u1', 'read_calendar', { days: 7 }, { turn: null });
   });
 
   it('картинка — посторонним тоже: платит владелец, как сейчас маркеры', async () => {
     const { ctrl, tools } = makeController();
     await ctrl.callTool(bearer({ channel: 'telegram', scope: 'guest' }), 'generate_image', { prompt: 'кот' });
-    expect(tools.executeTool).toHaveBeenCalledWith('u1', 'generate_image', { prompt: 'кот' });
+    expect(tools.executeTool).toHaveBeenCalledWith('u1', 'generate_image', { prompt: 'кот' }, { turn: null });
   });
 
   it('tools/list показывает только доступное', () => {
@@ -89,5 +89,30 @@ describe('инструменты Linkeon: что кому можно', () => {
   it('listTools без аргумента — прежний полный список веба', () => {
     const { ctrl } = makeController();
     expect(ctrl.listTools().map((t: any) => t.name)).toContain('manage_routine');
+  });
+});
+
+// Задача 23: метка хода из подписи — четвёртым аргументом в executeTool; по ней
+// generate_video пишет video_jobs.chat_turn_id. Поле аргументов пишет модель —
+// метка только из токена.
+describe('инструменты Linkeon: метка хода из токена', () => {
+  const TURN = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
+
+  it('метка из токена уходит в executeTool', async () => {
+    const { ctrl, tools } = makeController();
+    await ctrl.callTool(bearer({ channel: 'telegram', scope: 'guest', turn: TURN }), 'generate_video', { prompt: 'кот' });
+    expect(tools.executeTool).toHaveBeenCalledWith('u1', 'generate_video', { prompt: 'кот' }, { turn: TURN });
+  });
+
+  it('без метки в токене — { turn: null }', async () => {
+    const { ctrl, tools } = makeController();
+    await ctrl.callTool(bearer({}), 'generate_video', { prompt: 'кот' });
+    expect(tools.executeTool).toHaveBeenCalledWith('u1', 'generate_video', { prompt: 'кот' }, { turn: null });
+  });
+
+  it('turn в аргументах модели ничего не значит', async () => {
+    const { ctrl, tools } = makeController();
+    await ctrl.callTool(bearer({}), 'generate_video', { prompt: 'кот', turn: TURN });
+    expect(tools.executeTool.mock.calls[0][3]).toEqual({ turn: null });
   });
 });
