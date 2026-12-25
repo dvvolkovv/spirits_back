@@ -52,13 +52,18 @@ function brokenStream(events: any[], err?: Error): Readable {
 /** Даёт ходу дойти до чтения потока: промисы и nextTick без настоящего ожидания. */
 const flush = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
 
-function makeService(opts: { store?: { persist: jest.Mock } } = {}) {
-  const pg = { query: jest.fn(async () => ({ rows: [] })) };
+function makeService(opts: {
+  store?: { persist: jest.Mock };
+  llmProvider?: { route: jest.Mock };
+  pg?: { query: jest.Mock };
+} = {}) {
+  const pg = opts.pg ?? { query: jest.fn(async () => ({ rows: [] })) };
   const language = { resolveUserLanguage: jest.fn(async () => 'ru') };
   return new ChatService(
     pg as any, null as any, null as any, null as any, language as any,
     undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-    opts.store as any,
+    // chatFiles, costGrowth, productActions, llmProvider — по позиции конструктора.
+    opts.store as any, undefined, undefined, opts.llmProvider as any,
   );
 }
 
@@ -94,6 +99,24 @@ describe('runChannelTurn', () => {
     expect(field('linkeon_token')).toEqual(['tok']);
     expect(field('fs_key')).toEqual(['a'.repeat(32)]);
     expect(field('talerid_token')).toEqual(['t']);
+  });
+
+  it('модель от вызывающего — своего выбора нет: проверка согласия у него последний await перед отправкой', async () => {
+    (axios.post as jest.Mock).mockResolvedValue({ data: sseStream([{ type: 'done', usage: USAGE, turnCostUsd: 0.01 }]) });
+    const llmProvider = { route: jest.fn(async () => ({ provider: 'qwen', choice: 'user' })) };
+    await makeService({ llmProvider }).runChannelTurn({ ...base, provider: 'kimi' });
+    expect(llmProvider.route).not.toHaveBeenCalled();
+    const provider = mockForms[0].parts.filter(([n]) => n === 'provider').map(([, v]) => v);
+    expect(provider).toEqual(['kimi']);
+  });
+
+  it('модели от вызывающего нет (группа) — выбирает сам, как веб-ход', async () => {
+    (axios.post as jest.Mock).mockResolvedValue({ data: sseStream([{ type: 'done', usage: USAGE, turnCostUsd: 0.01 }]) });
+    const llmProvider = { route: jest.fn(async () => ({ provider: 'qwen', choice: 'user' })) };
+    await makeService({ llmProvider }).runChannelTurn(base);
+    expect(llmProvider.route).toHaveBeenCalledWith('u1');
+    const provider = mockForms[0].parts.filter(([n]) => n === 'provider').map(([, v]) => v);
+    expect(provider).toEqual(['qwen']);
   });
 
   it('текст, файлы хода адресом релея (хранилища нет), стоимость хода, не сессии', async () => {
