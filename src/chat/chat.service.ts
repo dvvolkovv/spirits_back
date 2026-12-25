@@ -423,6 +423,16 @@ export interface ChannelTurnResult {
 const ROUTINE_SESSION_WAIT_MS = 30 * 60 * 1000;
 
 /**
+ * Потолок хода внешнего канала (runChannelTurn) — от начала хода до конца
+ * потока, ожидание релея под шлагбаумом выката тоже в счёт. Таймаут axios
+ * после заголовков ответа не действует, а релей шлёт heartbeat раз в 30 с:
+ * зависший на релее процесс держал бы ход вечно — чат бота под блокировкой,
+ * activeStreams +1, вкладка веба показывает «ассистент работает». Законные
+ * долгие ходы — юридические ассистенты — идут по 20–25 минут; 40 — с запасом.
+ */
+export const CHANNEL_TURN_DEADLINE_MS = 40 * 60 * 1000;
+
+/**
  * Фоновый ответ пришёл, когда основная сессия релея занята ходом человека.
  * Вместо пре-эмпта — этот отказ; routine-push ловит его и откладывает доставку
  * (спека e777aa94: «откладывать до конца хода»).
@@ -3639,6 +3649,15 @@ ${LanguageService.buildDirective(userLanguage)}`;
     const turnMark = turnKey ? this.openTurn(turnKey) : 0;
     const relayMark = this.beginRelayRun(p.relaySid);
     this.beginStream();
+    // Дедлайн хода (CHANNEL_TURN_DEADLINE_MS) — один таймер на ожидание релея
+    // и чтение потока. К сроку поток открыт — рвём его; ещё не открыт —
+    // флаг, и ответ релея закрываем сразу, как придёт.
+    let deadlineHit = false;
+    let stream: any = null;
+    const deadline = setTimeout(() => {
+      deadlineHit = true;
+      stream?.destroy(new Error('relay turn deadline'));
+    }, CHANNEL_TURN_DEADLINE_MS);
     try {
       const collector = new RelayStreamCollector(p.onTool);
       let drainFailure: string | null = null;
@@ -3652,17 +3671,35 @@ ${LanguageService.buildDirective(userLanguage)}`;
             maxRedirects: 0,
           });
         });
-        await new Promise<void>((resolve, reject) => {
-          // Строки собирает декодер потока: chunk.toString() на каждый кусок
-          // резал бы кириллицу на границе кусков, и в ответе Telegram — чистом
-          // тексте — появлялось бы «�».
-          resp.data.setEncoding('utf8');
-          resp.data.on('data', (chunk: string) => collector.feed(chunk));
-          resp.data.on('end', () => { collector.end(); resolve(); });
-          resp.data.on('error', reject);
-        });
-      } catch (e) {
-        if (!(e instanceof RelayDrainingError)) throw e;
+        if (deadlineHit) {
+          // Релей ответил уже после срока. destroy без ошибки шлёт только close.
+          resp.data.destroy();
+        } else {
+          await new Promise<void>((resolve, reject) => {
+            stream = resp.data;
+            // Строки собирает декодер потока: chunk.toString() на каждый кусок
+            // резал бы кириллицу на границе кусков, и в ответе Telegram — чистом
+            // тексте — появлялось бы «�».
+            stream.setEncoding('utf8');
+            stream.on('data', (chunk: string) => collector.feed(chunk));
+            stream.on('end', () => { collector.end(); resolve(); });
+            // close без end — поток оборван без ошибки: дальше это ход без done.
+            stream.on('close', () => resolve());
+            stream.on('error', (err: Error) => {
+              // Срок вышел или ход уже закончен (done пришёл) — исход, а не
+              // сбой: законченный ход не теряем, как в uploadAndChat.
+              if (deadlineHit || collector.gotDone) resolve();
+              else reject(err);
+            });
+          });
+        }
+      } catch (e: any) {
+        if (!(e instanceof RelayDrainingError)) {
+          // Наружу — только вид ошибки: в AxiosError секрет релея (заголовок)
+          // и поля формы с токенами, а текст ошибки уходит в журналы бота.
+          const status = e?.response?.status;
+          throw new Error(`relay channel turn failed: ${errKind(e)}${Number.isInteger(status) ? ` status=${status}` : ''}`);
+        }
         // Шлагбаум выката — штатный исход: ход не состоялся, списывать нечего.
         logRelayDrainOutcome(this.logger, e);
         drainFailure = e.superseded ? 'relay_superseded' : 'relay_draining';
@@ -3697,7 +3734,7 @@ ${LanguageService.buildDirective(userLanguage)}`;
 
       const failed = !!drainFailure || collector.failed || !collector.gotDone;
       const failReason = drainFailure
-        ?? (collector.failed ? collector.failReason : !collector.gotDone ? 'no_done' : undefined);
+        ?? (!collector.gotDone ? (deadlineHit ? 'deadline' : 'no_done') : collector.failed ? collector.failReason : undefined);
       if (failed) {
         return { text, failed, failReason, tokens: 0, usd: 0, files, durationMs: Date.now() - startedAt };
       }
@@ -3721,6 +3758,7 @@ ${LanguageService.buildDirective(userLanguage)}`;
         durationMs: Date.now() - startedAt,
       };
     } finally {
+      clearTimeout(deadline);
       this.endStream();
       if (turnKey) this.closeTurn(turnKey, turnMark);
     }
