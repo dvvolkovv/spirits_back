@@ -38,6 +38,71 @@ describe('TgRelaySettings', () => {
     expect(pg.query).toHaveBeenCalledTimes(2);
   });
 
+  it('сбой чтения после удачного — последнее удачное значение, сбой кэшируется на 5 секунд', async () => {
+    const pg = { query: jest.fn()
+      .mockResolvedValueOnce({ rows: [{ value: 'on' }] })
+      .mockRejectedValueOnce(new Error('connection reset'))
+      .mockResolvedValueOnce({ rows: [{ value: 'owner' }] }) };
+    const s = new TgRelaySettings(pg as any);
+    (s as any).logger = { warn: jest.fn() };
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    expect(await s.mode()).toBe('on');
+    now.mockReturnValue(1_031_000);
+    expect(await s.mode()).toBe('on');
+    expect(pg.query).toHaveBeenCalledTimes(2);
+    now.mockReturnValue(1_031_000 + 4_000);
+    expect(await s.mode()).toBe('on');
+    expect(pg.query).toHaveBeenCalledTimes(2);
+    now.mockReturnValue(1_031_000 + 6_000);
+    expect(await s.mode()).toBe('owner');
+    expect(pg.query).toHaveBeenCalledTimes(3);
+  });
+
+  it('сбой, а удачного чтения ещё не было, — off, и через 5 секунд пробуем снова', async () => {
+    const pg = { query: jest.fn()
+      .mockRejectedValueOnce(new Error('connection reset'))
+      .mockResolvedValueOnce({ rows: [{ value: 'on' }] }) };
+    const s = new TgRelaySettings(pg as any);
+    (s as any).logger = { warn: jest.fn() };
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    expect(await s.mode()).toBe('off');
+    now.mockReturnValue(1_004_000);
+    expect(await s.mode()).toBe('off');
+    expect(pg.query).toHaveBeenCalledTimes(1);
+    now.mockReturnValue(1_006_000);
+    expect(await s.mode()).toBe('on');
+    expect(pg.query).toHaveBeenCalledTimes(2);
+  });
+
+  it('незнакомое значение — предупреждение, одно на значение, а не на каждое чтение', async () => {
+    const pg = { query: jest.fn()
+      .mockResolvedValueOnce({ rows: [{ value: 'всё' }] })
+      .mockResolvedValueOnce({ rows: [{ value: 'всё' }] })
+      .mockResolvedValueOnce({ rows: [{ value: true }] }) };
+    const s = new TgRelaySettings(pg as any);
+    const warn = jest.fn();
+    (s as any).logger = { warn };
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    expect(await s.mode()).toBe('off');
+    now.mockReturnValue(1_031_000);
+    expect(await s.mode()).toBe('off');
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0][0])).toContain('всё');
+    now.mockReturnValue(1_062_000);
+    expect(await s.mode()).toBe('off');
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(String(warn.mock.calls[1][0])).toContain('true');
+  });
+
+  it('строки нет — off без предупреждения', async () => {
+    const pg = { query: jest.fn().mockResolvedValue({ rows: [] }) };
+    const s = new TgRelaySettings(pg as any);
+    const warn = jest.fn();
+    (s as any).logger = { warn };
+    expect(await s.mode()).toBe('off');
+    expect(warn).not.toHaveBeenCalled();
+  });
+
   it('claim — первый получает true, второй false', async () => {
     const pg = { query: jest.fn()
       .mockResolvedValueOnce({ rows: [{ key: 'k' }] })

@@ -7,13 +7,13 @@ const PG = process.env.PROVISIONING_PG_URL;
 const maybe = PG ? describe : describe.skip;
 
 maybe('tg_bot_settings против живого Postgres', () => {
+  let admin: Pool;
   let pool: Pool;
   let s: TgRelaySettings;
   const SCHEMA = 'tgrelay_settings';
   beforeAll(async () => {
-    const admin = new Pool({ connectionString: PG, max: 1 });
+    admin = new Pool({ connectionString: PG, max: 1 });
     await admin.query(`CREATE SCHEMA IF NOT EXISTS ${SCHEMA}`);
-    await admin.end();
     pool = new Pool({ connectionString: PG, max: 2, options: `-c search_path=${SCHEMA}` });
     const sql = fs.readFileSync(path.join(__dirname, 'migrations', '005_tg_bot_settings.sql'), 'utf8');
     await pool.query(sql);
@@ -23,7 +23,11 @@ maybe('tg_bot_settings против живого Postgres', () => {
     await pool.query('TRUNCATE tg_bot_settings');
     s = new TgRelaySettings({ query: (q: string, p?: any[]) => pool.query(q, p) } as any);
   });
-  afterAll(async () => { await pool.end(); });
+  afterAll(async () => {
+    await pool?.end();
+    await admin?.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`);
+    await admin?.end();
+  });
 
   it('режим из jsonb-строки, как его ставит инструкция в CLAUDE.md', async () => {
     await pool.query(`INSERT INTO tg_bot_settings (key, value) VALUES ('relay_mode', '"owner"')`);
