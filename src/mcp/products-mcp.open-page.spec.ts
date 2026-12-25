@@ -114,16 +114,21 @@ describe('open_page на точке /webhook/mcp/products', () => {
       expect(spy.mock.calls[0][2].limiter).toBe(spy.mock.calls[1][2].limiter);
     });
 
-    it('событие open_page_call: канал, исход и вид — без адреса, хоста и текста', async () => {
+    // Область — как у linkeon_help: видно, сколько страниц открывают ходы
+    // посторонних (help) и сколько — сам владелец (full).
+    it('событие open_page_call: канал, область, исход и вид — без адреса, хоста и текста', async () => {
       jest.spyOn(openPageModule, 'openPage')
         .mockResolvedValueOnce(PAGE_OK)
-        .mockResolvedValueOnce({ kind: 'unsafe', result: { ok: false, error: 'адрес закрыт' } });
+        .mockResolvedValueOnce({ kind: 'unsafe', result: { ok: false, error: 'адрес закрыт' } })
+        .mockResolvedValueOnce(PAGE_OK);
       const { ctrl, events } = make();
       await ctrl.callTool(bearer(), { url: 'https://example.com/secret-path' }, 'open_page');
       await ctrl.callTool(bearer(), { url: 'http://secret-host.example/' }, 'open_page');
+      await ctrl.callTool(bearer('telegram', { scope: 'help' }), { url: 'https://example.com/secret-path' }, 'open_page');
       expect(events.track.mock.calls).toEqual([
-        ['open_page_call', { userId: 'u-owner', props: { channel: 'web', ok: true, kind: 'html' } }],
-        ['open_page_call', { userId: 'u-owner', props: { channel: 'web', ok: false, kind: 'unsafe' } }],
+        ['open_page_call', { userId: 'u-owner', props: { channel: 'web', scope: 'full', ok: true, kind: 'html' } }],
+        ['open_page_call', { userId: 'u-owner', props: { channel: 'web', scope: 'full', ok: false, kind: 'unsafe' } }],
+        ['open_page_call', { userId: 'u-owner', props: { channel: 'telegram', scope: 'help', ok: true, kind: 'html' } }],
       ]);
       expect(JSON.stringify(events.track.mock.calls)).not.toMatch(/example|secret|Секрет/);
     });
@@ -166,7 +171,7 @@ describe('open_page на точке /webhook/mcp/products', () => {
       const r: any = await ctrl.callTool(bearer(), { url: 'http://5.101.115.184/' }, 'open_page');
       expect(r.ok).toBe(false);
       expect(r.error).not.toMatch(/5\.101/);
-      expect(events.track).toHaveBeenCalledWith('open_page_call', { userId: 'u-owner', props: { channel: 'web', ok: false, kind: 'unsafe' } });
+      expect(events.track).toHaveBeenCalledWith('open_page_call', { userId: 'u-owner', props: { channel: 'web', scope: 'full', ok: false, kind: 'unsafe' } });
     });
   });
 });
