@@ -17,7 +17,7 @@ describe('токен хода для инструментов Linkeon', () => {
     if (OLD.prev === undefined) delete process.env.JWT_SECRET_PREVIOUS; else process.env.JWT_SECRET_PREVIOUS = OLD.prev;
   });
 
-  it('выпуск и разбор: тот же пользователь — и больше ничего', () => {
+  it('выпуск и разбор: тот же пользователь, по умолчанию канал web и права full', () => {
     expect(verifyLinkeonToolToken(signLinkeonToolToken('79030169187'))).toEqual({ userId: '79030169187', channel: 'web', scope: 'full' });
   });
 

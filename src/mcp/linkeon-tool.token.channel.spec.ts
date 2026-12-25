@@ -32,6 +32,19 @@ describe('токен инструментов Linkeon: канал и права'
     expect(() => signLinkeonToolToken('u1', { channel: 'sms' as any })).toThrow(/канал/);
   });
 
+  // Унаследованный ключ объекта сроков: проверка канала — по списку, не по ключам.
+  it('канал toString при выпуске — тоже ошибка', () => {
+    expect(() => signLinkeonToolToken('u1', { channel: 'toString' as any })).toThrow(/канал/);
+  });
+
+  it('незнакомые права при выпуске — ошибка', () => {
+    expect(() => signLinkeonToolToken('u1', { scope: 'admin' as any })).toThrow(/права/);
+  });
+
+  it('telegram без явных прав — ошибка, полные права молча не выдаются', () => {
+    expect(() => signLinkeonToolToken('u1', { channel: 'telegram' })).toThrow(/права/);
+  });
+
   it('linkeonRelayFields передаёт канал и права в токен', () => {
     const f = linkeonRelayFields('u1', 'tg_1_12_ru', { channel: 'telegram', scope: 'guest' });
     expect(verifyLinkeonToolToken(f.linkeon_token)).toEqual({ userId: 'u1', channel: 'telegram', scope: 'guest' });

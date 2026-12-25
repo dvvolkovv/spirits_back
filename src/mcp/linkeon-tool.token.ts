@@ -21,14 +21,20 @@ export const LINKEON_TOOL_TOKEN_TYPE = 'linkeon-tool';
  * Канал хода и права (спека 2026-12-25-tg-bot-via-relay, раздел 3). Едут в
  * подписи по той же причине, что пользователь: поле запроса пишет модель.
  *   channel — web (по умолчанию) | telegram;
- *   scope   — full (по умолчанию) | guest: без личных инструментов владельца —
- *             ход Telegram, где пишет не владелец или в чате есть посторонние.
+ *   scope   — full (по умолчанию у веба) | guest: без личных инструментов
+ *             владельца — ход Telegram, где пишет не владелец или в чате есть
+ *             посторонние. У telegram права задаются только явно.
  * Значения по умолчанию в подпись не пишутся: токен без полей — прежний.
  */
-export type LinkeonToolChannel = 'web' | 'telegram';
-export type LinkeonToolScope = 'full' | 'guest';
-const CHANNELS: readonly string[] = ['web', 'telegram'];
-const SCOPES: readonly string[] = ['full', 'guest'];
+const CHANNELS = ['web', 'telegram'] as const;
+const SCOPES = ['full', 'guest'] as const;
+export type LinkeonToolChannel = (typeof CHANNELS)[number];
+export type LinkeonToolScope = (typeof SCOPES)[number];
+
+// Проверка по списку, а не по ключам объекта: у объекта есть и унаследованные
+// ключи (toString). Сужает тип — без any в результате verify.
+const isChannel = (v: unknown): v is LinkeonToolChannel => (CHANNELS as readonly unknown[]).includes(v);
+const isScope = (v: unknown): v is LinkeonToolScope => (SCOPES as readonly unknown[]).includes(v);
 
 export interface LinkeonToolTokenOpts {
   channel?: LinkeonToolChannel;
@@ -65,12 +71,14 @@ export function signLinkeonToolToken(userId: string, opts: LinkeonToolTokenOpts 
   if (!userId || typeof userId !== 'string') {
     throw new Error('Токен хода без пользователя не выпускается');
   }
-  const channel = opts.channel ?? 'web';
+  const channel: unknown = opts.channel ?? 'web';
   // Незнакомый канал — отказ: без срока jwt.sign выпустил бы вечный токен.
-  // Проверка по списку, а не по TTL_SECONDS[channel]: у объекта есть и
-  // унаследованные ключи (toString), срок по ним — не число.
-  if (!CHANNELS.includes(channel)) throw new Error(`Неизвестный канал: ${channel}`);
-  if (opts.scope != null && !SCOPES.includes(opts.scope)) throw new Error(`Неизвестные права: ${opts.scope}`);
+  if (!isChannel(channel)) throw new Error(`Неизвестный канал: ${String(channel)}`);
+  if (opts.scope != null && !isScope(opts.scope)) throw new Error(`Неизвестные права: ${String(opts.scope)}`);
+  // Путь Telegram, забывший opts.scope, молча получил бы полные права — отказ.
+  if (channel === 'telegram' && opts.scope == null) {
+    throw new Error('Для канала telegram права задаются явно');
+  }
   const payload: Record<string, string> = { userId, type: LINKEON_TOOL_TOKEN_TYPE };
   if (channel !== 'web') payload.channel = channel;
   if (opts.scope === 'guest') payload.scope = 'guest';
@@ -96,9 +104,9 @@ export function verifyLinkeonToolToken(token: string): LinkeonToolClaims {
     throw new Error('В токене нет пользователя');
   }
   // Незнакомое значение подписать могли только мы сами — это ошибка в коде: отказ.
-  const channel = payload.channel ?? 'web';
-  if (!CHANNELS.includes(channel)) throw new Error(`Неизвестный канал в токене: ${channel}`);
-  const scope = payload.scope ?? 'full';
-  if (!SCOPES.includes(scope)) throw new Error(`Неизвестные права в токене: ${scope}`);
+  const channel: unknown = payload.channel ?? 'web';
+  if (!isChannel(channel)) throw new Error(`Неизвестный канал в токене: ${String(channel)}`);
+  const scope: unknown = payload.scope ?? 'full';
+  if (!isScope(scope)) throw new Error(`Неизвестные права в токене: ${String(scope)}`);
   return { userId, channel, scope };
 }
