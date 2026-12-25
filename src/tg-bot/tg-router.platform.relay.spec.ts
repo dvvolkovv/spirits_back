@@ -11,5 +11,7 @@ describe('блок «Linkeon» в Telegram', () => {
     expect(g).toMatch(/те же инструменты, что в веб-чате/);
     expect(g).toMatch(/календар/i);
     expect(g).toMatch(/регулярн/i);
+    // Голосового звонка в Telegram нет и через релей.
+    expect(g).toMatch(/звон/i);
   });
 });
