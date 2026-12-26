@@ -389,10 +389,32 @@ describe('TgRelayTurnService: отметка хвоста', () => {
     }
   });
 
-  it('clearTailMark: сбой базы — предупреждение, не бросает', async () => {
+  it('clearTailMark: отметки нет — ничего не пишет (зовётся после каждого хода старым путём)', async () => {
     const { svc, settings } = make();
-    settings.setJson.mockRejectedValueOnce(new Error('db down'));
-    await expect(svc.clearTailMark(GROUP)).resolves.toBeUndefined();
+    await svc.clearTailMark(GROUP);
+    expect(settings.getJson).toHaveBeenCalledWith('relay_tail:cfg-g');
+    expect(settings.setJson).not.toHaveBeenCalled();
+    // Уже сброшенная (null) — тоже нет отметки.
+    const cleared = make({ preset: { 'relay_tail:cfg-g': null } });
+    await cleared.svc.clearTailMark(GROUP);
+    expect(cleared.settings.setJson).not.toHaveBeenCalled();
+  });
+
+  it('clearTailMark: отметка есть — пишет null', async () => {
+    const { svc, settings } = make({ preset: { 'relay_tail:cfg-g': { lastId: '41' } } });
+    await svc.clearTailMark(GROUP);
+    expect(settings.setJson).toHaveBeenCalledTimes(1);
+    expect(settings.setJson).toHaveBeenCalledWith('relay_tail:cfg-g', null);
+  });
+
+  it('clearTailMark: сбой чтения или записи — предупреждение, не бросает', async () => {
+    const read = make({ preset: { 'relay_tail:cfg-g': { lastId: '41' } } });
+    read.settings.getJson.mockRejectedValueOnce(new Error('db down'));
+    await expect(read.svc.clearTailMark(GROUP)).resolves.toBeUndefined();
+    expect(read.settings.setJson).not.toHaveBeenCalled();
+    const write = make({ preset: { 'relay_tail:cfg-g': { lastId: '41' } } });
+    write.settings.setJson.mockRejectedValueOnce(new Error('db down'));
+    await expect(write.svc.clearTailMark(GROUP)).resolves.toBeUndefined();
   });
 
   it('сбой записи отметки хода не роняет', async () => {
