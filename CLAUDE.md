@@ -512,9 +512,9 @@ INSERT INTO tg_bot_settings (key, value) VALUES ('relay_mode', '"owner"')
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now();
 ```
 
-Кэш режима — 30 секунд. Нет строки — `off`. Перенос старой лички в ленту веба — разово, при первом ходе лички через релей; отметка — `tg_bot_settings.private_legacy:<configId>`.
+Кэш режима — 30 секунд. Нет строки или незнакомое значение — `off`; сбой чтения — последний прочитанный режим, а если его не было — `off`. Перенос старой лички в ленту веба — разово, при первом ходе лички через релей; отметка — `tg_bot_settings.private_legacy:<configId>`.
 - Видео хода находится по метке хода: `video_jobs.chat_turn_id` (миграция `src/video/migrations/005_video_jobs_chat_turn.sql`, применяется в `VideoService.onModuleInit`); метка едет в подписанном токене инструментов Linkeon (claim `turn`). Веб метки не ставит и ищет видео по времени
-- Хвост хода — реплики людей после отметки `tg_bot_settings.relay_tail:<configId>` (`{ lastId }` — `tg_bot_messages.id`); отметку двигает только успешный ход через релей, старый путь её стирает
+- Хвост хода — реплики людей после отметки `tg_bot_settings.relay_tail:<configId>` (`{ lastId }` — `tg_bot_messages.id`). Отметку двигает только успешный ход через релей. Ход старым путём при режиме не `off` (в `owner` — ход без личного) после ответа сбрасывает её (`TgRelayTurnService.clearTailMark`: пишет `null`, только если отметка была). В `off` отметки не трогаются: после возврата из `off` первый ход через релей подал бы как новые до 20 реплик, на которые уже ответил старый путь. Включая релей после `off`, сначала стереть их: `DELETE FROM tg_bot_settings WHERE key LIKE 'relay_tail:%';`
 - Поля Taler ID — в любом ходе с личными инструментами (личка и группа, где владелец один)
 
 ### Модель ответов: общий рубильник (`src/common/services/global-llm-provider.service.ts`, спека `docs/superpowers/specs/2026-10-31-global-llm-switch-design.md`)
