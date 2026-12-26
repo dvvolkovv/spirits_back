@@ -300,6 +300,27 @@ export function shouldRouteToShorts(data?: string): boolean {
   return String(data || '').startsWith('short:');
 }
 
+/** Сколько картинок и сколько файлов хода релея бот шлёт по одному; остальное — одной строкой со ссылками. */
+const RELAY_DELIVERY_MAX = 10;
+const RELAY_FILE_NAME_MAX = 120;
+
+/**
+ * Имя файла хода релея для Telegram и журнала. Его придумала модель, а
+ * попросить о нём может посторонний в группе: переводы строк и прочие
+ * управляющие символы — в пробел (иначе подделали бы строку журнала), длина —
+ * не больше RELAY_FILE_NAME_MAX, расширение остаётся.
+ */
+function relayDeliveryName(raw: string): string {
+  const name = String(raw ?? '').replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ').replace(/\s+/g, ' ').trim() || 'file';
+  if (name.length <= RELAY_FILE_NAME_MAX) return name;
+  const ext = /\.[\p{L}\p{N}]{1,10}$/u.exec(name)?.[0] ?? '';
+  let head = name.slice(0, RELAY_FILE_NAME_MAX - ext.length - 1);
+  // Не разрезать суррогатную пару (эмодзи в имени) — как capInput в tg-relay-reply.ts.
+  const last = head.charCodeAt(head.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) head = head.slice(0, -1);
+  return `${head}…${ext}`;
+}
+
 @Injectable()
 export class TgBotService implements OnModuleInit {
   private readonly logger = new Logger(TgBotService.name);
@@ -1290,6 +1311,9 @@ export class TgBotService implements OnModuleInit {
 
       let reply: { text: string; costUsd: number };
       let relayReply: TgRelayTurnOutput | null = null;
+      // Личка ждёт конца хода в вебе (до получаса) — «печатает…» всё это время
+      // обманывало бы: бот ещё не начал. Первый инструмент хода включает снова.
+      let typingPaused = false;
       try {
         if (viaRelay) {
           relayReply = await this.relayTurn!.generate({
@@ -1301,8 +1325,21 @@ export class TgBotService implements OnModuleInit {
             turn: productsTurn,
             // Подпись — только по имени инструмента: аргументы (команды Bash,
             // пути в папке хода) в статус не выводим, в группе их видят все.
-            onTool: (tool) => { editStatus(labelFor(tool)).catch(() => {}); },
-            onWaitingWeb: () => { editStatus(tgText(turnLang, 'relay_waiting_web')).catch(() => {}); },
+            onTool: (tool) => {
+              if (typingPaused) {
+                typingPaused = false;
+                this.grammy.sendChatAction(msg.chat.id, 'typing').catch(() => {});
+                typingTimer = setInterval(() => {
+                  this.grammy.sendChatAction(msg.chat.id, 'typing').catch(() => {});
+                }, 4000);
+              }
+              editStatus(labelFor(tool)).catch(() => {});
+            },
+            onWaitingWeb: () => {
+              if (typingTimer) { clearInterval(typingTimer); typingTimer = null; }
+              typingPaused = true;
+              editStatus(tgText(turnLang, 'relay_waiting_web')).catch(() => {});
+            },
           });
           if (relayReply.failed) {
             // Видео упавшего хода оплачено при создании задания и рендерится —
@@ -1317,11 +1354,13 @@ export class TgBotService implements OnModuleInit {
           }, workspace ?? undefined, { productsOwner, turn: productsTurn });
         }
       } catch (e: any) {
+        // Отложенная правка статуса (подпись инструмента) не должна сработать
+        // поверх сообщения о сбое или занятости, пока оно уходит.
+        if (statusPendingTimer) { clearTimeout(statusPendingTimer); statusPendingTimer = null; }
         if (viaRelay && (e instanceof TgWebBusyError || e instanceof RelaySessionBusyError)) {
           // Разговор занят (личка — ходом в веб-чате, группа — прошлым ходом):
           // сообщение уже сохранено, ход не начинали и не списывали — говорим
           // об этом и выходим (finally ниже гасит таймеры и снимает замок).
-          if (statusPendingTimer) { clearTimeout(statusPendingTimer); statusPendingTimer = null; }
           await this.notifyWebBusy(cfg, msg.chat.id, statusMsgId, turnLang);
           statusMsgId = null; // не удалять в finally — оставляем как уведомление
           return;
@@ -1347,6 +1386,20 @@ export class TgBotService implements OnModuleInit {
       // истории) — вырезаем до того, как текст уйдёт человеку и в историю:
       // в Telegram такой блок показался бы как код (см. src/products/product-action-tail.ts).
       reply = { ...reply, text: stripProductActionBlocks(reply.text) };
+
+      if (relayReply?.conversation) {
+        // Личка — общий с вебом разговор: ответ в ленту веб-чата сразу после
+        // хода (спека, 1а) — до доставки и списания: ляжет раньше следующей
+        // веб-реплики и не потеряется при сбое доставки. Токены — стоимость
+        // хода без озвучки (её считают ниже). Пустое лента не пишет; её сбой
+        // ответ не отменяет.
+        await this.relayTurn!
+          .recordConversationReply(
+            cfg, relayReply.conversation.assistantId, reply.text, relayReply.files,
+            this.billing.tokensForRelayTurn(relayReply.tokens, 0),
+          )
+          .catch((e: any) => this.logger.warn(`ответ лички не записан в ленту веба (config ${cfg.id}): ${e?.message}`));
+      }
 
       // Claude отработал — гасим status-throttle, typing-loop, и удаляем статус,
       // дальше каждый исходящий канал (voice/photo/document) выставит свой action.
@@ -1383,40 +1436,54 @@ export class TgBotService implements OnModuleInit {
       const relayExtras = relayParts
         ? relayParts.images.length + relayReply!.videoJobIds.length + relayReply!.files.length
         : 0;
-      const textToSend = cleanText || (markers.length > 0 || relayExtras > 0 ? '' : '...');
+      // Ход релея без текста и вложений — ход из одних инструментов. Не сбой:
+      // инструменты могли уже сработать, и повтор хвоста повторил бы их. Вместо
+      // «...» — короткое «Готово.», оно же уходит в историю бота; списание — как обычно.
+      const relayEmpty = relayParts !== null && !cleanText && relayExtras === 0;
+      if (relayEmpty) this.logger.warn(`ход через релей без текста и вложений (config ${cfg.id}, tokens=${relayReply!.tokens})`);
+      const emptyText = relayEmpty ? tgText(turnLang, 'relay_done_no_text') : '...';
+      const textToSend = cleanText || (markers.length > 0 || relayExtras > 0 ? '' : emptyText);
       // Куда ушёл ответ: группа могла стать супергруппой посреди хода.
       let replyChatId: number = msg.chat.id;
       // Голосом — без адресов (speechText): адрес видно в подписи и в тексте.
       // Ответ из одних адресов озвучивать нечем — он уходит текстом.
       const speech = wantsVoice && textToSend ? TgBotService.speechText(textToSend) : '';
 
-      if (speech) {
-        try {
-          this.grammy.sendChatAction(msg.chat.id, 'record_voice').catch(() => {});
-          // Длинный ответ — несколькими голосовыми (TTS_INPUT_LIMIT). Все куски
-          // синтезируются до отправки первого: если один не вышел, ответ уходит
-          // текстом целиком, без обрывка голоса.
-          const voices = await Promise.all(TgBotService.speechParts(speech).map((part) => this.voice.synthesize(part)));
-          voiceTtsCostUsd = voices.reduce((sum, v) => sum + v.costUsd, 0);
-          const plan: { caption?: string; needsSeparateText: boolean } = voices.length === 1
-            ? TgBotService.voiceCaptionPlan(textToSend)
-            : { needsSeparateText: true };
-          for (const [i, v] of voices.entries()) {
-            await this.grammy.sendVoice(msg.chat.id, v.buffer, {
-              ...(i === 0 ? { reply_to_message_id: msg.message_id } : {}),
-              ...(i === 0 && plan.caption !== undefined ? { caption: plan.caption } : {}),
-            });
-          }
-          if (plan.needsSeparateText) {
+      try {
+        if (speech) {
+          try {
+            this.grammy.sendChatAction(msg.chat.id, 'record_voice').catch(() => {});
+            // Длинный ответ — несколькими голосовыми (TTS_INPUT_LIMIT). Все куски
+            // синтезируются до отправки первого: если один не вышел, ответ уходит
+            // текстом целиком, без обрывка голоса.
+            const voices = await Promise.all(TgBotService.speechParts(speech).map((part) => this.voice.synthesize(part)));
+            voiceTtsCostUsd = voices.reduce((sum, v) => sum + v.costUsd, 0);
+            const plan: { caption?: string; needsSeparateText: boolean } = voices.length === 1
+              ? TgBotService.voiceCaptionPlan(textToSend)
+              : { needsSeparateText: true };
+            for (const [i, v] of voices.entries()) {
+              await this.grammy.sendVoice(msg.chat.id, v.buffer, {
+                ...(i === 0 ? { reply_to_message_id: msg.message_id } : {}),
+                ...(i === 0 && plan.caption !== undefined ? { caption: plan.caption } : {}),
+              });
+            }
+            if (plan.needsSeparateText) {
+              replyChatId = await this.deliverReplyText(msg.chat.id, msg.message_id, textToSend, turnLang, cfg);
+            }
+            contentType = 'voice_reply';
+          } catch (e: any) {
+            this.logger.warn(`TTS failed for chat ${msg.chat.id}, fallback to text: ${e.message}`);
             replyChatId = await this.deliverReplyText(msg.chat.id, msg.message_id, textToSend, turnLang, cfg);
           }
-          contentType = 'voice_reply';
-        } catch (e: any) {
-          this.logger.warn(`TTS failed for chat ${msg.chat.id}, fallback to text: ${e.message}`);
+        } else if (textToSend) {
           replyChatId = await this.deliverReplyText(msg.chat.id, msg.message_id, textToSend, turnLang, cfg);
         }
-      } else if (textToSend) {
-        replyChatId = await this.deliverReplyText(msg.chat.id, msg.message_id, textToSend, turnLang, cfg);
+      } catch (e: any) {
+        // Текст не дошёл — ход не списывается и в историю не пишется, но видео
+        // хода уже оплачено и рендерится: в доставку, как у упавшего хода.
+        // При успехе видео ставит deliverRelayExtras — после ответа, один раз.
+        if (relayReply) await this.queueRelayVideos(cfg, msg, relayReply.videoJobIds, turnLang);
+        throw e;
       }
 
       // Группа стала супергруппой посреди хода (см. deliverReplyText):
@@ -1478,16 +1545,15 @@ export class TgBotService implements OnModuleInit {
         { tokens: tokensCharged, usd: totalCostUsd, note: `cost=$${reply.costUsd.toFixed(4)} tts=$${voiceTtsCostUsd.toFixed(4)}` },
         { balance: async () => newBalance },
       );
-      // История бота — простым текстом и с именами файлов: бот помнит, что прислал.
-      const historyText = relayParts ? relayHistoryText(relayParts, relayReply!.files) : reply.text;
+      // История бота — простым текстом и с именами файлов: бот помнит, что
+      // прислал. Ни текста, ни картинок, ни файлов — то, что ушло в чат:
+      // «видео в очереди» или «Готово.», а не пустая строка.
+      const historyText = relayParts
+        ? relayHistoryText(relayParts, relayReply!.files)
+          || (relayReply!.videoJobIds.length > 0 ? tgText(turnLang, 'video_queued') : textToSend)
+        : reply.text;
       await this.router.persistAssistantReply(cfg, historyText, contentType, tokensCharged);
-      if (relayReply?.conversation) {
-        // Личка — общий с вебом разговор: ответ и в ленту веб-чата (спека, 1а).
-        // Сбой ленты не отменяет уже отправленный и оплаченный ответ.
-        await this.relayTurn!
-          .recordConversationReply(cfg, relayReply.conversation.assistantId, reply.text, relayReply.files, tokensCharged)
-          .catch((e: any) => this.logger.warn(`ответ лички не записан в ленту веба (config ${cfg.id}): ${e?.message}`));
-      } else if (!relayReply && relayMode !== 'off') {
+      if (!relayReply && relayMode !== 'off') {
         // Ответил старый путь при включённом релее (owner, ход без личного) —
         // отметка хвоста хода через релей устарела. В off отметок нет. Сам
         // метод пишет, только если отметка есть, и не бросает.
@@ -1656,6 +1722,9 @@ export class TgBotService implements OnModuleInit {
     if (/generate_image|edit_image|compose_image/i.test(toolName)) return tgText(lang, 'tool_image');
     if (/upscale_image/i.test(toolName)) return tgText(lang, 'tool_upscale');
     if (/generate_video|video/i.test(toolName)) return tgText(lang, 'tool_video');
+    // Прочие MCP-инструменты (у релея их много: Taler ID, календарь, справка) —
+    // общей строкой: сырое mcp__сервер__имя человеку ничего не говорит.
+    if (toolName.startsWith('mcp__')) return tgText(lang, 'tool_generic');
     return `⚙️ ${toolName}...`;
   }
 
@@ -1743,7 +1812,9 @@ export class TgBotService implements OnModuleInit {
    * раздел 2). Telegram по нашим адресам сам не ходит — шлём байтами. Файл
    * больше предела Bot API — ссылкой на копию в хранилище. Любой сбой —
    * строкой в чат, а не тишиной. Видео — по списку хода (videoJobIds), а не
-   * по меткам в тексте: те модель копирует из общей с вебом истории.
+   * по меткам в тексте: те модель копирует из общей с вебом истории. Больше
+   * RELAY_DELIVERY_MAX картинок или файлов — остальное одной строкой со
+   * ссылками: десятки сообщений подряд заполонили бы чат.
    */
   private async deliverRelayExtras(
     cfg: TgBotConfigRow,
@@ -1754,7 +1825,7 @@ export class TgBotService implements OnModuleInit {
     lang: TgLang,
   ): Promise<void> {
     const replyOpts = msg.message_id ? { reply_to_message_id: msg.message_id } : {};
-    for (const url of parts.images) {
+    for (const url of parts.images.slice(0, RELAY_DELIVERY_MAX)) {
       try {
         this.grammy.sendChatAction(msg.chat.id, 'upload_photo').catch(() => {});
         await this.sendPhotoFromUrl(msg.chat.id, url, replyOpts);
@@ -1764,17 +1835,26 @@ export class TgBotService implements OnModuleInit {
       }
     }
     await this.queueRelayVideos(cfg, msg, videoJobIds, lang);
-    for (const f of files) {
-      const name = f.name || 'file';
+    for (const f of files.slice(0, RELAY_DELIVERY_MAX)) {
+      const name = relayDeliveryName(f.name);
       try {
         this.grammy.sendChatAction(msg.chat.id, 'upload_document').catch(() => {});
         const media = await fetchMediaBytes(f.url, { maxBytes: TgBotService.TELEGRAM_DOCUMENT_MAX_BYTES, timeoutMs: 60_000 });
         await this.grammy.sendDocument(msg.chat.id, media.data, name, replyOpts);
       } catch (e: any) {
-        this.logger.warn(`relay file ${name} send failed in chat ${msg.chat.id}: ${e?.message}`);
+        this.logger.warn(`relay file ${JSON.stringify(name)} send failed in chat ${msg.chat.id}: ${e?.message}`);
         const text = e?.code === 'ERR_TOO_LARGE' ? `${name}: ${f.url}` : tgText(lang, 'relay_file_failed', { name });
         await this.grammy.sendMessage(msg.chat.id, text, {}).catch(() => {});
       }
+    }
+    const rest = [
+      ...parts.images.slice(RELAY_DELIVERY_MAX),
+      ...files.slice(RELAY_DELIVERY_MAX).map((f) => `${relayDeliveryName(f.name)}: ${f.url}`),
+    ];
+    if (rest.length > 0) {
+      await this.grammy.sendMessage(msg.chat.id, rest.join('\n'), { ...NO_LINK_PREVIEW }).catch((e: any) => {
+        this.logger.warn(`relay extras overflow not sent in chat ${msg.chat.id}: ${e?.message}`);
+      });
     }
   }
 
@@ -1782,17 +1862,20 @@ export class TgBotService implements OnModuleInit {
    * Видео хода релея — в доставку бота: задание завёл generate_video релея и
    * уже оплатил, ролик доставит TgVideoDispatchService, как у маркера {{video}}
    * старого пути. Зовётся и для упавшего или оборванного хода — ролик должен
-   * прийти и там. Не бросает: сбой одного задания — в журнал.
+   * прийти и там. «Видео в очереди» — только за вставленную строку: то же
+   * задание второй раз (повтор после сбоя доставки) второго сообщения не даёт.
+   * Не бросает: сбой одного задания — в журнал.
    */
   private async queueRelayVideos(cfg: TgBotConfigRow, msg: any, jobIds: string[], lang: TgLang): Promise<void> {
     const replyOpts = msg.message_id ? { reply_to_message_id: msg.message_id } : {};
     for (const jobId of jobIds) {
       try {
-        await this.pg.query(
+        const r = await this.pg.query(
           `INSERT INTO tg_bot_video_jobs (job_id, tg_chat_id, tg_reply_to_message_id, config_id)
-           VALUES ($1, $2, $3, $4) ON CONFLICT (job_id) DO NOTHING`,
+           VALUES ($1, $2, $3, $4) ON CONFLICT (job_id) DO NOTHING RETURNING job_id`,
           [jobId, msg.chat.id, msg.message_id ?? null, cfg.id],
         );
+        if (r.rows.length === 0) continue;
         await this.grammy.sendMessage(msg.chat.id, tgText(lang, 'video_queued'), replyOpts);
       } catch (e: any) {
         this.logger.warn(`relay video job ${jobId} not queued in chat ${msg.chat.id}: ${e?.message}`);

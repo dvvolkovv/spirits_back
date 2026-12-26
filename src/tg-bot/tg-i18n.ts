@@ -104,6 +104,7 @@ const ru = {
   tool_image: '🎨 Готовлю картинку...',
   tool_upscale: '✨ Улучшаю картинку...',
   tool_video: '🎬 Запускаю генерацию видео...',
+  tool_generic: '⚙️ Работаю с инструментами...',
   turn_failed: '⚠️ Не получилось обработать запрос — попробуйте ещё раз чуть позже.',
   delivery_failed: '⚠️ Ответ готов, но не отправился из-за технического сбоя. Мы уже знаем о сбое — задайте вопрос ещё раз.',
   attach_failed: '(не удалось приложить файл)',
@@ -116,6 +117,7 @@ const ru = {
   relay_waiting_web: '⏳ Заканчиваю ответ в веб-чате — потом отвечу здесь.',
   relay_web_busy: '⏳ В веб-чате ещё идёт ответ. Ваше сообщение сохранено — напишите сюда ещё раз чуть позже, и я отвечу на всё сразу.',
   relay_file_failed: '⚠️ Не получилось отправить файл «{name}». Попросите прислать его ещё раз.',
+  relay_done_no_text: 'Готово.',
 
   // Встречи
   meeting_who: 'Ассистент подключится к встрече.',
@@ -242,6 +244,7 @@ const en: Catalog = {
   tool_image: "🎨 Preparing an image...",
   tool_upscale: "✨ Enhancing the image...",
   tool_video: "🎬 Starting video generation...",
+  tool_generic: "⚙️ Using tools...",
   turn_failed: "⚠️ Couldn't process the request — please try again a bit later.",
   delivery_failed: "⚠️ The reply is ready but didn't go through because of a technical failure. We've been notified — please ask again.",
   attach_failed: "(couldn't attach the file)",
@@ -254,6 +257,7 @@ const en: Catalog = {
   relay_waiting_web: "⏳ Finishing a reply in the web chat — I'll answer here right after.",
   relay_web_busy: "⏳ A reply is still in progress in the web chat. Your message is saved — write here again a bit later and I'll answer everything at once.",
   relay_file_failed: "⚠️ Couldn't send the file “{name}”. Ask me to send it again.",
+  relay_done_no_text: "Done.",
 
   meeting_who: "The assistant will join the meeting.",
   meeting_who_agent: "{agent} will join the meeting.",
@@ -366,6 +370,7 @@ const de: Catalog = {
   tool_image: '🎨 Erstelle ein Bild...',
   tool_upscale: '✨ Verbessere das Bild...',
   tool_video: '🎬 Starte die Videoerstellung...',
+  tool_generic: '⚙️ Arbeite mit Werkzeugen...',
   turn_failed: '⚠️ Die Anfrage konnte nicht bearbeitet werden – versuch es bitte etwas später noch einmal.',
   delivery_failed: '⚠️ Die Antwort ist fertig, wurde aber wegen einer technischen Störung nicht gesendet. Wir wissen schon Bescheid – frag bitte noch einmal.',
   attach_failed: '(die Datei konnte nicht angehängt werden)',
@@ -378,6 +383,7 @@ const de: Catalog = {
   relay_waiting_web: '⏳ Ich beende gerade eine Antwort im Web-Chat – danach antworte ich hier.',
   relay_web_busy: '⏳ Im Web-Chat läuft noch eine Antwort. Deine Nachricht ist gespeichert – schreib hier etwas später noch einmal, dann antworte ich auf alles zusammen.',
   relay_file_failed: '⚠️ Die Datei „{name}“ konnte nicht gesendet werden. Sag mir Bescheid, dann schicke ich sie noch einmal.',
+  relay_done_no_text: 'Erledigt.',
 
   meeting_who: 'Der Assistent tritt der Besprechung bei.',
   meeting_who_agent: '{agent} tritt der Besprechung bei.',
@@ -507,6 +513,7 @@ const fr: Catalog = frenchTypography({
   tool_image: '🎨 Je prépare une image...',
   tool_upscale: '✨ J’améliore l’image...',
   tool_video: '🎬 Je lance la génération de la vidéo...',
+  tool_generic: '⚙️ J’utilise des outils...',
   turn_failed: '⚠️ Impossible de traiter la demande — réessayez un peu plus tard.',
   delivery_failed: '⚠️ La réponse est prête, mais elle n’a pas pu être envoyée à cause d’une panne technique. Nous en avons été informés — reposez votre question.',
   attach_failed: '(impossible de joindre le fichier)',
@@ -519,6 +526,7 @@ const fr: Catalog = frenchTypography({
   relay_waiting_web: '⏳ Je termine une réponse dans le chat web, puis je réponds ici.',
   relay_web_busy: '⏳ Une réponse est encore en cours dans le chat web. Votre message est enregistré — écrivez ici un peu plus tard et je répondrai à tout en une seule fois.',
   relay_file_failed: '⚠️ Impossible d’envoyer le fichier « {name} ». Demandez-moi de le renvoyer.',
+  relay_done_no_text: 'C’est fait.',
 
   meeting_who: 'L’assistant va rejoindre la réunion.',
   meeting_who_agent: '{agent} va rejoindre la réunion.',
@@ -631,6 +639,7 @@ const es: Catalog = {
   tool_image: '🎨 Preparando una imagen...',
   tool_upscale: '✨ Mejorando la imagen...',
   tool_video: '🎬 Iniciando la generación del vídeo...',
+  tool_generic: '⚙️ Usando herramientas...',
   turn_failed: '⚠️ No se pudo procesar la solicitud: inténtalo de nuevo un poco más tarde.',
   delivery_failed: '⚠️ La respuesta está lista, pero no se envió por un fallo técnico. Ya estamos al tanto: vuelve a preguntar.',
   attach_failed: '(no se pudo adjuntar el archivo)',
@@ -643,6 +652,7 @@ const es: Catalog = {
   relay_waiting_web: '⏳ Estoy terminando una respuesta en el chat web; después respondo aquí.',
   relay_web_busy: '⏳ Todavía hay una respuesta en curso en el chat web. Tu mensaje está guardado: escribe aquí de nuevo un poco más tarde y te responderé a todo a la vez.',
   relay_file_failed: '⚠️ No se pudo enviar el archivo «{name}». Pídeme que lo envíe otra vez.',
+  relay_done_no_text: 'Hecho.',
 
   meeting_who: 'El asistente entrará en la reunión.',
   meeting_who_agent: '{agent} entrará en la reunión.',
@@ -755,6 +765,7 @@ const pt: Catalog = {
   tool_image: '🎨 A preparar uma imagem...',
   tool_upscale: '✨ A melhorar a imagem...',
   tool_video: '🎬 A iniciar a geração do vídeo...',
+  tool_generic: '⚙️ A usar ferramentas...',
   turn_failed: '⚠️ Não foi possível processar o pedido — tenta de novo daqui a pouco.',
   delivery_failed: '⚠️ A resposta está pronta, mas não foi enviada por causa de uma falha técnica. Já fomos alertados — pergunta outra vez.',
   attach_failed: '(não foi possível anexar o ficheiro)',
@@ -767,6 +778,7 @@ const pt: Catalog = {
   relay_waiting_web: '⏳ Estou a terminar uma resposta no chat web — depois respondo aqui.',
   relay_web_busy: '⏳ Ainda está a decorrer uma resposta no chat web. A tua mensagem ficou guardada — escreve aqui outra vez daqui a pouco e respondo a tudo de uma vez.',
   relay_file_failed: '⚠️ Não foi possível enviar o ficheiro «{name}». Pede-me que o envie outra vez.',
+  relay_done_no_text: 'Feito.',
 
   meeting_who: 'O assistente vai entrar na reunião.',
   meeting_who_agent: '{agent} vai entrar na reunião.',
@@ -879,6 +891,7 @@ const zh: Catalog = {
   tool_image: '🎨 正在准备图片……',
   tool_upscale: '✨ 正在优化图片……',
   tool_video: '🎬 正在启动视频生成……',
+  tool_generic: '⚙️ 正在使用工具……',
   turn_failed: '⚠️ 无法处理请求——请稍后再试。',
   delivery_failed: '⚠️ 回复已准备好，但因技术故障未能发送。我们已发现该错误——请重新提问。',
   attach_failed: '（无法附加文件）',
@@ -891,6 +904,7 @@ const zh: Catalog = {
   relay_waiting_web: '⏳ 正在完成网页聊天中的回复，完成后在这里回答。',
   relay_web_busy: '⏳ 网页聊天中仍有回复正在进行。您的消息已保存——请稍后在这里再发一次，我会一并回复。',
   relay_file_failed: '⚠️ 无法发送文件「{name}」。请让我再发一次。',
+  relay_done_no_text: '完成。',
 
   meeting_who: '助手将加入会议。',
   meeting_who_agent: '{agent}将加入会议。',
