@@ -13,11 +13,12 @@ describe('потолок хода внешнего канала и срок то
   // Ход Telegram считается в activeStreams, а scripts/deploy.sh
   // (wait_for_streams_drain) ждёт живые ходы не дольше STREAM_DRAIN_SECONDS —
   // по умолчанию 1800 с. Ход дольше — и выкат падает «ходы так и не
-  // закончились». Второе ожидание — чтобы число здесь не отстало от скрипта.
+  // закончились». Число — из самого скрипта: своё здесь отстало бы от него.
   it('потолок хода меньше ожидания живых ходов в deploy.sh', () => {
-    expect(CHANNEL_TURN_DEADLINE_MS).toBeLessThan(1800 * 1000);
     const deploy = fs.readFileSync(path.join(__dirname, '../../scripts/deploy.sh'), 'utf8');
-    expect(deploy).toMatch(/STREAM_DRAIN_SECONDS:-1800\}/);
+    const m = /STREAM_DRAIN_SECONDS:-(\d+)/.exec(deploy);
+    if (!m) throw new Error('scripts/deploy.sh: не найдено значение по умолчанию STREAM_DRAIN_SECONDS:-<секунды>');
+    expect(CHANNEL_TURN_DEADLINE_MS).toBeLessThan(Number(m[1]) * 1000);
   });
 
   // signProductToolToken принимает только целое число секунд больше нуля; а
