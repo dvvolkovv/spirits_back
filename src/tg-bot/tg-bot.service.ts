@@ -307,11 +307,17 @@ const RELAY_FILE_NAME_MAX = 120;
 /**
  * Имя файла хода релея для Telegram и журнала. Его придумала модель, а
  * попросить о нём может посторонний в группе: переводы строк и прочие
- * управляющие символы — в пробел (иначе подделали бы строку журнала), длина —
- * не больше RELAY_FILE_NAME_MAX, расширение остаётся.
+ * управляющие символы — в пробел (иначе подделали бы строку журнала);
+ * невидимые символы форматирования (\p{Cf}: U+202E и прочее управление
+ * направлением — «photo<U+202E>gpj.exe» читается как photoexe.jpg) — вон;
+ * длина — не больше RELAY_FILE_NAME_MAX, расширение остаётся.
  */
 function relayDeliveryName(raw: string): string {
-  const name = String(raw ?? '').replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ').replace(/\s+/g, ' ').trim() || 'file';
+  const name = String(raw ?? '')
+    .replace(/\p{Cf}+/gu, '')
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim() || 'file';
   if (name.length <= RELAY_FILE_NAME_MAX) return name;
   const ext = /\.[\p{L}\p{N}]{1,10}$/u.exec(name)?.[0] ?? '';
   let head = name.slice(0, RELAY_FILE_NAME_MAX - ext.length - 1);
@@ -1312,8 +1318,18 @@ export class TgBotService implements OnModuleInit {
       let reply: { text: string; costUsd: number };
       let relayReply: TgRelayTurnOutput | null = null;
       // Личка ждёт конца хода в вебе (до получаса) — «печатает…» всё это время
-      // обманывало бы: бот ещё не начал. Первый инструмент хода включает снова.
+      // обманывало бы: бот ещё не начал. Конец ожидания (или первый инструмент
+      // хода) включает снова — один интервал, без второго.
       let typingPaused = false;
+      const resumeTyping = () => {
+        if (!typingPaused) return;
+        typingPaused = false;
+        if (typingTimer) return;
+        this.grammy.sendChatAction(msg.chat.id, 'typing').catch(() => {});
+        typingTimer = setInterval(() => {
+          this.grammy.sendChatAction(msg.chat.id, 'typing').catch(() => {});
+        }, 4000);
+      };
       try {
         if (viaRelay) {
           relayReply = await this.relayTurn!.generate({
@@ -1326,19 +1342,17 @@ export class TgBotService implements OnModuleInit {
             // Подпись — только по имени инструмента: аргументы (команды Bash,
             // пути в папке хода) в статус не выводим, в группе их видят все.
             onTool: (tool) => {
-              if (typingPaused) {
-                typingPaused = false;
-                this.grammy.sendChatAction(msg.chat.id, 'typing').catch(() => {});
-                typingTimer = setInterval(() => {
-                  this.grammy.sendChatAction(msg.chat.id, 'typing').catch(() => {});
-                }, 4000);
-              }
+              resumeTyping();
               editStatus(labelFor(tool)).catch(() => {});
             },
             onWaitingWeb: () => {
               if (typingTimer) { clearInterval(typingTimer); typingTimer = null; }
               typingPaused = true;
               editStatus(tgText(turnLang, 'relay_waiting_web')).catch(() => {});
+            },
+            onWebIdle: () => {
+              resumeTyping();
+              editStatus(tgText(turnLang, 'thinking')).catch(() => {});
             },
           });
           if (relayReply.failed) {

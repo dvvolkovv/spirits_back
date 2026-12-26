@@ -45,6 +45,8 @@ export interface TgRelayTurnInput {
   onTool: (tool: string, input?: string) => void;
   /** Личка ждёт конца хода в вебе — показать статус. */
   onWaitingWeb?: () => void;
+  /** Ждали веб-ход и дождались — ход начинается: снять статус ожидания. */
+  onWebIdle?: () => void;
 }
 
 export interface TgRelayTurnOutput {
@@ -193,6 +195,12 @@ export class TgRelayTurnService {
     });
     if (!idle) throw new TgWebBusyError();
     if (waited) {
+      // Без этого ход без инструментов так и висел бы со статусом ожидания веба.
+      try {
+        i.onWebIdle?.();
+      } catch (e: any) {
+        this.logger.warn(`статус начала хода после ожидания веба не показан (config ${i.cfg.id}): ${e?.message}`);
+      }
       // Ждали до WEB_WAIT_MS: в вебе могли нажать «Очистить чат» (другой ключ
       // сессии) или сменить ассистента, а закончившийся веб-ход — загрузить
       // файлы (uploadContext). Собираем заново. Занята новая пара —
