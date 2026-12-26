@@ -68,6 +68,19 @@ export class TgBillingService {
   }
 
   /**
+   * Ход через релей (спека 2026-12-25-tg-bot-via-relay, раздел 4): стоимость
+   * хода уже в токенах — ChatService.runChannelTurn считает её той же формулой,
+   * что веб-ход (computeSdkCharge от turnCostUsd, курс SEAT_TOKENS_PER_USD).
+   * Озвучка — как в tokensForTurn, по курсу живых денег. Отрицательное и NaN —
+   * ноль с обеих сторон: deduct отдал бы NaN в consume_user_tokens.
+   */
+  tokensForRelayTurn(turnTokens: number, cashUsd: number): number {
+    const t = Number.isFinite(turnTokens) && turnTokens > 0 ? Math.ceil(turnTokens) : 0;
+    const cash = Number.isFinite(cashUsd) && cashUsd > 0 ? cashUsd : 0;
+    return t + Math.ceil(cash * CASH_TOKENS_PER_USD);
+  }
+
+  /**
    * Списание после уже отправленного ответа. Возвращает новый баланс.
    *
    * Раньше здесь стоял безусловный `tokens = tokens - $1` с комментарием
