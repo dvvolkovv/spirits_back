@@ -3708,7 +3708,7 @@ ${LanguageService.buildDirective(userLanguage)}`;
           return axios.post(`${AGENT_URL}/chat`, fd, {
             headers: { ...fd.getHeaders(), ...relayAuthHeaders() },
             responseType: 'stream',
-            timeout: 600000,
+            timeout: RELAY_TURN_BUDGET_MS,
             maxRedirects: 0,
           });
         });
