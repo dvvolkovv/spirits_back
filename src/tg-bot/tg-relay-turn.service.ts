@@ -8,7 +8,7 @@ import { productsRelayFields } from '../chat/products-relay-fields';
 import type { LinkeonToolTokenOpts } from '../mcp/linkeon-tool.token';
 import { TgBotConfigRow } from './tg-config.service';
 import { TgRouterService } from './tg-router.service';
-import { TgRelaySettings, relayRouteFor } from './tg-relay-settings';
+import { TgRelayMode, TgRelaySettings, relayRouteFor } from './tg-relay-settings';
 import { isPrivateConfig } from './tg-chat-kind';
 import { readRelayFiles, skippedFilesNote } from './tg-relay-files';
 import {
@@ -80,8 +80,13 @@ export class TgRelayTurnService {
     @Optional() private readonly llmProvider?: UserLlmProviderService,
   ) {}
 
-  async routeFor(personal: boolean): Promise<'relay' | 'legacy'> {
-    return relayRouteFor(await this.settings.mode(), personal);
+  /**
+   * Путь хода по переключателю и правам хода. Режим — вместе с путём, одним
+   * чтением: он нужен и после хода старым путём (clearTailMark — только не в off).
+   */
+  async routeFor(personal: boolean): Promise<{ mode: TgRelayMode; route: 'relay' | 'legacy' }> {
+    const mode = await this.settings.mode();
+    return { mode, route: relayRouteFor(mode, personal) };
   }
 
   /**
@@ -96,7 +101,7 @@ export class TgRelayTurnService {
    * При любом броске отметка хвоста не двигается, реплика в ленту веба не
    * пишется и блок «до объединения» остаётся к подаче — следующий ход подаст
    * всё заново. Видео, заказанное до обрыва, вызывающий ищет сам:
-   * ChatService.videoJobsForTurn(owner, i.turn).
+   * videoJobsForTurn(cfg, i.turn).
    */
   async generate(i: TgRelayTurnInput): Promise<TgRelayTurnOutput> {
     const lang = await this.router.ownerLanguage(i.cfg);
@@ -120,6 +125,15 @@ export class TgRelayTurnService {
     } catch (e: any) {
       this.logger.warn(`отметка хвоста не сброшена (config ${cfg.id}): ${e?.message}`);
     }
+  }
+
+  /**
+   * Видео хода, брошенного до результата (обрыв потока, сеть): generate_video
+   * мог успеть завести оплаченное задание. Метка — та же, что ушла в generate.
+   * Не бросает (ChatService.videoJobsForTurn).
+   */
+  async videoJobsForTurn(cfg: TgBotConfigRow, turn: string): Promise<string[]> {
+    return this.chat.videoJobsForTurn(cfg.owner_user_id, turn);
   }
 
   /** Ответ лички — в ленту веба: тот же разговор (раздел 1а). Файлы — строками «Скачать», как в вебе. */
