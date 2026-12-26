@@ -1,6 +1,7 @@
 import * as jwt from 'jsonwebtoken';
 import { LINKEON_TOOL_TOKEN_TYPE, signLinkeonToolToken, verifyLinkeonToolToken } from './linkeon-tool.token';
 import { linkeonRelayFields } from '../chat/linkeon-relay-fields';
+import { CHANNEL_TOOL_TOKEN_TTL_SECONDS, CHANNEL_TURN_DEADLINE_MS } from '../common/relay-budget';
 
 const SECRET = process.env.JWT_SECRET || 'default_secret_change_me';
 const ttl = (t: string) => { const p: any = jwt.decode(t); return p.exp - p.iat; };
@@ -15,12 +16,21 @@ describe('токен инструментов Linkeon: канал и права'
     expect(p.scope).toBeUndefined();
   });
 
-  // Токен уходит на релей, а ход через релей ограничен ~13 минутами — срок как
-  // у веба, хотя канал в подписи остаётся (на нём держатся запреты Telegram).
-  it('Telegram — 30 минут, как веб; права guest едут в подписи', () => {
+  // Ход Telegram через релей идёт до CHANNEL_TURN_DEADLINE_MS (runChannelTurn),
+  // и токен его инструментов обязан дожить до конца хода — иначе долгий ход
+  // в конце теряет инструменты. Срок — от потолка хода, при любых правах.
+  it('Telegram — не короче потолка хода канала; права guest едут в подписи', () => {
     const t = signLinkeonToolToken('u1', { channel: 'telegram', scope: 'guest' });
     expect(verifyLinkeonToolToken(t)).toEqual({ userId: 'u1', channel: 'telegram', scope: 'guest', turn: null });
-    expect(ttl(t)).toBe(30 * 60);
+    expect(ttl(t)).toBeGreaterThan(CHANNEL_TURN_DEADLINE_MS / 1000);
+    expect(ttl(t)).toBe(CHANNEL_TOOL_TOKEN_TTL_SECONDS);
+    expect(ttl(signLinkeonToolToken('u1', { channel: 'telegram', scope: 'full' }))).toBe(CHANNEL_TOOL_TOKEN_TTL_SECONDS);
+  });
+
+  it('linkeonRelayFields для Telegram — тот же срок, для веба — 30 минут', () => {
+    expect(ttl(linkeonRelayFields('u1', 'tg_1_12_ru', { channel: 'telegram', scope: 'full' }).linkeon_token))
+      .toBe(CHANNEL_TOOL_TOKEN_TTL_SECONDS);
+    expect(ttl(linkeonRelayFields('u1', 'u1_a1').linkeon_token)).toBe(30 * 60);
   });
 
   it('незнакомое значение в подписи — отказ', () => {
@@ -82,14 +92,19 @@ describe('токен инструментов Linkeon: метка хода', () 
   });
 
   // Веб метку не передаёт: его токен должен остаться тем же до байта — с
-  // теми же полями в том же порядке, что до задачи 23.
+  // теми же полями в том же порядке, что до задачи 23. У Telegram те же поля
+  // в том же порядке; срок — от потолка хода канала (CHANNEL_TOOL_TOKEN_TTL_SECONDS).
   it('токен без метки побайтно прежний', () => {
     jest.spyOn(Date, 'now').mockReturnValue(1_767_000_000_000);
     expect(signLinkeonToolToken('u1')).toBe(
       jwt.sign({ userId: 'u1', type: LINKEON_TOOL_TOKEN_TYPE }, SECRET, { expiresIn: 30 * 60 }),
     );
     expect(signLinkeonToolToken('u1', { channel: 'telegram', scope: 'guest' })).toBe(
-      jwt.sign({ userId: 'u1', type: LINKEON_TOOL_TOKEN_TYPE, channel: 'telegram', scope: 'guest' }, SECRET, { expiresIn: 30 * 60 }),
+      jwt.sign(
+        { userId: 'u1', type: LINKEON_TOOL_TOKEN_TYPE, channel: 'telegram', scope: 'guest' },
+        SECRET,
+        { expiresIn: CHANNEL_TOOL_TOKEN_TTL_SECONDS },
+      ),
     );
   });
 
