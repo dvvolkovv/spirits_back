@@ -1,3 +1,6 @@
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import * as jwt from 'jsonwebtoken';
 import { relayFsKey } from '../chat/linkeon-relay-fields';
 import { verifyLinkeonToolToken } from '../mcp/linkeon-tool.token';
@@ -365,6 +368,64 @@ describe('TgRelayTurnService: группа — своя сессия', () => {
     await guest.svc.generate(input(GROUP, false));
     expect(guest.chat.taleridAgentFields).not.toHaveBeenCalled();
     expect(turnParams(guest.chat).talerid).toBeNull();
+  });
+});
+
+describe('TgRelayTurnService: не поместившиеся вложения — по имени в теле хода', () => {
+  const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'tgturn-'));
+  const SKIPPED = 'Не приложены к этому ходу';
+  const checkPlacement = (cfg: any, message: string) => {
+    if (cfg === GROUP) expect(message.indexOf(SKIPPED)).toBeLessThan(message.indexOf('Новые сообщения в группе'));
+    else expect(message.endsWith('сделай таблицу')).toBe(true);
+  };
+
+  it('11 вложений: 10 уходят файлами, имя 11-го — в теле хода, не в systemPrompt', async () => {
+    const dir = tmp();
+    const att = Array.from({ length: 11 }, (_, i) => {
+      const f = path.join(dir, `doc${i}.txt`);
+      fs.writeFileSync(f, 'x');
+      return f;
+    });
+    for (const cfg of [PRIVATE, GROUP]) {
+      const { svc, chat } = make();
+      await svc.generate(input(cfg, true, { attachments: att }));
+      const p = turnParams(chat);
+      expect(p.files).toHaveLength(10);
+      expect(p.files.map((f: any) => f.name)).not.toContain('doc10.txt');
+      expect(p.message).toContain(`${SKIPPED}, слишком много или слишком большие: doc10.txt]`);
+      expect(p.systemPrompt).not.toContain('doc10.txt');
+      checkPlacement(cfg, p.message);
+    }
+  });
+
+  it('файл больше 50 МБ — его имя в теле хода, мелкий уходит файлом', async () => {
+    const dir = tmp();
+    const huge = path.join(dir, 'video.mov');
+    fs.writeFileSync(huge, '');
+    fs.truncateSync(huge, 50 * 1024 * 1024 + 1);
+    const small = path.join(dir, 'note.txt');
+    fs.writeFileSync(small, 'n');
+    for (const cfg of [PRIVATE, GROUP]) {
+      const { svc, chat } = make();
+      await svc.generate(input(cfg, true, { attachments: [huge, small] }));
+      const p = turnParams(chat);
+      expect(p.files.map((f: any) => f.name)).toEqual(['note.txt']);
+      expect(p.message).toContain(`${SKIPPED}, слишком много или слишком большие: video.mov]`);
+      checkPlacement(cfg, p.message);
+    }
+  });
+
+  it('всё влезло — строки нет', async () => {
+    const dir = tmp();
+    const f = path.join(dir, 'a.pdf');
+    fs.writeFileSync(f, 'a');
+    for (const cfg of [PRIVATE, GROUP]) {
+      const { svc, chat } = make();
+      await svc.generate(input(cfg, true, { attachments: [f] }));
+      const p = turnParams(chat);
+      expect(p.files.map((x: any) => x.name)).toEqual(['a.pdf']);
+      expect(p.message).not.toContain(SKIPPED);
+    }
   });
 });
 

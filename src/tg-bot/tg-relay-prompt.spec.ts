@@ -74,6 +74,16 @@ describe('промпт хода Telegram через релей', () => {
     expect(own).not.toContain(TELEGRAM_GUEST_NOTE);
   });
 
+  it('строка о не приложенных файлах — в служебном блоке, до реплик людей; пустая — без строки', () => {
+    const note = '[Не приложены к этому ходу, слишком много или слишком большие: a.pdf]';
+    const m = buildGroupTurnMessage({ ownerFirstName: 'Д', nowIso: 'x', profile: '', tail: 't', personal: true, filesNote: note });
+    expect(m).toContain(note);
+    expect(m.indexOf(note)).toBeLessThan(m.indexOf('Новые сообщения в группе'));
+    expect(m.endsWith('t')).toBe(true);
+    const none = buildGroupTurnMessage({ ownerFirstName: 'Д', nowIso: 'x', profile: '', tail: 't', personal: true, filesNote: '' });
+    expect(none).toBe(buildGroupTurnMessage({ ownerFirstName: 'Д', nowIso: 'x', profile: '', tail: 't', personal: true }));
+  });
+
   it('строка о недоступном: продукты, файлы, заметки, календарь, регулярные — только владельцу, без упоминания сама', () => {
     expect(TELEGRAM_GUEST_NOTE).toMatch(/продуктов, файлов и заметок владельца/);
     expect(TELEGRAM_GUEST_NOTE).toMatch(/календаря и регулярных сообщений/);
