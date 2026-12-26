@@ -26,6 +26,9 @@ import { ShortsModule } from '../shorts/shorts.module';
 import { CostGrowthService } from '../cost-growth/cost-growth.service';
 import { ProductsModule } from '../products/products.module';
 import { TgProductActionsService } from './tg-product-actions.service';
+import { ChatModule } from '../chat/chat.module';
+import { TgRelaySettings } from './tg-relay-settings';
+import { TgRelayTurnService } from './tg-relay-turn.service';
 
 @Module({
   // forwardRef на BlogModule и ShortsModule — вторая половина разрыва колец:
@@ -48,6 +51,10 @@ import { TgProductActionsService } from './tg-product-actions.service';
     // TgProductActionsService. Кольца нет: products ничего не импортирует
     // отсюда — forwardRef не нужен.
     ProductsModule,
+    // Ход через релей (спека 2026-12-25-tg-bot-via-relay): ChatService —
+    // runChannelTurn, buildUploadHandoff, лента. Кольца нет: chat ничего не
+    // импортирует отсюда.
+    ChatModule,
   ],
   controllers: [TgBotController, TgBotConfigController],
   providers: [
@@ -55,6 +62,7 @@ import { TgProductActionsService } from './tg-product-actions.service';
     TgClaimService, TgRouterService, TgVoiceService, TgBillingService, TgCommandsService,
     TgVideoDispatchService, TgMeetingService, CostGrowthService, TgProductActionsService,
     TgAccountDeletionAdapter,
+    TgRelaySettings, TgRelayTurnService,
   ],
   exports: [
     TgBotService, TgGrammyClient, TgIdentityService, TgConfigService,

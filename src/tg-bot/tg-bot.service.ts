@@ -31,6 +31,7 @@ import { chatUploadIdFromUrl } from '../chat/chat-uploads/upload-image-source';
 import { CostGrowthService } from '../cost-growth/cost-growth.service';
 import { InsightsCallbackService, shouldRouteToInsights } from '../insights/insights-callback.service';
 import { TgProductActionsService, shouldRouteToProductActions } from './tg-product-actions.service';
+import { TgRelayTurnService } from './tg-relay-turn.service';
 import { stripProductActionBlocks } from '../products/product-action-tail';
 
 // Лимит размера файла, который мы готовы скачать с Telegram и передать в Claude.
@@ -351,6 +352,10 @@ export class TgBotService implements OnModuleInit {
     // спеки собирают сервис позиционно. Что Nest его подставляет, сторожит shorts.module.spec.ts.
     @Optional() @Inject(forwardRef(() => ShortsYoutubeService))
     private readonly shortsYoutube?: ShortsYoutubeService,
+    // Ход через релей (спека 2026-12-25-tg-bot-via-relay). Последним и
+    // @Optional: спеки собирают сервис позиционно. Что модуль его подставляет,
+    // видно по предупреждению в onModuleInit; без него бот работает старым путём.
+    @Optional() private readonly relayTurn?: TgRelayTurnService,
   ) {}
 
   async onModuleInit() {
@@ -368,6 +373,10 @@ export class TgBotService implements OnModuleInit {
     await this.applyMigration('002_tg_bot_custom_agent_fk.sql');
     await this.applyMigration('003_tg_bot_video_delivery.sql');
     await this.applyMigration('004_tg_bot_answer_watch.sql');
+    await this.applyMigration('005_tg_bot_settings.sql');
+    if (!this.relayTurn) {
+      this.logger.warn('ход через релей: TgRelayTurnService не подставлен — бот работает только старым путём');
+    }
 
     // Рабочие папки чатов больше не удаляются после хода — за диском следит
     // джанитор. unref(), чтобы таймер не держал процесс при завершении.
