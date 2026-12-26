@@ -4,9 +4,12 @@ import type { ChannelTurnFile } from '../chat/chat.service';
 
 /**
  * Какие файлы чата уходят в ход релея (спека 2026-12-25-tg-bot-via-relay,
- * раздел 1 «Вложения»). Релей между ходами загрузки не хранит, поэтому с
- * каждым ходом — вложения хода и папка чата, новые первыми, в пределах
- * лимита релея (upload.array("files", 10)) и потолка на ход.
+ * раздел 1 «Вложения»): вложения хода — всегда, папка чата — новые первыми,
+ * в пределах лимита релея (upload.array("files", 10)) и потолка на ход.
+ * Релей кладёт загрузки в папку хода (UPLOAD_DIR/<fs_key>) и после хода не
+ * удаляет, а в промпт дописывает «User uploaded files: …» — модель считает их
+ * новыми. Поэтому файл папки уходит в сессию релея один раз: что сессия уже
+ * получила, вызывающий передаёт отметками (alreadySent, workspaceFileMark).
  */
 export const RELAY_MAX_FILES = 10;
 export const RELAY_MAX_BYTES = 50 * 1024 * 1024;
@@ -105,14 +108,40 @@ async function listWorkspace(dir: string | null): Promise<FileStat[]> {
   return out;
 }
 
+/**
+ * Отметка файла папки чата: путь от папки, размер и время правки (целые мс) —
+ * правленый файл с тем же именем уйдёт снова. Файл вне папки — null: это
+ * вложение, а не файл папки, отмечать нечего.
+ */
+export function workspaceFileMark(workspace: string, f: FileStat): string | null {
+  const rel = path.relative(workspace, f.path);
+  if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return null;
+  return `${rel}|${f.size}|${Math.floor(f.mtimeMs)}`;
+}
+
 export interface RelayFiles {
   files: ChannelTurnFile[];
   /** Имена не приложенных (сверх 10 файлов, сверх 50 МБ, нечитаемые) — в тело хода (skippedFilesNote). */
   skipped: string[];
+  /**
+   * Отметки (workspaceFileMark) приложенных файлов из папки чата — и вложений
+   * хода: они скачаны в ту же папку, и без отметки следующий ход прислал бы
+   * их снова как файл папки. Записать после успешного хода.
+   */
+  sentMarks: string[];
 }
 
-/** Вложения хода и папка чата — буферами для multipart; что не вошло — по имени. */
-export async function readRelayFiles(attachments: string[], workspace: string | null): Promise<RelayFiles> {
+/**
+ * Вложения хода и папка чата — буферами для multipart; что не вошло — по имени.
+ * alreadySent — отметки файлов папки, которые сессия релея уже получила: их не
+ * шлём и не перечисляем, она их видела. Вложения хода уходят всегда. null —
+ * отметку прочитать не удалось: только вложения хода, папку не шлём вовсе —
+ * сбой базы не должен выгрузить всю папку заново. По умолчанию — пустая
+ * отметка: вся папка.
+ */
+export async function readRelayFiles(
+  attachments: string[], workspace: string | null, alreadySent: ReadonlySet<string> | null = new Set(),
+): Promise<RelayFiles> {
   const current: FileStat[] = [];
   const unreadable: string[] = [];
   for (const p of attachments) {
@@ -120,21 +149,27 @@ export async function readRelayFiles(attachments: string[], workspace: string | 
     if (st) current.push(st);
     else unreadable.push(path.basename(p));
   }
-  const workspaceFiles = await listWorkspace(workspace);
+  const markOf = (f: FileStat) => (workspace ? workspaceFileMark(workspace, f) : null);
+  const workspaceFiles = alreadySent
+    ? (await listWorkspace(workspace)).filter((f) => !alreadySent.has(markOf(f) ?? ''))
+    : [];
   const picked = new Set(pickRelayFiles(current, workspaceFiles));
   const files: ChannelTurnFile[] = [];
   const skipped: string[] = [];
+  const sentMarks: string[] = [];
   for (const f of orderCandidates(current, workspaceFiles)) {
     if (!picked.has(f.path)) { skipped.push(path.basename(f.path)); continue; }
     try {
       const buffer = await fs.promises.readFile(f.path);
       files.push({ name: relayFileName(path.basename(f.path)), buffer, contentType: contentTypeFor(f.path) });
+      const mark = markOf(f);
+      if (mark) sentMarks.push(mark);
     } catch {
       // Файл пропал между stat и чтением — без него, но по имени.
       skipped.push(path.basename(f.path));
     }
   }
-  return { files, skipped: [...skipped, ...unreadable] };
+  return { files, skipped: [...skipped, ...unreadable], sentMarks };
 }
 
 /** Столько имён, сколько старый путь перечислял из папки чата (tg-router listWorkspace). */

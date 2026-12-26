@@ -24,6 +24,17 @@ const legacyKey = (configId: string) => `private_legacy:${configId}`;
  * прошлый успешный ход через релей (TgRouterService.pendingTail, afterId).
  */
 const tailKey = (configId: string) => `relay_tail:${configId}`;
+/**
+ * Отметка файлов папки чата, которые уже получила сессия релея (readRelayFiles):
+ * { sent: workspaceFileMark[] }. Ключ — ключ сессии, ушедший в ход: другая
+ * сессия (другой ассистент, «Очистить чат», гостевой ход группы) получит папку
+ * заново. Хранится не больше WS_SENT_MAX последних записей.
+ */
+const wsKey = (relaySid: string) => `relay_ws:${relaySid}`;
+const WS_SENT_MAX = 500;
+/** sent из отметки; нет отметки или в ней не то — пусто. */
+const sentList = (v: any): string[] =>
+  Array.isArray(v?.sent) ? v.sent.filter((m: unknown): m is string => typeof m === 'string') : [];
 
 /** Разговор лички занят ходом в веб-чате дольше WEB_WAIT_MS. */
 export class TgWebBusyError extends Error {
@@ -210,8 +221,12 @@ export class TgRelayTurnService {
     }
 
     // Файлы — после ожидания: за полчаса в папке могли появиться новые, а
-    // буферы до 50 МБ незачем держать в памяти всё ожидание.
-    const { files, skipped } = await readRelayFiles(i.attachments, i.workspace);
+    // буферы до 50 МБ незачем держать в памяти всё ожидание. Отметка — по
+    // ключу до последней проверки согласия: после неё await нельзя. Сменит
+    // она ключ (согласие поменялось в эти миллисекунды) — отметка запишется
+    // под новым ключом, и недоданное новой сессии уйдёт следующим ходом.
+    const wsSent = await this.readWorkspaceSent(i.cfg, handoff.sessionId);
+    const { files, skipped, sentMarks } = await readRelayFiles(i.attachments, i.workspace, wsSent);
     const mark = await this.readTailMark(i.cfg);
     await this.migrateLegacyPrivate(i.cfg, assistantId);
     const brief = await this.legacyBrief(i.cfg);
@@ -258,6 +273,7 @@ export class TgRelayTurnService {
           .catch((e: any) => this.logger.warn(`реплика лички не записана в ленту (config ${i.cfg.id}): ${e?.message}`));
       }
       await this.moveTailMark(i.cfg, tail.lastId);
+      await this.recordWorkspaceSent(i.cfg, handoff.sessionId, sentMarks);
       if (brief) {
         await this.markBriefDelivered(i.cfg)
           .catch((e: any) => this.logger.warn(`отметка «подано» лички не записана (config ${i.cfg.id}): ${e?.message}`));
@@ -277,7 +293,8 @@ export class TgRelayTurnService {
       this.router.pendingTail(i.cfg, { names: true, afterId: mark }),
       this.router.relayColdHistory(i.cfg, { upToId: mark }),
     ]);
-    const { files, skipped } = await readRelayFiles(i.attachments, i.workspace);
+    const wsSent = await this.readWorkspaceSent(i.cfg, relaySid);
+    const { files, skipped, sentMarks } = await readRelayFiles(i.attachments, i.workspace, wsSent);
     // Taler ID — ходу с личным (спека, раздел 3): владелец один в группе тоже.
     const talerid = i.personal ? await this.chat.taleridAgentFields(owner) : null;
     // Группа не ждёт веб-хода — токены выпускаются сразу. provider не передаём:
@@ -299,7 +316,10 @@ export class TgRelayTurnService {
       billingContext: 'tg',
       alertAssistantId: persona.ref,
     });
-    if (!r.failed) await this.moveTailMark(i.cfg, tail.lastId);
+    if (!r.failed) {
+      await this.moveTailMark(i.cfg, tail.lastId);
+      await this.recordWorkspaceSent(i.cfg, relaySid, sentMarks);
+    }
     return this.output(r, null);
   }
 
@@ -317,6 +337,36 @@ export class TgRelayTurnService {
     } catch (e: any) {
       this.logger.warn(`отметка хвоста не прочитана (config ${cfg.id}), ход без неё: ${e?.message}`);
       return null;
+    }
+  }
+
+  /**
+   * Файлы папки, которые сессия relaySid уже получила. Сбой чтения — null:
+   * ход шлёт только свои вложения, папку — нет (readRelayFiles).
+   */
+  private async readWorkspaceSent(cfg: TgBotConfigRow, relaySid: string): Promise<Set<string> | null> {
+    try {
+      return new Set(sentList(await this.settings.getJson(wsKey(relaySid))));
+    } catch (e: any) {
+      this.logger.warn(`отметка файлов папки не прочитана (config ${cfg.id}), ход только со своими вложениями: ${e?.message}`);
+      return null;
+    }
+  }
+
+  /**
+   * После успешного хода — отправленные файлы в отметку сессии, ушедшей в ход.
+   * Отметка читается заново: у лички ключ мог смениться последней проверкой
+   * согласия после чтения перед ходом. Сбой — в журнал: следующий ход пришлёт
+   * эти файлы ещё раз, это лучше, чем потерять файл.
+   */
+  private async recordWorkspaceSent(cfg: TgBotConfigRow, relaySid: string, marks: string[]): Promise<void> {
+    if (!marks.length) return;
+    try {
+      const fresh = new Set(marks);
+      const prev = sentList(await this.settings.getJson(wsKey(relaySid))).filter((m) => !fresh.has(m));
+      await this.settings.setJson(wsKey(relaySid), { sent: [...prev, ...marks].slice(-WS_SENT_MAX) });
+    } catch (e: any) {
+      this.logger.warn(`отметка файлов папки не записана (config ${cfg.id}): ${e?.message}`);
     }
   }
 
