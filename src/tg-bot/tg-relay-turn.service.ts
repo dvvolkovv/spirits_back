@@ -84,12 +84,39 @@ export class TgRelayTurnService {
     return relayRouteFor(await this.settings.mode(), personal);
   }
 
+  /**
+   * Ход через релей. Упавший ход (r.failed) — результат, а не бросок. Наружу
+   * бросается:
+   *   • TgWebBusyError — личка: ход в веб-чате не кончился за WEB_WAIT_MS;
+   *   • RelaySessionBusyError (из runChannelTurn) — сессия занята: в общий
+   *     разговор успел войти веб-ход после ожидания, или у группы ещё идёт
+   *     прошлый ход;
+   *   • прочие Error — сбой запроса или потока релея до done (runChannelTurn),
+   *     сбой базы при сборке хода (хвост, история, персона).
+   * При любом броске отметка хвоста не двигается, реплика в ленту веба не
+   * пишется и блок «до объединения» остаётся к подаче — следующий ход подаст
+   * всё заново. Видео, заказанное до обрыва, вызывающий ищет сам:
+   * ChatService.videoJobsForTurn(owner, i.turn).
+   */
   async generate(i: TgRelayTurnInput): Promise<TgRelayTurnOutput> {
     const lang = await this.router.ownerLanguage(i.cfg);
     return isPrivateConfig(i.cfg) ? this.privateTurn(i, lang) : this.groupTurn(i, lang);
   }
 
   /** Ответ лички — в ленту веба: тот же разговор (раздел 1а). Файлы — строками «Скачать», как в вебе. */
+  /**
+   * Ход ушёл старым путём (переключатель, права) — отметка хвоста устарела:
+   * следующий ход через релей с ней не увидел бы реплик, на которые ответил
+   * старый путь, и, наоборот, считал бы поданным то, чего релей не видел.
+   * Без отметки граница прежняя — после последнего ответа бота. Сбой — в
+   * журнал, ход старым путём не роняет.
+   */
+  async clearTailMark(cfg: TgBotConfigRow): Promise<void> {
+    // Удаления в TgRelaySettings нет: null читается как «отметки нет» (readTailMark).
+    await this.settings.setJson(tailKey(String(cfg.id)), null)
+      .catch((e: any) => this.logger.warn(`отметка хвоста не сброшена (config ${cfg.id}): ${e?.message}`));
+  }
+
   async recordConversationReply(
     cfg: TgBotConfigRow, assistantId: string, text: string, files: Array<{ name: string; url: string }>, tokens: number,
   ): Promise<void> {
@@ -122,18 +149,34 @@ export class TgRelayTurnService {
 
   private async privateTurn(i: TgRelayTurnInput, lang: string): Promise<TgRelayTurnOutput> {
     const owner = i.cfg.owner_user_id;
-    const assistantId = await this.router.privateAssistantId(i.cfg);
+    let assistantId = await this.router.privateAssistantId(i.cfg);
     let handoff = await this.chat.buildUploadHandoff({ userId: owner, assistantId });
-    let notified = false;
+    let waited = false;
     const idle = await this.chat.waitConversationIdle(handoff.sessionId, owner, assistantId, WEB_WAIT_MS, async (ms) => {
-      if (!notified) { notified = true; i.onWaitingWeb?.(); }
+      if (!waited) {
+        waited = true;
+        // Статус в чате — вторичен: его сбой не должен стоить хода.
+        try {
+          i.onWaitingWeb?.();
+        } catch (e: any) {
+          this.logger.warn(`статус ожидания веб-хода не показан (config ${i.cfg.id}): ${e?.message}`);
+        }
+      }
       await new Promise((resolve) => setTimeout(resolve, ms));
     });
     if (!idle) throw new TgWebBusyError();
+    if (waited) {
+      // Ждали до WEB_WAIT_MS: в вебе могли нажать «Очистить чат» (другой ключ
+      // сессии) или сменить ассистента, а закончившийся веб-ход — загрузить
+      // файлы (uploadContext). Собираем заново. Занята новая пара —
+      // runChannelTurn честно бросит RelaySessionBusyError.
+      assistantId = await this.router.privateAssistantId(i.cfg);
+      handoff = await this.chat.buildUploadHandoff({ userId: owner, assistantId });
+    }
 
     // Файлы — после ожидания: за полчаса в папке могли появиться новые, а
     // буферы до 50 МБ незачем держать в памяти всё ожидание.
-    const { files, skipped } = readRelayFiles(i.attachments, i.workspace);
+    const { files, skipped } = await readRelayFiles(i.attachments, i.workspace);
     const mark = await this.readTailMark(i.cfg);
     await this.migrateLegacyPrivate(i.cfg, assistantId);
     const brief = await this.legacyBrief(i.cfg);
@@ -198,7 +241,7 @@ export class TgRelayTurnService {
       this.router.pendingTail(i.cfg, { names: true, afterId: mark }),
       this.router.relayColdHistory(i.cfg, { upToId: mark }),
     ]);
-    const { files, skipped } = readRelayFiles(i.attachments, i.workspace);
+    const { files, skipped } = await readRelayFiles(i.attachments, i.workspace);
     // Taler ID — ходу с личным (спека, раздел 3): владелец один в группе тоже.
     const talerid = i.personal ? await this.chat.taleridAgentFields(owner) : null;
     // Группа не ждёт веб-хода — токены выпускаются сразу. provider не передаём:
@@ -251,8 +294,11 @@ export class TgRelayTurnService {
   /**
    * Разово: переписка лички за 30 дней — в ленту веба ассистента, выбранного
    * сейчас (решение владельца 25.12: перенести и подать ассистенту). Граница —
-   * последний ответ бота: реплики после него — хвост текущего хода, их
-   * запишет сам ход. Ключ занимается ДО вставки (claim) — повторный ход
+   * последний ответ бота, по id: реплики после него — хвост текущего хода, их
+   * запишет сам ход. Не по времени: node-pg отдаёт timestamptz JS-датой с
+   * миллисекундами, а в базе микросекунды — «created_at <= граница» отсекал
+   * сам граничный ответ (tg-relay-turn.legacy.integration.spec.ts). id
+   * согласуется и с отметкой хвоста (тоже id tg_bot_messages). Ключ занимается ДО вставки (claim) — повторный ход
    * второй раз не перенесёт; сбой между claim и вставкой оставит пустой
    * перенос — честно хуже, но без задвоения. Отметка migrating после падения
    * процесса остаётся навсегда — принято: перенос не повторяется.
@@ -267,12 +313,12 @@ export class TgRelayTurnService {
     }
     try {
       const b = await this.pg.query(
-        `SELECT max(created_at) AS until FROM tg_bot_messages WHERE config_id = $1 AND role = 'assistant'`,
+        `SELECT max(id)::text AS until_id FROM tg_bot_messages WHERE config_id = $1 AND role = 'assistant'`,
         [cfg.id],
       );
-      const until: string | null = b.rows[0]?.until ? new Date(b.rows[0].until).toISOString() : null;
+      const untilId: string | null = b.rows[0]?.until_id ?? null;
       let rows = 0;
-      if (until) {
+      if (untilId) {
         const agentNum = /^\d+$/.test(assistantId) ? parseInt(assistantId, 10) : null;
         const r = await this.pg.query(
           `INSERT INTO custom_chat_history (session_id, sender_type, agent, content, message_type, tokens_used, channel, created_at)
@@ -282,13 +328,13 @@ export class TgRelayTurnService {
             WHERE m.config_id = $3 AND m.role IN ('user', 'assistant')
               AND m.created_at > now() - interval '30 days'
               AND EXISTS (SELECT 1 FROM user_id u WHERE u.internal_id = $4 AND u.state = 'active')
-              AND m.created_at <= $5
+              AND m.id <= $5::bigint
             ORDER BY m.created_at`,
-          [`${cfg.owner_user_id}_${assistantId}`, agentNum, cfg.id, cfg.owner_user_id, until],
+          [`${cfg.owner_user_id}_${assistantId}`, agentNum, cfg.id, cfg.owner_user_id, untilId],
         );
         rows = r.rowCount ?? 0;
       }
-      await this.settings.setJson(key, { state: 'done', assistantId, until, rows, briefPending: rows > 0 });
+      await this.settings.setJson(key, { state: 'done', assistantId, untilId, rows, briefPending: rows > 0 });
       this.logger.log(`личка config ${cfg.id}: перенесено в ленту веба ${rows} строк`);
     } catch (e: any) {
       this.logger.warn(`перенос лички config ${cfg.id} не удался: ${e?.message}`);
@@ -302,13 +348,13 @@ export class TgRelayTurnService {
   private async legacyBrief(cfg: TgBotConfigRow): Promise<string> {
     try {
       const st = await this.settings.getJson<any>(legacyKey(String(cfg.id)));
-      if (!st?.briefPending || !st.until) return '';
+      if (!st?.briefPending || !st.untilId) return '';
       const r = await this.pg.query(
         `SELECT role, content FROM tg_bot_messages
           WHERE config_id = $1 AND role IN ('user', 'assistant')
-            AND created_at > now() - interval '30 days' AND created_at <= $2
+            AND created_at > now() - interval '30 days' AND id <= $2::bigint
           ORDER BY created_at`,
-        [cfg.id, st.until],
+        [cfg.id, String(st.untilId)],
       );
       let text = r.rows.map((m: any) => `${m.role === 'user' ? 'Человек' : 'Ты'}: ${m.content}`).join('\n\n');
       if (!text) return '';

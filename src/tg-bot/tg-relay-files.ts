@@ -36,16 +36,16 @@ export function contentTypeFor(name: string): string {
 }
 
 /**
- * Имя файла в папке хода на релее. Папка хода — рабочий каталог Claude CLI:
- * CLAUDE.md, CLAUDE.local.md, AGENTS.md и файлы с точкой в начале (.claude…)
- * он может прочесть как инструкции проекта, а прислать такой файл в группу
- * может посторонний. Такие уходят под именем upload-<имя> без ведущих точек;
- * содержимое не меняется.
+ * Имя файла в папке хода на релее. Файлы ложатся в её корень, а это рабочий
+ * каталог CLI хода: файл с инструкциями проекта он прочтёт как свои правила —
+ * Claude читает CLAUDE.md, Codex — AGENTS.md и AGENTS.override.md, Qwen —
+ * QWEN.md, Gemini — GEMINI.md, и список будет расти с провайдерами. Прислать
+ * такой файл в группу может посторонний. Поэтому правило, а не список: всё,
+ * что кончается на .md (без учёта регистра) или начинается с точки, уходит
+ * под именем upload-<имя> без ведущих точек; содержимое не меняется.
  */
-const PROJECT_FILES = new Set(['claude.md', 'claude.local.md', 'agents.md']);
-
 export function relayFileName(name: string): string {
-  if (!name.startsWith('.') && !PROJECT_FILES.has(name.toLowerCase())) return name;
+  if (!name.startsWith('.') && !/\.md$/i.test(name)) return name;
   return `upload-${name.replace(/^\.+/, '')}`;
 }
 
@@ -75,30 +75,33 @@ export function pickRelayFiles(current: FileStat[], workspace: FileStat[]): stri
   return out;
 }
 
-function statOf(p: string): FileStat | null {
+// Ввод-вывод — асинхронный: ход читает до 50 МБ, и синхронное чтение
+// останавливало бы event loop всего API (веб-чат, другие боты) на это время.
+
+async function statOf(p: string): Promise<FileStat | null> {
   try {
-    const s = fs.statSync(p);
+    const s = await fs.promises.stat(p);
     return s.isFile() ? { path: p, size: s.size, mtimeMs: s.mtimeMs } : null;
   } catch {
     return null;
   }
 }
 
-function listWorkspace(dir: string | null): FileStat[] {
+async function listWorkspace(dir: string | null): Promise<FileStat[]> {
   if (!dir) return [];
   const out: FileStat[] = [];
-  const walk = (d: string) => {
+  const walk = async (d: string): Promise<void> => {
     let entries: fs.Dirent[];
-    try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+    try { entries = await fs.promises.readdir(d, { withFileTypes: true }); } catch { return; }
     for (const e of entries) {
       if (e.name.startsWith('.') || SKIP_DIRS.has(e.name)) continue;
       const full = path.join(d, e.name);
-      if (e.isDirectory()) { walk(full); continue; }
-      const st = e.isFile() ? statOf(full) : null;
+      if (e.isDirectory()) { await walk(full); continue; }
+      const st = e.isFile() ? await statOf(full) : null;
       if (st) out.push(st);
     }
   };
-  walk(dir);
+  await walk(dir);
   return out;
 }
 
@@ -109,22 +112,23 @@ export interface RelayFiles {
 }
 
 /** Вложения хода и папка чата — буферами для multipart; что не вошло — по имени. */
-export function readRelayFiles(attachments: string[], workspace: string | null): RelayFiles {
+export async function readRelayFiles(attachments: string[], workspace: string | null): Promise<RelayFiles> {
   const current: FileStat[] = [];
   const unreadable: string[] = [];
   for (const p of attachments) {
-    const st = statOf(p);
+    const st = await statOf(p);
     if (st) current.push(st);
     else unreadable.push(path.basename(p));
   }
-  const workspaceFiles = listWorkspace(workspace);
+  const workspaceFiles = await listWorkspace(workspace);
   const picked = new Set(pickRelayFiles(current, workspaceFiles));
   const files: ChannelTurnFile[] = [];
   const skipped: string[] = [];
   for (const f of orderCandidates(current, workspaceFiles)) {
     if (!picked.has(f.path)) { skipped.push(path.basename(f.path)); continue; }
     try {
-      files.push({ name: relayFileName(path.basename(f.path)), buffer: fs.readFileSync(f.path), contentType: contentTypeFor(f.path) });
+      const buffer = await fs.promises.readFile(f.path);
+      files.push({ name: relayFileName(path.basename(f.path)), buffer, contentType: contentTypeFor(f.path) });
     } catch {
       // Файл пропал между stat и чтением — без него, но по имени.
       skipped.push(path.basename(f.path));
@@ -139,14 +143,15 @@ const SKIPPED_NAMES_MAX = 40;
 /**
  * Строка тела хода о не приложенных файлах (спека, раздел 1 «Вложения»: не
  * поместившиеся — по имени, как в старом пути). Имя файла задаёт тот, кто его
- * прислал, — в группе посторонний: переводы строк и «]» вырезаются, чтобы имя
- * не закрыло скобку и не начало строку, похожую на служебную. Нечего сказать — ''.
+ * прислал, — в группе посторонний: переводы строк и квадратные скобки
+ * вырезаются, чтобы имя не закрыло нашу скобку, не открыло свою служебную
+ * и не начало новую строку. Нечего сказать — ''.
  */
 export function skippedFilesNote(skipped: string[]): string {
   if (!skipped.length) return '';
   const names = skipped
     .slice(0, SKIPPED_NAMES_MAX)
-    .map((n) => n.replace(/\]/g, '').replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim())
+    .map((n) => n.replace(/[[\]]/g, '').replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim())
     .filter(Boolean);
   const more = skipped.length > SKIPPED_NAMES_MAX ? `, и ещё ${skipped.length - SKIPPED_NAMES_MAX}` : '';
   return `[Не приложены к этому ходу, слишком много или слишком большие: ${names.join(', ')}${more}]`;
