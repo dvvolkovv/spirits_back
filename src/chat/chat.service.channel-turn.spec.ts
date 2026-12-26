@@ -1,9 +1,10 @@
 import { Readable } from 'stream';
 import axios from 'axios';
+import * as jwt from 'jsonwebtoken';
 import { CHANNEL_TURN_DEADLINE_MS, ChatService, RelaySessionBusyError } from './chat.service';
 import { RelayDrainingError } from './relay-drain-retry';
 import { SEAT_TOKENS_PER_USD } from '../common/billing-rates';
-import { signLinkeonToolToken } from '../mcp/linkeon-tool.token';
+import { LINKEON_TOOL_TOKEN_TYPE, signLinkeonToolToken } from '../mcp/linkeon-tool.token';
 
 jest.mock('axios');
 jest.mock('../common/telegram-alert', () => ({
@@ -181,9 +182,10 @@ describe('runChannelTurn', () => {
       expect(videoCalls(pg)[0][1]).toEqual(['u1', TURN]);
     });
 
-    // Метку разбирают в начале хода. Токен с веб-сроком (30 минут) к дедлайну
-    // (CHANNEL_TURN_DEADLINE_MS, 40) уже просрочен: разбор в конце не нашёл бы
-    // метки. У токена Telegram срок длиннее потолка хода — на нём этого не видно.
+    // Метку разбирают в начале хода. Токен со сроком в минуту к дедлайну
+    // (CHANNEL_TURN_DEADLINE_MS) уже просрочен: разбор в конце не нашёл бы
+    // метки. У токена Telegram срок длиннее потолка хода — на нём этого не
+    // видно; веб-срок (30 минут) длиннее потолка в 28 минут — тоже.
     it('упавший ход (deadline) — видео по метке тоже в videoJobIds', async () => {
       jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
       try {
@@ -191,7 +193,12 @@ describe('runChannelTurn', () => {
         process.nextTick(() => s.push(sse({ type: 'delta', text: 'думаю' })));
         (axios.post as jest.Mock).mockResolvedValue({ data: s });
         const pg = pgWithJob();
-        const shortLived = { ...base, linkeon: { ...LINKEON, linkeon_token: signLinkeonToolToken('u1', { turn: TURN }) } };
+        const minuteToken = jwt.sign(
+          { userId: 'u1', type: LINKEON_TOOL_TOKEN_TYPE, turn: TURN },
+          process.env.JWT_SECRET || 'default_secret_change_me',
+          { expiresIn: 60 },
+        );
+        const shortLived = { ...base, linkeon: { ...LINKEON, linkeon_token: minuteToken } };
         const turn = makeService({ pg }).runChannelTurn(shortLived);
         await flush();
         jest.advanceTimersByTime(CHANNEL_TURN_DEADLINE_MS);

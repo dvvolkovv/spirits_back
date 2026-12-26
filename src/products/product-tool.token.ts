@@ -93,7 +93,7 @@ function extraClaims(src: any): ProductToolTokenOpts {
  *     доступ к продуктам посреди долгого хода. 2 часа — дольше любого
  *     разумного хода бота и всё так же заметно короче суток; токен там сервер
  *     не покидает. Ход Telegram через релей идёт до CHANNEL_TURN_DEADLINE_MS
- *     (40 минут), а токен уходит за периметр — productsRelayFields срезает
+ *     (28 минут), а токен уходит за периметр — productsRelayFields срезает
  *     срок до потолка хода и 5 минут сверху (opts.ttlSeconds,
  *     CHANNEL_TOOL_TOKEN_TTL_SECONDS); этот потолок канала выше и его не режет.
  */

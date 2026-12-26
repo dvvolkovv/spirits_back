@@ -172,7 +172,7 @@ export class TgRelayTurnService {
 
   /**
    * Токен продуктов. Срок у него — потолок хода и 5 минут (CHANNEL_TOOL_TOKEN_TTL_SECONDS,
-   * 45 минут): выпускать после ожидания веб-хода, иначе личка, прождавшая до
+   * 33 минуты): выпускать после ожидания веб-хода, иначе личка, прождавшая до
    * WEB_WAIT_MS (30 минут), ушла бы на релей с токеном при смерти.
    */
   private productsFields(i: TgRelayTurnInput, lang: string, custom: boolean) {
