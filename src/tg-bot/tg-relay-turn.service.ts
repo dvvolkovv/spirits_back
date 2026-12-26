@@ -94,8 +94,9 @@ export class TgRelayTurnService {
   ) {}
 
   /**
-   * Путь хода по переключателю и правам хода. Режим — вместе с путём, одним
-   * чтением: он нужен и после хода старым путём (clearTailMark — только не в off).
+   * Путь хода по переключателю и правам хода; режим — вместе с путём, одним
+   * чтением настроек. Отметку хвоста после хода старым путём режим не решает:
+   * clearTailMark зовётся в любом, и в off тоже.
    */
   async routeFor(personal: boolean): Promise<{ mode: TgRelayMode; route: 'relay' | 'legacy' }> {
     const mode = await this.settings.mode();

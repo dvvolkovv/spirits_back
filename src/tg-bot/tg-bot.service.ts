@@ -34,7 +34,6 @@ import { TgProductActionsService, shouldRouteToProductActions } from './tg-produ
 import { RelaySessionBusyError } from '../chat/chat.service';
 import { TgRelayTurnOutput, TgRelayTurnService, TgWebBusyError } from './tg-relay-turn.service';
 import { RelayReplyParts, relayHistoryText, splitRelayReply } from './tg-relay-reply';
-import type { TgRelayMode } from './tg-relay-settings';
 import { stripProductActionBlocks } from '../products/product-action-tail';
 
 // Лимит размера файла, который мы готовы скачать с Telegram и передать в Claude.
@@ -1301,14 +1300,12 @@ export class TgBotService implements OnModuleInit {
       // Ход через релей (спека 2026-12-25-tg-bot-via-relay): те же инструменты,
       // что в веб-чате. Путь выбирают переключатель tg_bot_settings.relay_mode и
       // права хода — то же правило 26.09, что для продуктов (productsOwner).
-      // Режим нужен и после хода (clearTailMark ниже). Без relayTurn или при
-      // сбое выбора — старый путь, как в off: он работает всегда.
-      let relayMode: TgRelayMode = 'off';
+      // Без relayTurn или при сбое выбора — старый путь, как в off: он
+      // работает всегда.
       let viaRelay = false;
       if (this.relayTurn) {
         try {
           const r = await this.relayTurn.routeFor(!!productsOwner);
-          relayMode = r.mode;
           viaRelay = r.route === 'relay';
         } catch (e: any) {
           this.logger.warn(`путь хода не выбран (config ${cfg.id}) — старый путь: ${e?.message}`);
@@ -1567,10 +1564,12 @@ export class TgBotService implements OnModuleInit {
           || (relayReply!.videoJobIds.length > 0 ? tgText(turnLang, 'video_queued') : textToSend)
         : reply.text;
       await this.router.persistAssistantReply(cfg, historyText, contentType, tokensCharged);
-      if (!relayReply && relayMode !== 'off') {
-        // Ответил старый путь при включённом релее (owner, ход без личного) —
-        // отметка хвоста хода через релей устарела. В off отметок нет. Сам
-        // метод пишет, только если отметка есть, и не бросает.
+      if (!relayReply) {
+        // Ответил старый путь — отметка хвоста хода через релей устарела. В
+        // любом режиме, и в off тоже: после on → off → on первый ход через
+        // релей иначе подал бы как новые до 20 уже отвеченных реплик (в
+        // группе — ответ на старое при всех). Метод пишет, только если
+        // отметка есть (одно чтение по ключу), и не бросает.
         await this.relayTurn?.clearTailMark(cfg);
       }
       // Отметки о нуле снимаем после записи ответа: их сбой не должен стоить
