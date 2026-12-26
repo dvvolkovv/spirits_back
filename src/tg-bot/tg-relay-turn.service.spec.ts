@@ -46,6 +46,7 @@ function make(opts: {
     })),
     saveChannelRow: jest.fn(async () => {}),
     taleridAgentFields: jest.fn(async () => ({ token: 'tid', mcpUrl: 'https://tid' })),
+    videoJobsForTurn: jest.fn(async (_u: string, _t: string) => ['v-9']),
   };
   const router = {
     ownerLanguage: jest.fn(async () => 'ru'),
@@ -550,11 +551,22 @@ describe('TgRelayTurnService: не поместившиеся вложения �
 });
 
 describe('routeFor', () => {
-  it('по режиму настроек', async () => {
+  it('по режиму настроек; режим — вместе с путём, одним чтением', async () => {
     const { svc, settings } = make();
     settings.mode.mockResolvedValueOnce('owner');
-    expect(await svc.routeFor(false)).toBe('legacy');
+    expect(await svc.routeFor(false)).toEqual({ mode: 'owner', route: 'legacy' });
     settings.mode.mockResolvedValueOnce('owner');
-    expect(await svc.routeFor(true)).toBe('relay');
+    expect(await svc.routeFor(true)).toEqual({ mode: 'owner', route: 'relay' });
+    settings.mode.mockResolvedValueOnce('off');
+    expect(await svc.routeFor(true)).toEqual({ mode: 'off', route: 'legacy' });
+    expect(settings.mode).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('videoJobsForTurn', () => {
+  it('видео оборванного хода — ChatService.videoJobsForTurn владельца по метке хода', async () => {
+    const { svc, chat } = make();
+    await expect(svc.videoJobsForTurn(PRIVATE, TURN)).resolves.toEqual(['v-9']);
+    expect(chat.videoJobsForTurn).toHaveBeenCalledWith('u1', TURN);
   });
 });
