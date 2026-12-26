@@ -808,7 +808,7 @@ describe('recordConversationReply — ответ лички в ленту веб
   it('видео хода — метками [VIDEO_JOB:…] в конце строки ленты, как в вебе', async () => {
     const { svc, chat } = make();
     await svc.recordConversationReply(PRIVATE, '12', 'Вот ролик', [{ name: 'plan.xlsx', url: 'https://s3/plan.xlsx' }], 900, [VID]);
-    const content: string = chat.saveChannelRow.mock.calls[0][3];
+    const content: string = (chat.saveChannelRow.mock.calls[0] as any[])[3];
     expect(content).toBe(`Вот ролик\n\n[Скачать plan.xlsx](https://s3/plan.xlsx)\n\n[VIDEO_JOB:${VID}]`);
     expect(content.endsWith(`[VIDEO_JOB:${VID}]`)).toBe(true);
   });
