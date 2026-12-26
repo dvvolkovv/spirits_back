@@ -456,11 +456,11 @@ describe('TgRelayTurnService: отметка хвоста', () => {
 });
 
 describe('TgRelayTurnService: группа — своя сессия', () => {
-  it('ключ tg_<id>_<ассистент>_<язык>, промпт группы, реплики с именами, без общего разговора', async () => {
+  it('гостевой ключ tg_<id>_<ассистент>_<язык>_g, промпт группы, реплики с именами, без общего разговора', async () => {
     const { svc, chat } = make();
     const out = await svc.generate(input(GROUP, false));
     const p = turnParams(chat);
-    expect(p.relaySid).toBe('tg_cfg-g_12_ru');
+    expect(p.relaySid).toBe('tg_cfg-g_12_ru_g');
     expect(p.conversationAssistantId).toBeUndefined();
     expect(p.systemPrompt).toContain('Ты Роман.');
     expect(p.systemPrompt).toMatch(/Telegram-группе/);
@@ -476,6 +476,31 @@ describe('TgRelayTurnService: группа — своя сессия', () => {
     expect(chat.saveChannelRow).not.toHaveBeenCalled();
     expect(chat.buildUploadHandoff).not.toHaveBeenCalled();
     expect(chat.finalizeUploadHandoffForDispatch).not.toHaveBeenCalled();
+  });
+
+  // Пока владелец один, ходы с личным копят в сессии и её папке сырые
+  // результаты календаря, файлов, продуктов, Taler ID. Гостевой ход (в группе
+  // заговорил посторонний) не должен её продолжать — своя сессия и своя папка.
+  it('личный ход — прежний ключ; гостевой — ключ с _g, и папка хода (fs_key) от гостевого ключа', async () => {
+    const prev = process.env.RELAY_FS_SALT;
+    process.env.RELAY_FS_SALT = 'spec-salt';
+    try {
+      const own = make();
+      await own.svc.generate(input(GROUP, true));
+      const po = turnParams(own.chat);
+      expect(po.relaySid).toBe('tg_cfg-g_12_ru');
+      expect(po.linkeon.fs_key).toBe(relayFsKey('tg_cfg-g_12_ru'));
+
+      const guest = make();
+      await guest.svc.generate(input(GROUP, false));
+      const pg = turnParams(guest.chat);
+      expect(pg.relaySid).toBe('tg_cfg-g_12_ru_g');
+      expect(pg.linkeon.fs_key).toBe(relayFsKey('tg_cfg-g_12_ru_g'));
+      expect(pg.linkeon.fs_key).not.toBe(po.linkeon.fs_key);
+    } finally {
+      if (prev === undefined) delete process.env.RELAY_FS_SALT;
+      else process.env.RELAY_FS_SALT = prev;
+    }
   });
 
   it('посторонние в чате: guest, продукты help, честная строка о недоступном; метка хода в токене Linkeon', async () => {

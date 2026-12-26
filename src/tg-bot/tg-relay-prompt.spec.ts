@@ -93,9 +93,14 @@ describe('промпт хода Telegram через релей', () => {
     expect(TELEGRAM_GUEST_NOTE).not.toMatch(/только владельцу/);
   });
 
-  it('ключ сессии группы — конфиг, ассистент и язык', () => {
-    expect(groupRelaySessionKey('cfg-1', '12', 'ru')).toBe('tg_cfg-1_12_ru');
-    expect(groupRelaySessionKey('cfg-1', 'custom:5', 'en')).toBe('tg_cfg-1_custom:5_en');
+  it('ключ сессии группы — конфиг, ассистент, язык и права хода', () => {
+    // Личный ключ — побайтно прежний: сессии, начатые до правки, продолжаются.
+    expect(groupRelaySessionKey('cfg-1', '12', 'ru', true)).toBe('tg_cfg-1_12_ru');
+    expect(groupRelaySessionKey('cfg-1', 'custom:5', 'en', true)).toBe('tg_cfg-1_custom:5_en');
+    // Гостевой ход — своя сессия: в личной остались сырые результаты личных
+    // инструментов (календарь, файлы, продукты), гостю их продолжать нельзя.
+    expect(groupRelaySessionKey('cfg-1', '12', 'ru', false)).toBe('tg_cfg-1_12_ru_g');
+    expect(groupRelaySessionKey('cfg-1', 'custom:5', 'en', false)).toBe('tg_cfg-1_custom:5_en_g');
   });
 
   it('заметка лички: канал, простой текст, файлы сами, этап 2 — в вебе', () => {
