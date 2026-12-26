@@ -159,22 +159,25 @@ describe('выбор пути хода', () => {
     expect(router.persistAssistantReply).toHaveBeenCalledWith(PRIVATE_CFG, 'старый ответ', 'text', 36);
   });
 
-  it('off — старый путь; права хода переданы в выбор пути; отметку хвоста не трогаем', async () => {
-    const { svc, router, relayTurn } = make({ route: { mode: 'off', route: 'legacy' } });
+  // Цепочка on → off → on: не сброшенная в off отметка подала бы первым ходом
+  // через релей до 20 уже отвеченных реплик (в группе — ответ на старое при всех).
+  it('off — старый путь; права хода переданы в выбор пути; после ответа отметка хвоста сброшена', async () => {
+    const { svc, router, relayTurn, order } = make({ route: { mode: 'off', route: 'legacy' } });
     await (svc as any).handleChatMessage(privateMsg(), PRIVATE_CFG);
     expect(relayTurn.routeFor).toHaveBeenCalledWith(true);
     expect(relayTurn.generate).not.toHaveBeenCalled();
     expect(router.generateReply).toHaveBeenCalledTimes(1);
     expect(router.persistAssistantReply).toHaveBeenCalledWith(PRIVATE_CFG, 'старый ответ', 'text', 36);
-    expect(relayTurn.clearTailMark).not.toHaveBeenCalled();
-    // Кроме выбора пути — ни одного обращения к ходу через релей.
+    expect(relayTurn.clearTailMark).toHaveBeenCalledWith(PRIVATE_CFG);
+    expect(order.indexOf('send:старый ответ')).toBeLessThan(order.indexOf('clearTailMark'));
+    // Кроме выбора пути и сброса отметки — ни одного обращения к ходу через релей.
     const calls = Object.fromEntries(
       Object.entries(relayTurn).filter(([, f]) => jest.isMockFunction(f)).map(([k, f]) => [k, (f as jest.Mock).mock.calls.length]),
     );
     expect(Object.keys(calls).sort()).toEqual(
       ['clearTailMark', 'generate', 'recordConversationReply', 'routeFor', 'videoJobsForTurn'],
     );
-    expect(calls).toEqual({ routeFor: 1, generate: 0, clearTailMark: 0, recordConversationReply: 0, videoJobsForTurn: 0 });
+    expect(calls).toEqual({ routeFor: 1, generate: 0, clearTailMark: 1, recordConversationReply: 0, videoJobsForTurn: 0 });
   });
 
   it('owner, ход без личного — старый путь, после ответа отметка хвоста сброшена', async () => {
@@ -194,12 +197,12 @@ describe('выбор пути хода', () => {
     expect(relayTurn.videoJobsForTurn).not.toHaveBeenCalled();
   });
 
-  it('сбой выбора пути — старый путь, ход не падает', async () => {
+  it('сбой выбора пути — старый путь, ход не падает; отметка хвоста после ответа сброшена', async () => {
     const { svc, router, relayTurn, grammy } = make({ route: new Error('settings down') });
     await expect((svc as any).handleChatMessage(privateMsg(), PRIVATE_CFG)).resolves.toBeUndefined();
     expect(router.generateReply).toHaveBeenCalledTimes(1);
     expect(relayTurn.generate).not.toHaveBeenCalled();
-    expect(relayTurn.clearTailMark).not.toHaveBeenCalled();
+    expect(relayTurn.clearTailMark).toHaveBeenCalledWith(PRIVATE_CFG);
     expect(sentTexts(grammy).some((t) => t.startsWith(FAILED))).toBe(false);
   });
 });
