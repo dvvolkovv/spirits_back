@@ -103,20 +103,26 @@ export class TgRelayTurnService {
     return isPrivateConfig(i.cfg) ? this.privateTurn(i, lang) : this.groupTurn(i, lang);
   }
 
-  /** Ответ лички — в ленту веба: тот же разговор (раздел 1а). Файлы — строками «Скачать», как в вебе. */
   /**
    * Ход ушёл старым путём (переключатель, права) — отметка хвоста устарела:
    * следующий ход через релей с ней не увидел бы реплик, на которые ответил
    * старый путь, и, наоборот, считал бы поданным то, чего релей не видел.
-   * Без отметки граница прежняя — после последнего ответа бота. Сбой — в
-   * журнал, ход старым путём не роняет.
+   * Без отметки граница прежняя — после последнего ответа бота. Зовётся после
+   * каждого хода старым путём, поэтому пишет, только если отметка была. Сбой
+   * чтения или записи — в журнал, ход старым путём не роняет.
    */
   async clearTailMark(cfg: TgBotConfigRow): Promise<void> {
-    // Удаления в TgRelaySettings нет: null читается как «отметки нет» (readTailMark).
-    await this.settings.setJson(tailKey(String(cfg.id)), null)
-      .catch((e: any) => this.logger.warn(`отметка хвоста не сброшена (config ${cfg.id}): ${e?.message}`));
+    const key = tailKey(String(cfg.id));
+    try {
+      if ((await this.settings.getJson<{ lastId: string } | null>(key))?.lastId == null) return;
+      // Удаления в TgRelaySettings нет: null читается как «отметки нет» (readTailMark).
+      await this.settings.setJson(key, null);
+    } catch (e: any) {
+      this.logger.warn(`отметка хвоста не сброшена (config ${cfg.id}): ${e?.message}`);
+    }
   }
 
+  /** Ответ лички — в ленту веба: тот же разговор (раздел 1а). Файлы — строками «Скачать», как в вебе. */
   async recordConversationReply(
     cfg: TgBotConfigRow, assistantId: string, text: string, files: Array<{ name: string; url: string }>, tokens: number,
   ): Promise<void> {
@@ -298,10 +304,11 @@ export class TgRelayTurnService {
    * запишет сам ход. Не по времени: node-pg отдаёт timestamptz JS-датой с
    * миллисекундами, а в базе микросекунды — «created_at <= граница» отсекал
    * сам граничный ответ (tg-relay-turn.legacy.integration.spec.ts). id
-   * согласуется и с отметкой хвоста (тоже id tg_bot_messages). Ключ занимается ДО вставки (claim) — повторный ход
-   * второй раз не перенесёт; сбой между claim и вставкой оставит пустой
-   * перенос — честно хуже, но без задвоения. Отметка migrating после падения
-   * процесса остаётся навсегда — принято: перенос не повторяется.
+   * согласуется и с отметкой хвоста (тоже id tg_bot_messages). Ключ
+   * занимается ДО вставки (claim) — повторный ход второй раз не перенесёт;
+   * сбой между claim и вставкой оставит пустой перенос — честно хуже, но без
+   * задвоения. Отметка migrating после падения процесса остаётся навсегда —
+   * принято: перенос не повторяется.
    */
   private async migrateLegacyPrivate(cfg: TgBotConfigRow, assistantId: string): Promise<void> {
     const key = legacyKey(String(cfg.id));
