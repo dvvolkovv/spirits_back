@@ -1,0 +1,325 @@
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { PgService } from '../common/services/pg.service';
+import { UserLlmProviderService } from '../common/services/user-llm-provider.service';
+import { ChannelTurnResult, ChatService } from '../chat/chat.service';
+import { resolveAnswerProvider } from '../chat/answer-provider';
+import { linkeonRelayFields } from '../chat/linkeon-relay-fields';
+import { productsRelayFields } from '../chat/products-relay-fields';
+import type { LinkeonToolTokenOpts } from '../mcp/linkeon-tool.token';
+import { TgBotConfigRow } from './tg-config.service';
+import { TgRouterService } from './tg-router.service';
+import { TgRelaySettings, relayRouteFor } from './tg-relay-settings';
+import { isPrivateConfig } from './tg-chat-kind';
+import { readRelayFiles } from './tg-relay-files';
+import {
+  TELEGRAM_GUEST_NOTE, TELEGRAM_PRIVATE_NOTE, buildGroupSystemPrompt, buildGroupTurnMessage, groupRelaySessionKey,
+} from './tg-relay-prompt';
+
+/** Сколько личка ждёт конца хода в вебе, прежде чем сказать «напишите позже». */
+export const WEB_WAIT_MS = 30 * 60 * 1000;
+const LEGACY_BRIEF_MAX = 12_000;
+const legacyKey = (configId: string) => `private_legacy:${configId}`;
+/**
+ * Отметка хвоста — id самой новой реплики tg_bot_messages, которую видел
+ * прошлый успешный ход через релей (TgRouterService.pendingTail, afterId).
+ */
+const tailKey = (configId: string) => `relay_tail:${configId}`;
+
+/** Разговор лички занят ходом в веб-чате дольше WEB_WAIT_MS. */
+export class TgWebBusyError extends Error {
+  constructor() {
+    super('web conversation busy');
+    this.name = 'TgWebBusyError';
+  }
+}
+
+export interface TgRelayTurnInput {
+  cfg: TgBotConfigRow;
+  ownerFirstName: string;
+  /** Личные инструменты этому ходу (правило 26.09 — productsOwnerForTurn). */
+  personal: boolean;
+  attachments: string[];
+  workspace: string | null;
+  /** Метка хода (uuid) — по ней забираются карточки продуктов и видео этого хода. */
+  turn: string;
+  onTool: (tool: string, input?: string) => void;
+  /** Личка ждёт конца хода в вебе — показать статус. */
+  onWaitingWeb?: () => void;
+}
+
+export interface TgRelayTurnOutput {
+  text: string;
+  failed: boolean;
+  failReason?: string;
+  tokens: number;
+  usd: number;
+  files: Array<{ name: string; url: string }>;
+  /** Задания видео хода (ChannelTurnResult.videoJobIds) — их доставляет очередь бота. */
+  videoJobIds: string[];
+  /** Общий с вебом разговор (личка): куда писать ответ в ленту. Группа — null. */
+  conversation: { assistantId: string } | null;
+}
+
+/**
+ * Ход Telegram-бота через релей — те же инструменты, что в веб-чате (спека
+ * 2026-12-25-tg-bot-via-relay-design.md). Личка — общий с вебом разговор:
+ * ключ сессии, персона и хвост из ChatService.buildUploadHandoff. Группа —
+ * своя сессия и свой промпт (tg-relay-prompt.ts). Сам ход — runChannelTurn.
+ */
+@Injectable()
+export class TgRelayTurnService {
+  private readonly logger = new Logger(TgRelayTurnService.name);
+
+  constructor(
+    private readonly pg: PgService,
+    private readonly settings: TgRelaySettings,
+    private readonly router: TgRouterService,
+    private readonly chat: ChatService,
+    // Модель ответов владельца — как у роутера: последним и @Optional, спеки
+    // собирают сервис позиционно. Без него — Claude.
+    @Optional() private readonly llmProvider?: UserLlmProviderService,
+  ) {}
+
+  async routeFor(personal: boolean): Promise<'relay' | 'legacy'> {
+    return relayRouteFor(await this.settings.mode(), personal);
+  }
+
+  async generate(i: TgRelayTurnInput): Promise<TgRelayTurnOutput> {
+    const lang = await this.router.ownerLanguage(i.cfg);
+    return isPrivateConfig(i.cfg) ? this.privateTurn(i, lang) : this.groupTurn(i, lang);
+  }
+
+  /** Ответ лички — в ленту веба: тот же разговор (раздел 1а). Файлы — строками «Скачать», как в вебе. */
+  async recordConversationReply(
+    cfg: TgBotConfigRow, assistantId: string, text: string, files: Array<{ name: string; url: string }>, tokens: number,
+  ): Promise<void> {
+    const lines = files.map((f) => `[Скачать ${f.name}](${f.url})`);
+    const content = [text.trim(), lines.join('\n')].filter(Boolean).join('\n\n');
+    await this.chat.saveChannelRow(cfg.owner_user_id, assistantId, 'ai', content, 'telegram', tokens);
+  }
+
+  /** Права токена Linkeon и метка хода — в подписи (раздел 3; метка — для видео хода). */
+  private linkeonOpts(i: TgRelayTurnInput): LinkeonToolTokenOpts {
+    return { channel: 'telegram', scope: i.personal ? 'full' : 'guest', turn: i.turn };
+  }
+
+  /**
+   * Токен продуктов. Срок у него 30 минут — выпускать после ожидания веб-хода,
+   * иначе личка, прождавшая до WEB_WAIT_MS, ушла бы на релей с токеном при смерти.
+   */
+  private productsFields(i: TgRelayTurnInput, lang: string, custom: boolean) {
+    return productsRelayFields(
+      i.cfg.owner_user_id,
+      {
+        lang,
+        client: 'telegram',
+        agent: custom ? 'custom' : 'staff',
+        ...(i.personal ? { turn: i.turn } : { scope: 'help' as const }),
+      },
+      'telegram',
+    );
+  }
+
+  private async privateTurn(i: TgRelayTurnInput, lang: string): Promise<TgRelayTurnOutput> {
+    const owner = i.cfg.owner_user_id;
+    const assistantId = await this.router.privateAssistantId(i.cfg);
+    let handoff = await this.chat.buildUploadHandoff({ userId: owner, assistantId });
+    let notified = false;
+    const idle = await this.chat.waitConversationIdle(handoff.sessionId, owner, assistantId, WEB_WAIT_MS, async (ms) => {
+      if (!notified) { notified = true; i.onWaitingWeb?.(); }
+      await new Promise((resolve) => setTimeout(resolve, ms));
+    });
+    if (!idle) throw new TgWebBusyError();
+
+    // Файлы — после ожидания: за полчаса в папке могли появиться новые, а
+    // буферы до 50 МБ незачем держать в памяти всё ожидание.
+    const files = readRelayFiles(i.attachments, i.workspace);
+    const mark = await this.readTailMark(i.cfg);
+    await this.migrateLegacyPrivate(i.cfg, assistantId);
+    const brief = await this.legacyBrief(i.cfg);
+    const tail = await this.router.pendingTail(i.cfg, { names: false, afterId: mark });
+    // Модель — запрос в базу, поэтому до последней проверки согласия ниже.
+    const route = await resolveAnswerProvider(false, owner, this.llmProvider);
+    const talerid = i.personal ? await this.chat.taleridAgentFields(owner) : null;
+    // Свой ассистент может прийти и из preferred_agent, не только из конфига.
+    const products = this.productsFields(i, lang, assistantId.startsWith('custom:'));
+    // Последняя проверка согласия на профиль — последним await перед отправкой:
+    // отзыв согласия в окне между проверкой и отправкой унёс бы блоки профиля
+    // на релей. Токен Linkeon — после неё (без await): fs_key считается от
+    // ключа сессии, а проверка может его сменить.
+    handoff = await this.chat.finalizeUploadHandoffForDispatch(owner, handoff);
+    const linkeon = linkeonRelayFields(owner, handoff.sessionId, this.linkeonOpts(i));
+    const message = [brief, handoff.uploadContext, TELEGRAM_PRIVATE_NOTE, i.personal ? '' : TELEGRAM_GUEST_NOTE, tail.text]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const r = await this.chat.runChannelTurn({
+      userId: owner,
+      relaySid: handoff.sessionId,
+      conversationAssistantId: assistantId,
+      systemPrompt: handoff.systemPrompt,
+      history: handoff.history,
+      message,
+      files,
+      products,
+      linkeon,
+      talerid,
+      provider: route.provider,
+      onTool: i.onTool,
+      billingContext: 'tg',
+      alertAssistantId: assistantId,
+    });
+    if (!r.failed) {
+      // Реплика человека — в ленту веба после успешного хода, вместе с отметкой
+      // хвоста. Упавший или не начатый ход отметку не двигает, и следующий ход
+      // подаст эти реплики снова — тогда их и запишет, без задвоения в ленте.
+      if (tail.text.trim()) {
+        await this.chat.saveChannelRow(owner, assistantId, 'human', tail.text, 'telegram')
+          .catch((e: any) => this.logger.warn(`реплика лички не записана в ленту (config ${i.cfg.id}): ${e?.message}`));
+      }
+      await this.moveTailMark(i.cfg, tail.lastId);
+      if (brief) {
+        await this.markBriefDelivered(i.cfg)
+          .catch((e: any) => this.logger.warn(`отметка «подано» лички не записана (config ${i.cfg.id}): ${e?.message}`));
+      }
+    }
+    return this.output(r, { assistantId });
+  }
+
+  private async groupTurn(i: TgRelayTurnInput, lang: string): Promise<TgRelayTurnOutput> {
+    const owner = i.cfg.owner_user_id;
+    const persona = await this.router.relayPersona(i.cfg);
+    const relaySid = groupRelaySessionKey(String(i.cfg.id), persona.ref, lang);
+    const mark = await this.readTailMark(i.cfg);
+    const [profile, tail, history] = await Promise.all([
+      this.router.ownerProfileForTurn(i.cfg),
+      this.router.pendingTail(i.cfg, { names: true, afterId: mark }),
+      this.router.relayColdHistory(i.cfg, { upToId: mark }),
+    ]);
+    // Группа не ждёт веб-хода — токены выпускаются сразу. provider не передаём:
+    // проверки согласия здесь нет, runChannelTurn выберет модель сам.
+    const r = await this.chat.runChannelTurn({
+      userId: owner,
+      relaySid,
+      systemPrompt: buildGroupSystemPrompt({ persona: persona.systemPrompt, lang, custom: !!i.cfg.custom_agent_id }),
+      history,
+      message: buildGroupTurnMessage({
+        ownerFirstName: i.ownerFirstName, nowIso: new Date().toISOString(), profile, tail: tail.text, personal: i.personal,
+      }),
+      files: readRelayFiles(i.attachments, i.workspace),
+      products: this.productsFields(i, lang, !!i.cfg.custom_agent_id),
+      linkeon: linkeonRelayFields(owner, relaySid, this.linkeonOpts(i)),
+      talerid: null,
+      onTool: i.onTool,
+      billingContext: 'tg',
+      alertAssistantId: persona.ref,
+    });
+    if (!r.failed) await this.moveTailMark(i.cfg, tail.lastId);
+    return this.output(r, null);
+  }
+
+  private output(r: ChannelTurnResult, conversation: { assistantId: string } | null): TgRelayTurnOutput {
+    return {
+      text: r.text, failed: r.failed, failReason: r.failReason, tokens: r.tokens, usd: r.usd,
+      files: r.files, videoJobIds: r.videoJobIds ?? [], conversation,
+    };
+  }
+
+  /** Сбой чтения — ход без отметки: граница хвоста прежняя (после ответа бота), а не отказ. */
+  private async readTailMark(cfg: TgBotConfigRow): Promise<string | null> {
+    try {
+      return (await this.settings.getJson<{ lastId: string }>(tailKey(String(cfg.id))))?.lastId ?? null;
+    } catch (e: any) {
+      this.logger.warn(`отметка хвоста не прочитана (config ${cfg.id}), ход без неё: ${e?.message}`);
+      return null;
+    }
+  }
+
+  /** Только после успешного хода и только при новых репликах. Сбой записи хода не роняет. */
+  private async moveTailMark(cfg: TgBotConfigRow, lastId: string | null): Promise<void> {
+    if (!lastId) return;
+    await this.settings.setJson(tailKey(String(cfg.id)), { lastId })
+      .catch((e: any) => this.logger.warn(`отметка хвоста не записана (config ${cfg.id}): ${e?.message}`));
+  }
+
+  /**
+   * Разово: переписка лички за 30 дней — в ленту веба ассистента, выбранного
+   * сейчас (решение владельца 25.12: перенести и подать ассистенту). Граница —
+   * последний ответ бота: реплики после него — хвост текущего хода, их
+   * запишет сам ход. Ключ занимается ДО вставки (claim) — повторный ход
+   * второй раз не перенесёт; сбой между claim и вставкой оставит пустой
+   * перенос — честно хуже, но без задвоения. Отметка migrating после падения
+   * процесса остаётся навсегда — принято: перенос не повторяется.
+   */
+  private async migrateLegacyPrivate(cfg: TgBotConfigRow, assistantId: string): Promise<void> {
+    const key = legacyKey(String(cfg.id));
+    try {
+      if (!(await this.settings.claim(key, { state: 'migrating' }))) return;
+    } catch (e: any) {
+      this.logger.warn(`перенос лички config ${cfg.id} не начат: ${e?.message}`);
+      return;
+    }
+    try {
+      const b = await this.pg.query(
+        `SELECT max(created_at) AS until FROM tg_bot_messages WHERE config_id = $1 AND role = 'assistant'`,
+        [cfg.id],
+      );
+      const until: string | null = b.rows[0]?.until ? new Date(b.rows[0].until).toISOString() : null;
+      let rows = 0;
+      if (until) {
+        const agentNum = /^\d+$/.test(assistantId) ? parseInt(assistantId, 10) : null;
+        const r = await this.pg.query(
+          `INSERT INTO custom_chat_history (session_id, sender_type, agent, content, message_type, tokens_used, channel, created_at)
+           SELECT $1, CASE WHEN m.role = 'user' THEN 'human' ELSE 'ai' END, $2, m.content, 'text',
+                  COALESCE(m.tokens_charged, 0), 'telegram', m.created_at
+             FROM tg_bot_messages m
+            WHERE m.config_id = $3 AND m.role IN ('user', 'assistant')
+              AND m.created_at > now() - interval '30 days'
+              AND EXISTS (SELECT 1 FROM user_id u WHERE u.internal_id = $4 AND u.state = 'active')
+              AND m.created_at <= $5
+            ORDER BY m.created_at`,
+          [`${cfg.owner_user_id}_${assistantId}`, agentNum, cfg.id, cfg.owner_user_id, until],
+        );
+        rows = r.rowCount ?? 0;
+      }
+      await this.settings.setJson(key, { state: 'done', assistantId, until, rows, briefPending: rows > 0 });
+      this.logger.log(`личка config ${cfg.id}: перенесено в ленту веба ${rows} строк`);
+    } catch (e: any) {
+      this.logger.warn(`перенос лички config ${cfg.id} не удался: ${e?.message}`);
+      await this.settings
+        .setJson(key, { state: 'failed', error: String(e?.message ?? e).slice(0, 200), briefPending: false })
+        .catch(() => { /* база недоступна — отметка migrating остаётся, перенос не повторяется */ });
+    }
+  }
+
+  /** Блок «до объединения» — один раз, в первом общем ходе после переноса. Сбой чтения — ход без блока. */
+  private async legacyBrief(cfg: TgBotConfigRow): Promise<string> {
+    try {
+      const st = await this.settings.getJson<any>(legacyKey(String(cfg.id)));
+      if (!st?.briefPending || !st.until) return '';
+      const r = await this.pg.query(
+        `SELECT role, content FROM tg_bot_messages
+          WHERE config_id = $1 AND role IN ('user', 'assistant')
+            AND created_at > now() - interval '30 days' AND created_at <= $2
+          ORDER BY created_at`,
+        [cfg.id, st.until],
+      );
+      let text = r.rows.map((m: any) => `${m.role === 'user' ? 'Человек' : 'Ты'}: ${m.content}`).join('\n\n');
+      if (!text) return '';
+      if (text.length > LEGACY_BRIEF_MAX) text = `…\n${text.slice(-LEGACY_BRIEF_MAX)}`;
+      return (
+        'Что человек писал вам в Telegram до объединения разговоров (личка с ботом, последние 30 дней). ' +
+        'Это уже было — учитывай как контекст, отдельно на это не отвечай:\n' + text
+      );
+    } catch (e: any) {
+      this.logger.warn(`блок «до объединения» не прочитан (config ${cfg.id}), ход без него: ${e?.message}`);
+      return '';
+    }
+  }
+
+  private async markBriefDelivered(cfg: TgBotConfigRow): Promise<void> {
+    const key = legacyKey(String(cfg.id));
+    const st = (await this.settings.getJson<any>(key)) ?? {};
+    await this.settings.setJson(key, { ...st, briefPending: false, briefAt: new Date().toISOString() });
+  }
+}

@@ -18,6 +18,19 @@ export const TELEGRAM_PRIVATE_NOTE =
   'простым текстом — без markdown-разметки, таблиц и заголовков; созданные файлы и картинки приложатся к ответу ' +
   'сами, ссылки на них не пиши. Календарь и регулярные сообщения здесь пока недоступны — их можно сделать в веб-чате.]';
 
+/**
+ * Ход без личных инструментов (пишет не владелец или в чате есть посторонние —
+ * правило 26.09). Релей дописывает свою подсказку о продуктах и файлах
+ * владельца и при токене help (relay-agent/server.mjs, ~713), и модель
+ * обещала бы manage_product и find_files, которых точка этому ходу не покажет.
+ * В теле хода, а не в systemPrompt: права меняются от хода к ходу, а снимок
+ * промпта у релея один на сессию.
+ */
+export const TELEGRAM_GUEST_NOTE =
+  '[В этом ходе нет продуктов, файлов и заметок владельца, его календаря и регулярных сообщений: ' +
+  'пишет не владелец или в чате есть посторонние. Об этом не упоминай, если не спросят; ' +
+  'на просьбы о них отвечай, что это доступно только владельцу.]';
+
 /** Своя сессия группы: смена ассистента или языка — новая сессия (снимок промпта у релея). */
 export function groupRelaySessionKey(configId: string, assistantRef: string, lang: string): string {
   return `tg_${configId}_${assistantRef}_${lang}`;
@@ -47,7 +60,10 @@ export function buildGroupSystemPrompt(p: { persona: string; lang: string; custo
   return `${io}\n\n${platform}\n\n${p.persona.trim()}\n${LanguageService.buildDirective(p.lang)}`;
 }
 
-export function buildGroupTurnMessage(p: { ownerFirstName: string; nowIso: string; profile: string; tail: string }): string {
+/** personal — у хода личные инструменты владельца; без них — TELEGRAM_GUEST_NOTE в служебном блоке. */
+export function buildGroupTurnMessage(p: {
+  ownerFirstName: string; nowIso: string; profile: string; tail: string; personal: boolean;
+}): string {
   const parts = [`Владелец бота, который платит за твою работу: ${p.ownerFirstName}. Текущая дата и время: ${p.nowIso}.`];
   if (p.profile) {
     parts.push(
@@ -55,6 +71,8 @@ export function buildGroupTurnMessage(p: { ownerFirstName: string; nowIso: strin
         'Пользуйся этим молча: не переспрашивай то, что здесь есть, и не зачитывай этот список вслух.',
     );
   }
+  // До строки «Новые сообщения в группе»: после неё — только реплики людей.
+  if (!p.personal) parts.push(TELEGRAM_GUEST_NOTE);
   parts.push(`Новые сообщения в группе — на них ты сейчас отвечаешь:\n${p.tail}`);
   return parts.join('\n\n');
 }
