@@ -4379,3 +4379,212 @@ tnode 'src/platform-kb'
 ```
 
 Expected: PASS. Подписи кнопок не менялись — `sync-kb-labels.mjs` не нужен. Коммит, слияние в `main`, `deploy.sh` — с OK владельца.
+
+---
+
+## Дополнения по ходу исполнения
+
+Задача 23 и дополнения к задачам, которые по ходу исполнения копились в карточках задач (`task-NN.md`), — дословно. Основной текст задач выше не менялся.
+
+### Task 23: Видео хода — по метке хода, а не по владельцу и времени
+
+Добавлено после ревью пачки 9–12. Спека, раздел 2 «Видео» и раздел 3 (посторонние). Делается ДО задачи 13: меняет токен инструментов и `runChannelTurn`, на которые опирается задача 14.
+
+**Почему.** Сейчас `runChannelTurn` (задача 8, `src/chat/chat.service.ts`, запрос `SELECT id FROM video_jobs …` около стр. 3795) находит видео хода по `user_id` владельца и времени начала хода — как веб (стр. ~3183). Но ходы разных групп одного владельца, его веб-ход и форма видео пишут в `video_jobs` тот же `user_id`. При одновременных ходах ролик группы A уйдёт в группу B (кто первым вставит в `tg_bot_video_jobs` — `ON CONFLICT DO NOTHING`), ролик из веба — в группу с посторонними, а группа A увидит «видео в очереди» и ничего не получит. В режиме `owner` утечки нет (через релей — только чаты владельца без посторонних), в `on` — есть. Второе: упавший ход (например, `max_turns`) после `generate_video` — ролик оплачен при создании задания и рендерится, но `runChannelTurn` у упавшего хода видео не ищет, и в Telegram оно не придёт.
+
+**Решение.** Метка хода (uuid) едет в подписи токена инструментов Linkeon (как `turn` у токена продуктов, `src/products/product-tool.token.ts`); `generate_video` записывает её в новую колонку `video_jobs.chat_turn_id`; `runChannelTurn` ищет видео по этой колонке — и у успешного, и у упавшего хода. Веб не меняется: в его токене метки нет, колонка `NULL`, веб ищет как раньше.
+
+**Files:**
+- Modify: `src/mcp/linkeon-tool.token.ts` — необязательная claim `turn` (uuid, формат как `TURN_RE` у продуктов); `verify` отдаёт `turn: string | null`.
+- Modify: `src/chat/linkeon-relay-fields.ts` — `opts.turn` уходит в токен (тип `LinkeonToolTokenOpts` уже принимается).
+- Modify: `src/mcp/mcp.controller.ts` — `callTool` передаёт `{ turn: claims.turn }` четвёртым аргументом в `executeTool`.
+- Modify: `src/chat/chat-tools.ts` — `executeTool(userId, name, input, ctx: { turn?: string | null } = {})`; `generate_video` зовёт `this.video.createJob(userId, dto, { chatTurnId: ctx.turn ?? null })`. Остальные инструменты ctx не трогают.
+- Modify: `src/video/video.service.ts` — `createJob(userId, dto, opts: { chatTurnId?: string | null } = {})` (~стр. 302) → `createVeoJob(..., opts)` → `chat_turn_id` в INSERT в `video_jobs` (~стр. 1260). Прочие вызовы `createJob` — без третьего аргумента, НЕ трогать: форма `video.controller.ts:31`, перезапуск поддержки `support.service.ts:992`, старый путь бота `tg-bot.service.ts:2053`. `support.service.ts` имеет свой приватный `executeTool` — он не тот, что в `chat-tools.ts`, не трогать.
+- Create: `src/video/migrations/005_video_jobs_chat_turn.sql`. Применяется тем же механизмом, что 002–004: в `VideoService.onModuleInit` (`src/video/video.service.ts` ~стр. 630) — ещё один цикл по двум кандидатам пути (`__dirname/migrations/…` и `../../src/video/migrations/…`), после 004, до запуска поллера; сбой — `logger.error`, старт не роняет (как у соседей). Таблица живая → форма как у `src/chat/migrations/001_custom_chat_history_channel.sql`: один `DO`, `pg_advisory_xact_lock(hashtext('video/005_video_jobs_chat_turn'))`, `set_config('lock_timeout', '5s', true)`, проверка колонки через `pg_attribute … 'video_jobs'::regclass`, `ALTER TABLE video_jobs ADD COLUMN IF NOT EXISTS chat_turn_id uuid`. Без индекса: ищем по `user_id` + `chat_turn_id`, а индекс `idx_video_jobs_user_created (user_id, created_at)` уже есть (001). Добавь `005` в список миграций `src/account-deletion/account-deletion.synthetic.pg.spec.ts` (~стр. 551), чтобы синтетика стояла на полной схеме.
+- Modify: `src/chat/chat.service.ts` — `ChannelTurnParams.turnId?: string`; `runChannelTurn` ищет `SELECT id FROM video_jobs WHERE user_id = $1 AND chat_turn_id = $2 ORDER BY created_at` при заданном `turnId` — и для успешного, и для упавшего хода (до раннего возврата упавшего хода); без `turnId` — `videoJobIds: []` (поиск по времени убрать: он и был источником утечки). Сбой запроса — `[]` и warn, ход не роняет.
+- Tests: по каждому файлу — рядом существующие спеки (`linkeon-tool.token.channel.spec.ts`, `mcp.controller.access.spec.ts`; для `generate_video` — новый `src/chat/chat-tools.video-turn.spec.ts` по образцу `chat-tools.upload-source.spec.ts`; для `createJob` — новый `src/video/video.chat-turn.spec.ts` по образцу `video.default-model.spec.ts`; `chat.service.channel-turn.spec.ts`; живой спек миграции `src/video/video-jobs-chat-turn.pg.spec.ts` по образцу `src/chat/chat-history-channel.pg.spec.ts` со своей схемой — в схеме сперва `001_video_jobs.sql`, потом `005`).
+
+**Тесты (обязательные):**
+1. Токен: `turn` при выпуске и разборе; кривой `turn` при выпуске — ошибка; токен без `turn` — `turn: null`; в подписи без `turn` поля нет (старый токен побайтно прежний).
+2. `callTool` передаёт `turn` из токена в `executeTool`; без `turn` — `{ turn: null }`.
+3. `generate_video` передаёт `chatTurnId` в `video.createJob`; без ctx — `null`.
+4. `video.createJob` пишет `chat_turn_id` в INSERT (проверка SQL/параметров на моке pg); без opts — `null`.
+5. Миграция: живой спек — колонка появляется, повторный старт проходит, за открытой записью — `lock timeout`.
+6. `runChannelTurn`: с `turnId` — запрос по `chat_turn_id`, результат в `videoJobIds`; у упавшего хода — тоже; без `turnId` — `[]` и запроса к `video_jobs` нет.
+
+**Для задачи 14 (дописать в её текст не нужно — контроллер учтёт):** `linkeonRelayFields(owner, sid, { channel: 'telegram', scope, turn: i.turn })` и `runChannelTurn({ …, turnId: i.turn })`; `i.turn` — тот же uuid хода, что у продуктов (`productsTurn` в `tg-bot.service.ts`).
+
+**Для задачи 16:** упавший ход с видео — поставить видео в очередь доставки и сказать «видео в очереди» ДО сообщения о сбое (видео оплачено и придёт).
+
+Прогон: `tnode.sh '(linkeon-tool\.token|mcp\.controller|chat-tools\.|video\.chat-turn|video-jobs-chat-turn|chat\.service\.channel-turn|chat-history-channel|account-deletion\.synthetic)'` → PASS (сверь с итоговыми именами спеков); `tnode.sh 'src/video/'` и `tnode.sh 'src/mcp/'` — без новых падений; `tnode.sh --tsc` → 0 новых. Коммиты по шагам, с красными тестами.
+
+### К задаче 6
+
+- [ ] **Дополнение после задачи 4: устаревший комментарий**
+
+`src/mcp/products-mcp.controller.ts:~48` пишет, что внутри токена хода linkeon «только userId». С задачи 4 там ещё канал и права (`src/mcp/linkeon-tool.token.ts`, `LinkeonToolClaims`). Поправь фразу в том же коммите, что и `toolsFor`, — без изменения кода.
+
+### К задаче 8
+
+- [ ] **Дополнение после задачи 7: кодировка потока**
+
+`chunk.toString()` на каждый кусок разрезает кириллический символ на границе куска — в ответе появится «�» (так сейчас и в трёх существующих местах, но Telegram-ответ — чистый текст, и это будет видно). В `runChannelTurn` до подписки на `data`: `resp.data.setEncoding('utf8')`, обработчик принимает уже строку: `resp.data.on('data', (chunk: string) => collector.feed(chunk))`. Тест в `chat.service.channel-turn.spec.ts`: поток отдаёт строку `data: {"type":"delta","text":"Привет"}\n` двумя `Buffer`-кусками, разрезанными посреди байтов буквы «и» (`Buffer.from(line)`, `subarray`), — текст хода `Привет` без «�». Для этого `sseStream`-помощник в тесте должен уметь пушить сырые `Buffer`.
+
+- [ ] **Дополнение после ревью задачи 7: файлы хода — по индексу, не обратным разбором**
+
+`storeRelayLinks` возвращает строки один к одному и в том же порядке, что получила. Обратный разбор через `parseLinkLine` теряет файлы со странными именами (имя придумывает модель): жадная `LINK_LINE_RE` для имени `x](y.txt` возьмёт `url: 'y.txt'`, а имя с `\n` даст `null`, и `.filter` молча выбросит файл. Вместо `stored.map(parseLinkLine).filter(...)`:
+
+```ts
+        const lines = outputFileLines(collector.outputFiles, AGENT_URL);
+        const stored = await this.storeRelayLinks(lines, AGENT_URL, { userId: p.userId });
+        const relayBase = relayFilesPrefix(AGENT_URL).slice(0, -'/files/'.length);
+        files = collector.outputFiles.map((f, i) => {
+          const prefix = `[Скачать ${f.name}](`;
+          const line = stored[i] ?? lines[i];
+          // Строку сменила копия в хранилище — адрес из неё; иначе — адрес релея.
+          const url = line !== lines[i] && line.startsWith(prefix) && line.endsWith(')')
+            ? line.slice(prefix.length, -1)
+            : `${relayBase}${f.url}`;
+          return { name: f.name, url };
+        });
+```
+
+(`relayFilesPrefix` — из `src/chat/chat-files/file-meta.ts`, проверь имя и импорт; так же собирает адрес `outputFileLines`.) Тест: файл с именем `x](y.txt` и файл с именем `a\nb.txt` — оба в `files`, с адресом релея. `parseLinkLine` после этого может остаться неиспользуемым — тогда удали его вместе со спеком `relay-links.parse.spec.ts` в том же коммите, если больше никто не зовёт (`git grep parseLinkLine`). Импорт `parseLinkLine` из плана задачи 8 при этом не нужен.
+
+`onTool` с задачи 7 получает `(tool, input?)` — тип `ChannelTurnParams.onTool` сделай таким же.
+
+### К задаче 10
+
+- [ ] **Дополнение после ревью задачи 7: курсив через подчёркивания в служебных репликах**
+
+Служебные реплики релея (`notice`) приходят с разметкой `_(…)_` — например `_(Ответила запасная модель.)_`. В простом тексте Telegram подчёркивания останутся видны. Подчёркивания внутри слов (имена файлов `my_plan_v2.xlsx`) трогать нельзя. В `markdownToTelegramText` добавь правило: курсив `_текст_`, у которого открывающее подчёркивание стоит в начале строки или после пробела, а закрывающее — в конце строки, перед пробелом или знаком препинания, — без подчёркиваний:
+
+```ts
+    line = line.replace(/(^|\s)_([^_\n]+?)_(?=$|\s|[.,!?:;)])/g, '$1$2');
+```
+
+Тесты: `_(Ответила запасная модель.)_` → `(Ответила запасная модель.)`; `файл my_plan_v2.xlsx` — без изменений; `пример: _важно_, дальше` → `пример: важно, дальше`.
+
+### К задаче 14
+
+- [ ] **Дополнение после ревью задачи 2: пустую реплику в ленту не писать**
+
+`tail` (реплики после последнего ответа бота) может оказаться пустым — например, если сообщение не сохранилось или все реплики уже отвечены. `saveChannelRow` пустую строку пропустит (`text NOT NULL` её допускает), и в веб-ленте появится пустой «пузырь». В `privateTurn` запись реплики человека — только при непустом `tail`:
+
+```ts
+    if (tail.trim()) {
+      await this.chat.saveChannelRow(owner, assistantId, 'human', tail, 'telegram')
+        .catch((e: any) => this.logger.warn(`реплика лички не записана в ленту (config ${i.cfg.id}): ${e?.message}`));
+    }
+```
+
+и тест в `tg-relay-turn.service.spec.ts`: при `pendingTail` → `''` `saveChannelRow` с ролью `'human'` не вызывается.
+
+- [ ] **Дополнения после ревью задачи 6**
+
+1. **Токены — после ожидания.** С задачи 6 срок токенов, уходящих на релей, — 30 минут (`productsRelayFields` передаёт `ttlSeconds`, токен linkeon — 30 минут для обоих каналов). Личка может ждать конца веб-хода до 30 минут (`WEB_WAIT_MS`), поэтому `productsRelayFields(...)` и `linkeonRelayFields(...)` выпускать ПОСЛЕ `waitConversationIdle`, а не в начале `generate()`. Для группы — как есть: она не ждёт. Перенеси вычисление `products` из `generate()` в `privateTurn` (после ожидания) и в `groupTurn`. Тест: в личке `productsRelayFields`/выпуск токена происходит после ожидания. Проверить порядком вызовов моков или тем, что `exp` токена отсчитывается от момента после ожидания (можно подменой `Date.now`).
+
+2. **Постороннему — честно, чего нет.** Релей дописывает свою подсказку о продуктах и файлах владельца и при токене help (`relay-agent/server.mjs:~713`). Модели в группе с посторонними обещаны `manage_product`/`find_files`, которых точка не покажет. В тело хода (`buildGroupTurnMessage`, задача 13 — если она уже сделана, добавь параметр здесь), когда `personal === false`, добавь строку: «В этом ходе нет продуктов, файлов и заметок владельца, его календаря и регулярных сообщений: пишет не владелец или в чате есть посторонние. Об этом не упоминай, если не спросят; на просьбы о них отвечай, что это доступно только владельцу». Для лички с пересланным сообщением (`personal === false`) — то же, одной строкой в теле хода. Тесты: строка есть при `personal: false` и отсутствует при `true`.
+
+3. **Имена вложений.** Файлы из чата уходят в папку хода на релее. Файл с именем `CLAUDE.md` (или `.claude…`, `AGENTS.md`) от постороннего Claude CLI может принять за инструкции проекта. В `readRelayFiles` (`src/tg-bot/tg-relay-files.ts`): если имя (без учёта регистра) — `claude.md`, `agents.md` или начинается с `.`, отправлять под именем `upload-<имя>` (без ведущей точки). Тест: `CLAUDE.md` → `upload-CLAUDE.md`, `.env` → `upload-env`, `report.pdf` — без изменений.
+
+- [ ] **Дополнение после ревью задачи 8: проверка согласия — последней**
+
+С задачи 8 `ChannelTurnParams.provider` — выбор модели вызывающим. В `privateTurn` порядок такой: `waitConversationIdle` → перенос и блок «до объединения» → `pendingTail` → `const route = await resolveAnswerProvider(false, owner, <llmProvider>)` (импорт из `src/chat/answer-provider.ts`; `UserLlmProviderService` — посмотри, как его получает `ChatService`/роутер, и внедри в `TgRelayTurnService` @Optional, как в роутере) → `talerid = i.personal ? await this.chat.taleridAgentFields(owner) : null` → `products`/`linkeon` токены → и ТОЛЬКО ПОСЛЕДНИМ await перед `runChannelTurn` — `handoff = await this.chat.finalizeUploadHandoffForDispatch(owner, handoff)`; в `runChannelTurn` передать `provider: route.provider`. Иначе отзыв согласия на профиль в окне между проверкой и отправкой унёс бы блоки профиля на релей. Тест: порядок вызовов моков — `finalizeUploadHandoffForDispatch` вызван после `taleridAgentFields` и сразу перед `runChannelTurn`; в `runChannelTurn` передан `provider`. Для группы `provider` не передаём (проверки согласия там нет, `runChannelTurn` выберет сам).
+
+- [ ] **Дополнение после ревью пачки 9–12: сбои отметок переноса не должны стоить ответа**
+
+`TgRelaySettings.getJson/setJson` бросают при сбое базы. `markBriefDelivered` вызывается уже после успешного платного хода — сбой там не должен выбросить готовый ответ: оберни вызов в `.catch((e) => this.logger.warn(...))`. `legacyBrief` при сбое чтения возвращает `''` (ход идёт без блока, а не падает). `claim` и вставка переноса до хода могут бросать — их ловит существующий try/catch в `migrateLegacyPrivate`. Отметка `migrating` после падения процесса остаётся навсегда — принято, перенос не повторяется. Тесты: `setJson` бросает в `markBriefDelivered` → `generate` всё равно возвращает ответ; `getJson` бросает в `legacyBrief` → ход идёт без блока.
+
+- [ ] **Дополнение после ревью пачки 9–12: видео**
+
+С правки задачи 8 `ChannelTurnResult.videoJobIds` — задания на видео, созданные за ход (как в вебе, запросом к `video_jobs`), а `RelayReplyParts.videoJobIds` больше нет. `TgRelayTurnOutput` получает поле `videoJobIds: string[]` из `r.videoJobIds` (личка и группа); задача 16 доставляет видео по нему, а не по меткам из текста.
+
+- [ ] **Дополнение после задачи 23: метка хода для видео**
+
+`linkeonRelayFields(owner, sid, { channel: 'telegram', scope, turn: i.turn })` (личка и группа). `i.turn` — тот же uuid хода, что у продуктов. `runChannelTurn` берёт метку хода из подписанного токена linkeon (поля `turnId` в его параметрах нет — после ревью задачи 23 источник один). Без метки в токене видео хода не найдётся (`videoJobIds: []`). Тест: в токене linkeon (`verifyLinkeonToolToken`) `turn === i.turn` — и в личке, и в группе.
+
+- [ ] **Дополнение после задачи 13: имена методов роутера и отметка хвоста**
+
+Задача 13 переименовала метод роутера `relayHistoryText(cfg)` → `relayColdHistory(cfg, { upToId? })` (чтобы не путать с функцией `relayHistoryText` из `tg-relay-reply.ts`) — в коде и в моке спека (`relayColdHistory: jest.fn(...)`). `pendingTail(cfg, { names, afterId? })` теперь возвращает `{ text, lastId }`, а не строку.
+
+Отметка хвоста — чтобы реплики, пришедшие, пока шёл прошлый ход («минутку»), не терялись для продолженной сессии релея (они записаны раньше ответа бота, и срез «после последнего ответа» их отбрасывал):
+- ключ `tg_bot_settings`: `relay_tail:<cfg.id>` → `{ lastId: string }` через `settings.getJson` / `settings.setJson`;
+- перед ходом: `const mark = (await this.settings.getJson<{ lastId: string }>(\`relay_tail:${i.cfg.id}\`))?.lastId ?? null`; `router.pendingTail(i.cfg, { names, afterId: mark })`; группа: `router.relayColdHistory(i.cfg, { upToId: mark })`;
+- после хода — только если `!r.failed` и `tail.lastId` — `settings.setJson(\`relay_tail:${i.cfg.id}\`, { lastId: tail.lastId })`; сбой записи — warn, ход не роняет. Упавший ход отметку не двигает: следующий перечитает реплики.
+- Личка: та же отметка (хвост лички — `names: false`); в ленту веба (`saveChannelRow(... 'human', tail.text ...)`) пишется `tail.text`.
+- Пустой `tail.text` (например, сообщение только с вложением без подписи) — ход идёт как обычно, реплику в ленту не писать (дополнение после ревью задачи 2 выше), отметку не трогать (`lastId` — null).
+- Тесты: отметка читается и передаётся в `pendingTail`/`relayColdHistory`; после успешного хода записана `lastId`; после упавшего — не записана; сбой `setJson` не роняет ход.
+
+### К задаче 15
+
+- [ ] **Дополнение: срок токенов инструментов хода Telegram — не короче потолка хода**
+
+Ход Telegram через релей идёт до `CHANNEL_TURN_DEADLINE_MS` = 40 минут (`src/chat/chat.service.ts:~454`, законные юридические ходы — 20–25 минут), а токены инструментов этого хода живут 30: токен Linkeon (`src/mcp/linkeon-tool.token.ts`, `TTL_SECONDS = 30 * 60`) и токен продуктов (`src/chat/products-relay-fields.ts` передаёт `ttlSeconds` 30 мин для канала telegram). Ход длиннее получаса в конце теряет инструменты.
+
+- `linkeon-tool.token.ts`: срок для `channel: 'telegram'` — `CHANNEL_TURN_DEADLINE_MS / 1000 + 5 * 60` (45 мин); для веба — прежние 30 мин, токен веба побайтно прежний (есть тест «токен без метки побайтно прежний» — должен остаться зелёным). Импорт константы из `chat.service.ts` в `mcp/` даст цикл — вынеси `CHANNEL_TURN_DEADLINE_MS` в `src/common/relay-budget.ts` (рядом с `RELAY_TURN_BUDGET_MS`) и реэкспортируй/импортируй оттуда в `chat.service.ts`, имя и значение прежние.
+- `products-relay-fields.ts`: для канала telegram `ttlSeconds` — тот же расчёт (не больше потолка, который уже ставит `product-tool.token.ts` для канала — проверь `Math.min(ttl, ttlSeconds)`: если потолок канала telegram там 30 мин, подними его до того же значения).
+- Тесты: срок токена Linkeon telegram ≥ потолка хода (через `jwt.decode` → `exp - iat`), веба — 30 мин; срок токена продуктов telegram ≥ потолка хода; связь констант — тестом, а не комментарием.
+
+### К задаче 16
+
+- [ ] **Замечание после ревью задачи 3 (для ревьюера задачи 16)**
+
+В ленту веба (`custom_chat_history`, `channel='telegram'`) из лички пишутся только реплика человека и настоящий ответ ассистента. Служебные строки — ожидание веб-хода, «не получилось», «минутку» — туда не пишутся: воронка `src/monitoring/product/funnel.service.ts` (шаг «ответ») считает любые строки `ai`. Проверить, что встройка задачи 16 это соблюдает.
+
+- [ ] **Замечание после ревью задачи 7: статус — только по имени инструмента**
+
+`onTool` с задачи 7 получает и `input` — сырые аргументы инструмента (команды Bash, пути в папке хода). В статус Telegram их НЕ выводить, особенно в группе: подпись строится только по имени (`TgBotService.toolStatusLabel(tool, lang)`), второй аргумент колбэка игнорируется.
+
+- [ ] **Замечание после ревью пачки 9–12: видео — из результата хода**
+
+`RelayReplyParts.videoJobIds` удалено (метки из текста не доверенные: модель копирует их из общей истории). Видео ставить в очередь по `relayReply.videoJobIds` (`TgRelayTurnOutput`, из `ChannelTurnResult.videoJobIds`). `deliverRelayExtras` получает список id отдельным параметром; `relayExtras` в `textToSend` считает `relayReply.videoJobIds.length`. Тесты задачи 16 поправь соответственно.
+
+- [ ] **Дополнение после задачи 23: видео упавшего хода**
+
+`runChannelTurn` с задачи 23 возвращает `videoJobIds` и у упавшего хода (видео оплачено при создании задания и рендерится). В ветке `relayReply.failed` до `throw` (то есть до `recordTurnFailure`): если `relayReply.videoJobIds.length > 0` — поставить их в `tg_bot_video_jobs` и отправить «видео в очереди», как в `deliverRelayExtras`. Тест: упавший ход с одним видео — строка в `tg_bot_video_jobs` и сообщение `video_queued` есть, затем сообщение о сбое.
+
+- [ ] **Дополнение после ревью задачи 23: видео при обрыве хода**
+
+Если ход через релей бросил исключение (обрыв потока до `done`, сетевой сбой, `RelayDrainingError` после старта) — `runChannelTurn` видео не ищет, а `generate_video` уже мог создать оплаченное задание. В `catch` хода через релей (до `recordTurnFailure` и сообщения о сбое): `const ids = await this.chat.videoJobsForTurn(cfg.owner_user_id, turn)`; если не пусто — поставить в `tg_bot_video_jobs` и отправить `video_queued`, как в ветке `relayReply.failed`. Для `TgWebBusyError` (ход не начинался) не звать. Тест: `relay.generate` бросает `Error('stream aborted')`, `videoJobsForTurn` отдаёт `['v1']` → строка в `tg_bot_video_jobs` и `video_queued` до сообщения о сбое; при `TgWebBusyError` `videoJobsForTurn` не вызван.
+
+- [ ] **Дополнение после ревью задачи 13: старый путь стирает отметку хвоста**
+
+Ход через релей хранит отметку хвоста в `tg_bot_settings` под ключом `relay_tail:<cfg.id>` (задача 14): следующий ход берёт реплики людей с `id` больше отметки. Если между ходами через релей ответил старый путь (рубильник `off`, чат с посторонними в режиме `owner`, откат), отметка устаревает — релей получил бы уже отвеченные реплики. Поэтому: когда `handleChatMessage` пошёл старым путём и ответ доставлен — стереть отметку конфига: `await this.relayTurn.clearTailMark(cfg)` (публичный метод `TgRelayTurnService` из задачи 14; сам не бросает). Звать только при режиме не `off` (`relay_mode` уже прочитан для выбора пути — переиспользуй значение, не читай заново): в `off` отметок нет, а чтение на каждое сообщение лишнее. Сам метод условный — без отметки ничего не пишет. Если `relayTurn` не внедрён (старые спеки собирают сервис без него) — пропустить. Следующий ход через релей без отметки берёт реплики после последнего ответа бота. Тест: режим `owner`, старый путь ответил → `relayTurn.clearTailMark(cfg)` вызван; режим `off` → не вызван; ход через релей — не вызван этим кодом.
+
+- [ ] **Дополнение после задачи 17: параметр конструктора уже есть**
+
+Задача 17 уже добавила в конструктор `TgBotService` последний параметр `@Optional() private readonly relayTurn?: TgRelayTurnService` и импорт `TgRelayTurnService` (нужен был для предупреждения в `onModuleInit`). В шаге 3 этой задачи параметр НЕ добавлять повторно — только расширить импорт (`TgWebBusyError` и что ещё нужно из `./tg-relay-turn.service`). tsc: 9 строк против базы — это ошибки базы origin/main («спеки передают 12 аргументов»), у которых после нового параметра сменился текст «13-18» → «13-19»; новых сверх них быть не должно.
+
+### К задаче 19
+
+- [ ] **Дополнение после задач 13, 14, 23: что ещё записать**
+
+В раздел CLAUDE.md «Telegram-бот через релей» (после абзаца о переносе лички) — коротко, по строке на пункт:
+- Видео хода находится по метке хода: `video_jobs.chat_turn_id` (миграция `src/video/migrations/005_video_jobs_chat_turn.sql`, применяется в `VideoService.onModuleInit`); метка едет в подписанном токене инструментов Linkeon (claim `turn`). Веб метки не ставит и ищет видео по времени.
+- Хвост хода — реплики людей после отметки `tg_bot_settings.relay_tail:<configId>` (`{ lastId }` — `tg_bot_messages.id`); отметку двигает только успешный ход через релей, старый путь её стирает.
+- Поля Taler ID — в любом ходе с личными инструментами (личка и группа, где владелец один).
+
+В спеку, раздел 2 «Видео» — абзац о метке хода (то же, что первый пункт выше) вместо «как в вебе, по времени», если там так написано.
+
+### К задаче 20
+
+- [ ] **Дополнение: остатки в спеке**
+
+В спеке `docs/superpowers/specs/2026-12-25-tg-bot-via-relay-design.md` остались упоминания «общего клиента» (подход через `agentReply`, от которого отказались): раздел 4 (~стр. 188, «`charge` от общего клиента») и раздел 5 (~стр. 197). Заменить на `runChannelTurn` (ход идёт через него, см. раздел 1). Отдельным docs-коммитом. Сверить, что CLAUDE.md про `clearTailMark` и `relay_mode` к этому моменту правдив (задача 16 их подключила).
+
+### К задаче 21
+
+- [ ] **Дополнение после ревью задачи 3: статистика по новой колонке**
+
+Сразу после выката (шаг 2), до включения `owner`, на проде и на стенде один раз:
+
+```sql
+ANALYZE custom_chat_history (channel);
+```
+
+Пока статистики по `channel` нет, планировщик оценивает `channel IS NULL` примерно в 0,5% строк и занижает веб-строки в сводках в разы — планы `getUserActivity`, retention и insights могут стать хуже. Автоанализ догонит сам, но не сразу.
+
+- [ ] **Дополнение после ревью задачи 4: порядок отката кода**
+
+Код до этой ветки не знает поля `scope` в токене инструментов и прочитает токен `guest` как полный. Ход Telegram через релей живёт без таймаута, его токен — до 2 часов. Поэтому откат КОДА (не режима) — только так: сначала `relay_mode = '"off"'`, дождаться, пока на релее стихнут ходы Telegram (журнал `billing[tg:` перестал появляться; не меньше 10 минут после последнего), и только потом откатывать бэк. Обычный откат — переключатель `off`, код при этом не трогается.
