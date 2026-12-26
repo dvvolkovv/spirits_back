@@ -72,12 +72,22 @@ export class TgBillingService {
    * хода уже в токенах — ChatService.runChannelTurn считает её той же формулой,
    * что веб-ход (computeSdkCharge от turnCostUsd, курс SEAT_TOKENS_PER_USD).
    * Озвучка — как в tokensForTurn, по курсу живых денег. Отрицательное и NaN —
-   * ноль с обеих сторон: deduct отдал бы NaN в consume_user_tokens.
+   * ноль с обеих сторон (deduct отдал бы NaN в consume_user_tokens) и
+   * предупреждение: молчаливый ноль — недосписание, которого никто не заметит.
+   * Ноль — законный исход (упавший ход), о нём не предупреждаем.
    */
   tokensForRelayTurn(turnTokens: number, cashUsd: number): number {
-    const t = Number.isFinite(turnTokens) && turnTokens > 0 ? Math.ceil(turnTokens) : 0;
-    const cash = Number.isFinite(cashUsd) && cashUsd > 0 ? cashUsd : 0;
-    return t + Math.ceil(cash * CASH_TOKENS_PER_USD);
+    return (
+      this.relayChargePart('turnTokens', turnTokens) +
+      Math.ceil(this.relayChargePart('cashUsd', cashUsd) * CASH_TOKENS_PER_USD)
+    );
+  }
+
+  /** Слагаемое списания хода релея: turnTokens — округлённое вверх, cashUsd — как есть. */
+  private relayChargePart(field: 'turnTokens' | 'cashUsd', v: number): number {
+    if (Number.isFinite(v) && v >= 0) return field === 'turnTokens' ? Math.ceil(v) : v;
+    this.logger.warn(`tokensForRelayTurn: ${field}=${v} — не число или отрицательное, беру 0`);
+    return 0;
   }
 
   /**
