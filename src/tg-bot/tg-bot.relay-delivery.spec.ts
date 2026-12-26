@@ -162,6 +162,16 @@ describe('доставка хода релея', () => {
     expect(warn).not.toMatch(/\n/);
   });
 
+  it('имя файла: символы управления направлением (U+202E и др.) вырезаются', async () => {
+    const { svc, grammy } = make();
+    const rlo = String.fromCodePoint(0x202e);
+    (fetchMediaBytes as jest.Mock).mockResolvedValue({ data: Buffer.from('X'), contentType: 'application/octet-stream' });
+    await (svc as any).deliverRelayExtras(CFG, MSG, splitRelayReply(''), [{ name: `photo${rlo}gpj.exe`, url: 'https://s3/x' }], [], 'ru');
+    const sentName = String(grammy.sendDocument.mock.calls[0][2]);
+    expect(sentName).not.toContain(rlo);
+    expect(sentName).toBe('photogpj.exe');
+  });
+
   it('видео: сбой записи задания не роняет доставку файлов', async () => {
     const { svc, pg, grammy } = make();
     pg.query.mockRejectedValueOnce(new Error('db down'));

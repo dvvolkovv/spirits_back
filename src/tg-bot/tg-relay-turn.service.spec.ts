@@ -214,6 +214,36 @@ describe('TgRelayTurnService: личка — общий с вебом разго
     expect(p.conversationAssistantId).toBe('14');
   });
 
+  it('ждали веб-ход и дождались — onWebIdle после onWaitingWeb, ровно один раз', async () => {
+    const { svc } = make({ waited: true });
+    const order: string[] = [];
+    const i = input(PRIVATE, true, {
+      onWaitingWeb: jest.fn(() => order.push('waiting')),
+      onWebIdle: jest.fn(() => order.push('idle')),
+    });
+    await svc.generate(i);
+    expect(order).toEqual(['waiting', 'idle']);
+  });
+
+  it('не ждали — onWebIdle не зовётся; не дождались — тоже', async () => {
+    const free = make();
+    const i1 = input(PRIVATE, true, { onWebIdle: jest.fn() });
+    await free.svc.generate(i1);
+    expect(i1.onWebIdle).not.toHaveBeenCalled();
+    const busy = make({ idle: false });
+    const i2 = input(PRIVATE, true, { onWebIdle: jest.fn() });
+    await expect(busy.svc.generate(i2)).rejects.toBeInstanceOf(TgWebBusyError);
+    expect(i2.onWebIdle).not.toHaveBeenCalled();
+  });
+
+  it('бросающий onWebIdle ход не отменяет', async () => {
+    const { svc, chat } = make({ waited: true });
+    const i = input(PRIVATE, true, { onWebIdle: jest.fn(() => { throw new Error('telegram down'); }) });
+    await expect(svc.generate(i)).resolves.toMatchObject({ text: 'Готово', failed: false });
+    expect(i.onWebIdle).toHaveBeenCalledTimes(1);
+    expect(chat.runChannelTurn).toHaveBeenCalledTimes(1);
+  });
+
   it('бросающий onWaitingWeb ход не отменяет', async () => {
     const { svc, chat } = make({ waited: true });
     const i = input(PRIVATE, true, { onWaitingWeb: jest.fn(() => { throw new Error('telegram down'); }) });

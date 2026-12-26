@@ -5,6 +5,7 @@ import { fetchMediaBytes } from '../common/net/own-media';
 import { RelaySessionBusyError } from '../chat/chat.service';
 import { TgBotService } from './tg-bot.service';
 import { TgWebBusyError } from './tg-relay-turn.service';
+import { tgText } from './tg-i18n';
 
 jest.mock('../common/net/own-media');
 
@@ -363,6 +364,44 @@ describe('ход через релей', () => {
       expect(seen.whileWaiting).toBe(0);
       expect(seen.resumedNow).toBe(1);
       expect(seen.afterResume).toBe(3);
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('дождались веба — «печатает…» снова и статус «Думаю…»; первый инструмент второго интервала не заводит', async () => {
+      const seen: Record<string, number> = {};
+      const h: { grammy?: any } = {};
+      const typing = () => h.grammy.sendChatAction.mock.calls.filter((c: any[]) => c[1] === 'typing').length;
+      const { svc, grammy } = make({
+        route: { mode: 'on', route: 'relay' },
+        generate: async (i: any) => {
+          i.onWaitingWeb();
+          jest.advanceTimersByTime(20_000);
+          const before = typing();
+          i.onWebIdle();
+          seen.resumedNow = typing() - before;
+          seen.timersAfterIdle = jest.getTimerCount();
+          jest.advanceTimersByTime(2000);
+          i.onTool('Bash');
+          seen.afterTool = typing() - before;
+          seen.timersAfterTool = jest.getTimerCount();
+          jest.advanceTimersByTime(8100);
+          seen.afterTicks = typing() - before;
+          return relayOut();
+        },
+      });
+      h.grammy = grammy;
+      await (svc as any).handleChatMessage(privateMsg(), PRIVATE_CFG);
+      const edits = grammy.editMessageText.mock.calls.map((c: any[]) => String(c[2]));
+      const waitingAt = edits.findIndex((t: string) => t.includes('веб-чате'));
+      expect(waitingAt).toBeGreaterThanOrEqual(0);
+      expect(edits.slice(waitingAt + 1)[0]).toBe(tgText('ru', 'thinking'));
+      expect(seen.resumedNow).toBe(1);
+      // Один интервал «печатает…» и больше ничего.
+      expect(seen.timersAfterIdle).toBe(1);
+      expect(seen.afterTool).toBe(1);
+      expect(seen.timersAfterTool).toBe(1);
+      // 2000 + 8100 мс после onWebIdle — два тика одного интервала.
+      expect(seen.afterTicks).toBe(3);
       expect(jest.getTimerCount()).toBe(0);
     });
   });
