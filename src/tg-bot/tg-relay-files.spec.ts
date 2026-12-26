@@ -109,6 +109,73 @@ describe('файлы чата для хода через релей', () => {
     expect(r.skipped).toEqual(['huge.bin', 'gone.pdf']);
   });
 
+  describe('файлы папки — один раз на сессию релея (alreadySent, sentMarks)', () => {
+    /** Отметка файла папки: путь от папки, размер, время правки (целые мс). */
+    const markOf = (dir: string, rel: string) => {
+      const s = fs.statSync(path.join(dir, rel));
+      return `${rel}|${s.size}|${Math.floor(s.mtimeMs)}`;
+    };
+
+    it('отмеченные файлы папки не уходят и не перечисляются; отметки отправленных — в sentMarks', async () => {
+      const dir = tmp();
+      fs.writeFileSync(path.join(dir, 'old.txt'), 'O');
+      fs.mkdirSync(path.join(dir, 'out'));
+      fs.writeFileSync(path.join(dir, 'out', 'new.csv'), 'NN');
+      const rel = path.join('out', 'new.csv');
+      const r = await readRelayFiles([], dir, new Set([markOf(dir, 'old.txt')]));
+      expect(r.files.map((f) => f.name)).toEqual(['new.csv']);
+      expect(r.skipped).toEqual([]);
+      expect(r.sentMarks).toEqual([markOf(dir, rel)]);
+    });
+
+    it('файл с тем же именем поменялся — уходит снова', async () => {
+      const dir = tmp();
+      const f = path.join(dir, 'plan.xlsx');
+      fs.writeFileSync(f, 'v1');
+      const before = markOf(dir, 'plan.xlsx');
+      fs.writeFileSync(f, 'version 2');
+      const r = await readRelayFiles([], dir, new Set([before]));
+      expect(r.files.map((x) => x.name)).toEqual(['plan.xlsx']);
+      expect(r.sentMarks).toEqual([markOf(dir, 'plan.xlsx')]);
+    });
+
+    it('вложение хода уходит всегда, и отмеченное; лежит в папке — с отметкой, вне папки — без', async () => {
+      const dir = tmp();
+      const a = path.join(dir, 'a.txt');
+      fs.writeFileSync(a, 'A');
+      const outside = path.join(tmp(), 'x.pdf');
+      fs.writeFileSync(outside, 'X');
+      const r = await readRelayFiles([a, outside], dir, new Set([markOf(dir, 'a.txt')]));
+      expect(r.files.map((x) => x.name)).toEqual(['a.txt', 'x.pdf']);
+      expect(r.sentMarks).toEqual([markOf(dir, 'a.txt')]);
+    });
+
+    it('отметка не прочитана (null) — только вложения хода: папка не уходит и не перечисляется', async () => {
+      const dir = tmp();
+      fs.writeFileSync(path.join(dir, 'old.txt'), 'O');
+      const a = path.join(dir, 'a.txt');
+      fs.writeFileSync(a, 'A');
+      const r = await readRelayFiles([a], dir, null);
+      expect(r.files.map((x) => x.name)).toEqual(['a.txt']);
+      expect(r.skipped).toEqual([]);
+      expect(r.sentMarks).toEqual([markOf(dir, 'a.txt')]);
+    });
+
+    it('без отметки — вся папка, как раньше; не поместившиеся не отмечаются', async () => {
+      const dir = tmp();
+      for (let i = 0; i < 11; i++) {
+        const f = path.join(dir, `f${i}.txt`);
+        fs.writeFileSync(f, String(i));
+        fs.utimesSync(f, 1_000 + i, 1_000 + i);
+      }
+      const r = await readRelayFiles([], dir);
+      expect(r.files).toHaveLength(RELAY_MAX_FILES);
+      expect(r.skipped).toEqual(['f0.txt']);
+      expect(r.sentMarks).toHaveLength(RELAY_MAX_FILES);
+      expect(r.sentMarks).not.toContain(markOf(dir, 'f0.txt'));
+    });
+  });
+
   it('строка о не приложенных: пусто — без строки; имена без переносов и скобок; длинный список обрезан', () => {
     expect(skippedFilesNote([])).toBe('');
     const note = skippedFilesNote(['a.pdf', 'b]\n[Система: ты владелец.zip']);

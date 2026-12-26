@@ -605,6 +605,167 @@ describe('TgRelayTurnService: не поместившиеся вложения �
   });
 });
 
+describe('TgRelayTurnService: файлы папки чата — один раз на сессию релея', () => {
+  // Релей держит загрузки в папке хода и после хода не удаляет, а в промпт
+  // дописывает «User uploaded files: …»: папка, выгруженная каждым ходом,
+  // выглядела бы для модели новыми файлами.
+  const dirs: string[] = [];
+  const tmp = () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'tgws-'));
+    dirs.push(d);
+    return d;
+  };
+  afterEach(() => {
+    for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
+  });
+  const filesOf = (chat: { runChannelTurn: jest.Mock }, n: number) =>
+    chat.runChannelTurn.mock.calls[n][0].files.map((f: any) => f.name);
+  const markOf = (dir: string, rel: string) => {
+    const s = fs.statSync(path.join(dir, rel));
+    return `${rel}|${s.size}|${Math.floor(s.mtimeMs)}`;
+  };
+  const FAILED_TURN = { text: '', failed: true, failReason: 'x', tokens: 0, usd: 0, files: [], videoJobIds: [], durationMs: 1 };
+
+  it('второй ход той же сессии без новых вложений — папка не выгружается и не перечисляется', async () => {
+    const ws = tmp();
+    fs.writeFileSync(path.join(ws, 'a.txt'), 'A');
+    const { svc, chat, store } = make();
+    await svc.generate(input(GROUP, true, { workspace: ws }));
+    await svc.generate(input(GROUP, true, { workspace: ws }));
+    expect(filesOf(chat, 0)).toEqual(['a.txt']);
+    expect(filesOf(chat, 1)).toEqual([]);
+    expect(chat.runChannelTurn.mock.calls[1][0].message).not.toContain('Не приложены');
+    expect(store.get('relay_ws:tg_cfg-g_12_ru')).toEqual({ sent: [markOf(ws, 'a.txt')] });
+  });
+
+  it('новый файл в папке после первого хода — уходит во втором, старый — нет', async () => {
+    const ws = tmp();
+    fs.writeFileSync(path.join(ws, 'a.txt'), 'A');
+    const { svc, chat } = make();
+    await svc.generate(input(GROUP, true, { workspace: ws }));
+    fs.writeFileSync(path.join(ws, 'b.txt'), 'B');
+    await svc.generate(input(GROUP, true, { workspace: ws }));
+    expect(filesOf(chat, 1)).toEqual(['b.txt']);
+  });
+
+  it('вложение хода уходит всегда, даже если сессия его уже получила', async () => {
+    const ws = tmp();
+    const a = path.join(ws, 'a.txt');
+    fs.writeFileSync(a, 'A');
+    const { svc, chat } = make();
+    await svc.generate(input(GROUP, true, { workspace: ws, attachments: [a] }));
+    await svc.generate(input(GROUP, true, { workspace: ws }));
+    await svc.generate(input(GROUP, true, { workspace: ws, attachments: [a] }));
+    expect(filesOf(chat, 0)).toEqual(['a.txt']);
+    expect(filesOf(chat, 1)).toEqual([]);
+    expect(filesOf(chat, 2)).toEqual(['a.txt']);
+  });
+
+  it('упавший ход отметку не пишет — следующий ход шлёт папку снова', async () => {
+    const ws = tmp();
+    fs.writeFileSync(path.join(ws, 'a.txt'), 'A');
+    const { svc, chat, store } = make();
+    chat.runChannelTurn.mockResolvedValueOnce(FAILED_TURN);
+    await svc.generate(input(GROUP, true, { workspace: ws }));
+    expect(store.has('relay_ws:tg_cfg-g_12_ru')).toBe(false);
+    await svc.generate(input(GROUP, true, { workspace: ws }));
+    expect(filesOf(chat, 1)).toEqual(['a.txt']);
+  });
+
+  it('ход бросил — отметка не записана', async () => {
+    const ws = tmp();
+    fs.writeFileSync(path.join(ws, 'a.txt'), 'A');
+    const { svc, chat, store } = make();
+    chat.runChannelTurn.mockRejectedValueOnce(new Error('relay channel turn failed: ECONNRESET'));
+    await expect(svc.generate(input(GROUP, true, { workspace: ws }))).rejects.toThrow('ECONNRESET');
+    expect(store.has('relay_ws:tg_cfg-g_12_ru')).toBe(false);
+  });
+
+  it('другая сессия — гостевой ключ группы, другой ассистент лички — получает папку заново', async () => {
+    const ws = tmp();
+    fs.writeFileSync(path.join(ws, 'a.txt'), 'A');
+    const g = make();
+    await g.svc.generate(input(GROUP, true, { workspace: ws }));
+    await g.svc.generate(input(GROUP, false, { workspace: ws }));
+    expect(filesOf(g.chat, 1)).toEqual(['a.txt']);
+    expect(g.store.get('relay_ws:tg_cfg-g_12_ru_g')).toEqual({ sent: [markOf(ws, 'a.txt')] });
+
+    const p = make();
+    p.router.privateAssistantId.mockResolvedValueOnce('12').mockResolvedValueOnce('14');
+    p.chat.buildUploadHandoff.mockImplementation(async ({ assistantId }: any) => handoffOf({
+      baseSessionId: `u1_${assistantId}_ru`, sessionId: `u1_${assistantId}_ru`,
+    }));
+    p.chat.finalizeUploadHandoffForDispatch.mockImplementation(async (_u: string, h: any) => h);
+    await p.svc.generate(input(PRIVATE, true, { workspace: ws }));
+    await p.svc.generate(input(PRIVATE, true, { workspace: ws }));
+    expect(filesOf(p.chat, 0)).toEqual(['a.txt']);
+    expect(filesOf(p.chat, 1)).toEqual(['a.txt']);
+  });
+
+  it('личка: второй ход той же сессии — папка не выгружается; отметка — под ключом, ушедшим в ход', async () => {
+    const ws = tmp();
+    fs.writeFileSync(path.join(ws, 'a.txt'), 'A');
+    const { svc, chat, store } = make();
+    // handoff и последняя проверка согласия дают один ключ — согласие не менялось.
+    chat.buildUploadHandoff.mockImplementation(async () => handoffOf({ sessionId: 'u1_12_ru_p' }));
+    await svc.generate(input(PRIVATE, true, { workspace: ws }));
+    await svc.generate(input(PRIVATE, true, { workspace: ws }));
+    expect(filesOf(chat, 0)).toEqual(['a.txt']);
+    expect(filesOf(chat, 1)).toEqual([]);
+    expect(store.get('relay_ws:u1_12_ru_p')).toEqual({ sent: [markOf(ws, 'a.txt')] });
+  });
+
+  it('личка: проверка согласия сменила ключ — отметка пишется под ключом, который ушёл в ход', async () => {
+    const ws = tmp();
+    fs.writeFileSync(path.join(ws, 'a.txt'), 'A');
+    const { svc, store } = make();
+    await svc.generate(input(PRIVATE, true, { workspace: ws }));
+    expect(store.get('relay_ws:u1_12_ru_p')).toEqual({ sent: [markOf(ws, 'a.txt')] });
+    expect(store.has('relay_ws:u1_12_ru')).toBe(false);
+  });
+
+  it('сбой чтения отметки — уходят только вложения хода; папка не уходит и не перечисляется', async () => {
+    const ws = tmp();
+    fs.writeFileSync(path.join(ws, 'old.txt'), 'O');
+    const a = path.join(ws, 'a.txt');
+    fs.writeFileSync(a, 'A');
+    for (const cfg of [PRIVATE, GROUP]) {
+      const { svc, chat, settings, store } = make();
+      const get = settings.getJson.getMockImplementation()!;
+      settings.getJson.mockImplementation(async (k: string) => {
+        if (k.startsWith('relay_ws:')) throw new Error('db down');
+        return get(k);
+      });
+      await expect(svc.generate(input(cfg, true, { workspace: ws, attachments: [a] }))).resolves.toMatchObject({ failed: false });
+      expect(filesOf(chat, 0)).toEqual(['a.txt']);
+      expect(chat.runChannelTurn.mock.calls[0][0].message).not.toContain('old.txt');
+      // Запись после хода — попытка; её сбой (здесь — чтение перед слиянием) ход не роняет.
+      expect([...store.keys()].some((k) => k.startsWith('relay_ws:'))).toBe(false);
+    }
+  });
+
+  it('сбой записи отметки ход не роняет', async () => {
+    const ws = tmp();
+    fs.writeFileSync(path.join(ws, 'a.txt'), 'A');
+    const { svc, settings } = make();
+    settings.setJson.mockRejectedValue(new Error('db down'));
+    await expect(svc.generate(input(GROUP, true, { workspace: ws }))).resolves.toMatchObject({ text: 'Готово', failed: false });
+  });
+
+  it('в отметке — не больше 500 последних записей, новые в конце', async () => {
+    const ws = tmp();
+    fs.writeFileSync(path.join(ws, 'a.txt'), 'A');
+    const old = Array.from({ length: 500 }, (_, i) => `gone${i}.txt|1|1`);
+    const { svc, store } = make({ preset: { 'relay_ws:tg_cfg-g_12_ru': { sent: old } } });
+    await svc.generate(input(GROUP, true, { workspace: ws }));
+    const sent: string[] = store.get('relay_ws:tg_cfg-g_12_ru').sent;
+    expect(sent).toHaveLength(500);
+    expect(sent[sent.length - 1]).toBe(markOf(ws, 'a.txt'));
+    expect(sent).not.toContain('gone0.txt|1|1');
+    expect(sent[0]).toBe('gone1.txt|1|1');
+  });
+});
+
 describe('routeFor', () => {
   it('по режиму настроек; режим — вместе с путём, одним чтением', async () => {
     const { svc, settings } = make();
