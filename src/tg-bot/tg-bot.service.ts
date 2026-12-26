@@ -392,6 +392,7 @@ export class TgBotService implements OnModuleInit {
       path.join(__dirname, 'migrations', filename),
       path.join(__dirname, '..', '..', 'src', 'tg-bot', 'migrations', filename),
     ];
+    let failed = false;
     for (const p of candidates) {
       try {
         if (fs.existsSync(p)) {
@@ -400,10 +401,13 @@ export class TgBotService implements OnModuleInit {
           return;
         }
       } catch (e: any) {
+        failed = true;
         this.logger.error(`tg-bot migration ${filename} failed (${p}): ${e.message}`);
       }
     }
-    this.logger.warn(`tg-bot migration ${filename} not found, skipping`);
+    // Файл был, а SQL упал — «not found» увёл бы разбор в поиск потерянного файла.
+    if (failed) this.logger.error(`tg-bot migration ${filename} failed, skipping`);
+    else this.logger.warn(`tg-bot migration ${filename} not found, skipping`);
   }
 
   async handleUpdate(update: any): Promise<void> {
