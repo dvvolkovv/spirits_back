@@ -1402,12 +1402,12 @@ export class TgBotService implements OnModuleInit {
         // Личка — общий с вебом разговор: ответ в ленту веб-чата сразу после
         // хода (спека, 1а) — до доставки и списания: ляжет раньше следующей
         // веб-реплики и не потеряется при сбое доставки. Токены — стоимость
-        // хода без озвучки (её считают ниже). Пустое лента не пишет; её сбой
-        // ответ не отменяет.
+        // хода без озвучки (её считают ниже). Видео хода — метками, по ним веб
+        // рисует плеер. Пустое лента не пишет; её сбой ответ не отменяет.
         await this.relayTurn!
           .recordConversationReply(
             cfg, relayReply.conversation.assistantId, reply.text, relayReply.files,
-            this.billing.tokensForRelayTurn(relayReply.tokens, 0),
+            this.billing.tokensForRelayTurn(relayReply.tokens, 0), relayReply.videoJobIds,
           )
           .catch((e: any) => this.logger.warn(`ответ лички не записан в ленту веба (config ${cfg.id}): ${e?.message}`));
       }
