@@ -502,6 +502,21 @@ cd ~/Downloads/spirits_back/tests && node runner.js  # api (32) + e2e (18) = 50
 - **Выключатель** — таблица `guest_trial_settings` (`key`, `value jsonb`), кэш 15 с: `mode` — `"off"` / `"preview"` (проба только во вкладке с `?trial=1`) / `"on"`; `limits` — только переопределения поверх `DEFAULT_GUEST_LIMITS` (`guest-trial.types.ts`). Откат без выката — `UPDATE guest_trial_settings SET value = '"off"', updated_at = now() WHERE key = 'mode'`
 - Общие окна лимитов — Redis `guest-lim:*`; хранение — неперенесённая проба 7 дней после последнего сообщения, перенесённая строка 90 дней без текста (cron `guest-trial-purge`); воронка — события `guest_trial_*` в `events` и `guest_trial_sessions` (`answers`, `cost_usd`, `claimed_at`)
 
+### Telegram-бот через релей
+
+С 2026-12 ход Telegram-бота может идти через релей, как веб-чат: те же инструменты, файлы документами, личка с ботом — тот же разговор, что и веб-чат (спека `docs/superpowers/specs/2026-12-25-tg-bot-via-relay-design.md`). Путь выбирает переключатель в базе, выката не нужно:
+
+```sql
+-- off — старый локальный путь; owner — через релей только ходы владельца в личке и в своей группе без посторонних; on — все
+INSERT INTO tg_bot_settings (key, value) VALUES ('relay_mode', '"owner"')
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now();
+```
+
+Кэш режима — 30 секунд. Нет строки — `off`. Перенос старой лички в ленту веба — разово, при первом ходе лички через релей; отметка — `tg_bot_settings.private_legacy:<configId>`.
+- Видео хода находится по метке хода: `video_jobs.chat_turn_id` (миграция `src/video/migrations/005_video_jobs_chat_turn.sql`, применяется в `VideoService.onModuleInit`); метка едет в подписанном токене инструментов Linkeon (claim `turn`). Веб метки не ставит и ищет видео по времени
+- Хвост хода — реплики людей после отметки `tg_bot_settings.relay_tail:<configId>` (`{ lastId }` — `tg_bot_messages.id`); отметку двигает только успешный ход через релей, старый путь её стирает
+- Поля Taler ID — в любом ходе с личными инструментами (личка и группа, где владелец один)
+
 ### Модель ответов: общий рубильник (`src/common/services/global-llm-provider.service.ts`, спека `docs/superpowers/specs/2026-10-31-global-llm-switch-design.md`)
 - `GET/POST /webhook/admin/llm-provider` (админ) — `{provider: 'claude'|'qwen'|'kimi'}`; модель без ключа на сервере — 409 `no_key`. Каждое переключение — лог и сообщение в группу алертов; пока не Claude — напоминание раз в сутки в 10:01 МСК (cron `'0 1 10 * * *'`, `GlobalLlmReminderService`, со счётом за сутки) и плашка в админке
 - Хранится в `llm_settings` (`key = 'global_provider'`, `value = {"provider": …}`), кэш 15 с — действует без выката. Откат — переключить на Claude в админке или `UPDATE llm_settings SET value = '{"provider":"claude"}', updated_at = now() WHERE key = 'global_provider'`; откат кода — только после этого (строка переживает откат, и следующий выкат молча вернёт ту же модель)
