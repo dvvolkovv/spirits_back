@@ -4588,3 +4588,14 @@ ANALYZE custom_chat_history (channel);
 - [ ] **Дополнение после ревью задачи 4: порядок отката кода**
 
 Код до этой ветки не знает поля `scope` в токене инструментов и прочитает токен `guest` как полный. Ход Telegram через релей живёт без таймаута, его токен — до 2 часов. Поэтому откат КОДА (не режима) — только так: сначала `relay_mode = '"off"'`, дождаться, пока на релее стихнут ходы Telegram (журнал `billing[tg:` перестал появляться; не меньше 10 минут после последнего), и только потом откатывать бэк. Обычный откат — переключатель `off`, код при этом не трогается.
+
+- [ ] **Дополнение после финального ревью: миграция `chat/001` — до выката, вручную**
+
+`ChatHistoryChannelSchema` применяет `src/chat/migrations/001_custom_chat_history_channel.sql` при каждом старте API, и сбой не глотается. `ALTER TABLE custom_chat_history` на горячей таблице с `lock_timeout 5s` может не взять блокировку — API не поднимется, pm2 будет его перезапускать, а выкат покраснеет на health и smoke. Поэтому до шага 2, на стенде и на проде, прогнать файл вручную (из рабочей копии ветки: на сервере его ещё нет). Файл идемпотентен — после него старт API только проверит, что колонка есть. Отказ по `lock_timeout` — повторить в тихую минуту.
+
+```bash
+ssh dv@85.192.61.231 'psql "$(sed -n "s/^DATABASE_URL=//p" ~/spirits_back/.env | tail -n 1)"' < src/chat/migrations/001_custom_chat_history_channel.sql
+ssh dvolkov@212.113.106.202 'psql "$(sed -n "s/^DATABASE_URL=//p" ~/spirits_back/.env | tail -n 1)"' < src/chat/migrations/001_custom_chat_history_channel.sql
+```
+
+Проверка там же: `SELECT 1 FROM information_schema.columns WHERE table_name = 'custom_chat_history' AND column_name = 'channel';` — одна строка.
