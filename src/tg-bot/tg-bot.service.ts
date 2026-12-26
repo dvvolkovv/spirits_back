@@ -353,8 +353,8 @@ export class TgBotService implements OnModuleInit {
     @Optional() @Inject(forwardRef(() => ShortsYoutubeService))
     private readonly shortsYoutube?: ShortsYoutubeService,
     // Ход через релей (спека 2026-12-25-tg-bot-via-relay). Последним и
-    // @Optional: спеки собирают сервис позиционно. Что модуль его подставляет,
-    // видно по предупреждению в onModuleInit; без него бот работает старым путём.
+    // @Optional: спеки собирают сервис позиционно. Что Nest его подставляет,
+    // сторожит tg-bot.module.relay.spec.ts; без него бот работает старым путём.
     @Optional() private readonly relayTurn?: TgRelayTurnService,
   ) {}
 
