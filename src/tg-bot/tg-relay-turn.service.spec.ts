@@ -325,6 +325,7 @@ describe('TgRelayTurnService: группа — своя сессия', () => {
     expect(p.message).toMatch(/\[Вася\]: сделай таблицу$/);
     expect(p.provider).toBeUndefined();
     expect(p.talerid).toBeNull();
+    expect(chat.taleridAgentFields).not.toHaveBeenCalled();
     expect(out.conversation).toBeNull();
     expect(out.videoJobIds).toEqual(['v-1']);
     expect(chat.saveChannelRow).not.toHaveBeenCalled();
@@ -350,6 +351,20 @@ describe('TgRelayTurnService: группа — своя сессия', () => {
     expect(verifyLinkeonToolToken(p.linkeon.linkeon_token)).toMatchObject({ channel: 'telegram', scope: 'full', turn: TURN });
     expect(verifyProductToolToken(p.products.products_token).turn).toBe(TURN);
     expect(p.message).not.toContain(TELEGRAM_GUEST_NOTE);
+  });
+
+  it('Taler ID — ходу с личным и в группе (владелец один), до хода; посторонние в чате — без него', async () => {
+    const own = make();
+    await own.svc.generate(input(GROUP, true));
+    expect(own.chat.taleridAgentFields).toHaveBeenCalledWith('u1');
+    expect(turnParams(own.chat).talerid).toEqual({ token: 'tid', mcpUrl: 'https://tid' });
+    expect(own.chat.taleridAgentFields.mock.invocationCallOrder[0])
+      .toBeLessThan(own.chat.runChannelTurn.mock.invocationCallOrder[0]);
+
+    const guest = make();
+    await guest.svc.generate(input(GROUP, false));
+    expect(guest.chat.taleridAgentFields).not.toHaveBeenCalled();
+    expect(turnParams(guest.chat).talerid).toBeNull();
   });
 });
 
