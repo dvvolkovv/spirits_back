@@ -70,7 +70,7 @@ function make(opts: {
     setJson: jest.fn(async (k: string, v: any) => { store.set(k, v); }),
   };
   const pg = {
-    query: jest.fn(async (sql: string) => {
+    query: jest.fn(async (sql: string, _params?: any[]): Promise<any> => {
       if (/INSERT INTO custom_chat_history/.test(sql)) return { rowCount: opts.legacyRows ?? 0, rows: [] };
       // Граница переноса — id последнего ответа бота; bigint из node-pg — строкой.
       if (/max\(id\)/.test(sql)) return { rows: [{ until_id: '1005' }] };
