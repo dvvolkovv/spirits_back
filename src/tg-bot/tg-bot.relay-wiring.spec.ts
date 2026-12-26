@@ -50,10 +50,16 @@ interface MakeOpts {
 
 function make(o: MakeOpts = {}) {
   const order: string[] = [];
+  const queued = new Set<string>();
   const pg = {
     tryAdvisoryLock: jest.fn(async () => ({ release: jest.fn(async () => {}) })),
-    query: jest.fn(async (sql: string, _p?: any[]) => {
-      if (/INSERT INTO tg_bot_video_jobs/.test(sql)) order.push('video_row');
+    query: jest.fn(async (sql: string, p?: any[]): Promise<{ rows: any[] }> => {
+      if (/INSERT INTO tg_bot_video_jobs/.test(sql)) {
+        order.push('video_row');
+        if (queued.has(p![0])) return { rows: [] };
+        queued.add(p![0]);
+        return { rows: [{ job_id: p![0] }] };
+      }
       return { rows: [{ first_name: 'Дмитрий' }] };
     }),
   };
@@ -76,7 +82,7 @@ function make(o: MakeOpts = {}) {
     getBalance: jest.fn(async () => 100000),
     tokensForTurn: jest.fn(() => 36),
     tokensForRelayTurn: jest.fn(() => 900),
-    deduct: jest.fn(async () => 99100),
+    deduct: jest.fn(async (..._a: any[]) => { order.push('deduct'); return 99100; }),
     alertIfExpensiveTurn: jest.fn(async () => {}),
     clearZeroBalanceFlag: jest.fn(async () => {}),
     checkBalanceAlerts: jest.fn(async () => {}),
@@ -101,7 +107,7 @@ function make(o: MakeOpts = {}) {
     }),
     generate: jest.fn(o.generate ?? (async (_i: any) => o.out ?? relayOut())),
     clearTailMark: jest.fn(async (_cfg: any) => { order.push('clearTailMark'); }),
-    recordConversationReply: jest.fn(async (..._a: any[]) => {}),
+    recordConversationReply: jest.fn(async (..._a: any[]) => { order.push('feed'); }),
     videoJobsForTurn: jest.fn(async (_cfg: any, _turn: string) => o.videoJobs ?? []),
   };
   const svc = new TgBotService(
@@ -160,6 +166,14 @@ describe('выбор пути хода', () => {
     expect(router.generateReply).toHaveBeenCalledTimes(1);
     expect(router.persistAssistantReply).toHaveBeenCalledWith(PRIVATE_CFG, 'старый ответ', 'text', 36);
     expect(relayTurn.clearTailMark).not.toHaveBeenCalled();
+    // Кроме выбора пути — ни одного обращения к ходу через релей.
+    const calls = Object.fromEntries(
+      Object.entries(relayTurn).filter(([, f]) => jest.isMockFunction(f)).map(([k, f]) => [k, (f as jest.Mock).mock.calls.length]),
+    );
+    expect(Object.keys(calls).sort()).toEqual(
+      ['clearTailMark', 'generate', 'recordConversationReply', 'routeFor', 'videoJobsForTurn'],
+    );
+    expect(calls).toEqual({ routeFor: 1, generate: 0, clearTailMark: 0, recordConversationReply: 0, videoJobsForTurn: 0 });
   });
 
   it('owner, ход без личного — старый путь, после ответа отметка хвоста сброшена', async () => {
@@ -226,6 +240,52 @@ describe('ход через релей', () => {
     expect(router.persistTurnFailure).not.toHaveBeenCalled();
   });
 
+  it('лента веба — сразу после хода: до доставки в Telegram и списания', async () => {
+    const { svc, order } = make({ route: { mode: 'owner', route: 'relay' } });
+    await (svc as any).handleChatMessage(privateMsg(), PRIVATE_CFG);
+    expect(order.indexOf('feed')).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf('feed')).toBeLessThan(order.indexOf('send:Готово. Таблица ниже.'));
+    expect(order.indexOf('feed')).toBeLessThan(order.indexOf('deduct'));
+  });
+
+  it('сбой доставки текста: видео хода всё равно в очереди (один раз), ответ уже в ленте, не списывается', async () => {
+    const { svc, order, grammy, billing, relayTurn } = make({
+      route: { mode: 'owner', route: 'relay' }, out: relayOut({ videoJobIds: ['v1'] }),
+    });
+    grammy.sendMessage.mockImplementation(async (_c: number, text: string) => {
+      order.push(`send:${text}`);
+      if (text === 'Готово. Таблица ниже.') throw new Error('400: Bad Request: message is too long');
+      return { message_id: 55 };
+    });
+    await expect((svc as any).handleChatMessage(privateMsg(), PRIVATE_CFG)).rejects.toThrow('too long');
+    expect(order.filter((x) => x === 'video_row')).toHaveLength(1);
+    expect(order.some((x) => x.startsWith(`send:${VIDEO_QUEUED}`))).toBe(true);
+    expect(relayTurn.recordConversationReply).toHaveBeenCalledTimes(1);
+    expect(billing.deduct).not.toHaveBeenCalled();
+  });
+
+  it('пустой ответ релея (ход из одних инструментов) — не сбой: «Готово.», предупреждение, история, списание', async () => {
+    const { svc, grammy, billing, router } = make({
+      route: { mode: 'owner', route: 'relay' }, out: relayOut({ text: '', files: [] }),
+    });
+    await expect((svc as any).handleChatMessage(privateMsg(), PRIVATE_CFG)).resolves.toBeUndefined();
+    expect(sentTexts(grammy)).not.toContain('...');
+    expect(grammy.sendMessage).toHaveBeenCalledWith(111, 'Готово.', expect.objectContaining({ reply_to_message_id: 7 }));
+    const warns = ((svc as any).logger.warn as jest.Mock).mock.calls.map((c: any[]) => String(c[0]));
+    expect(warns.some((w) => w.includes('cfg-p') && w.includes('720'))).toBe(true);
+    expect(router.persistAssistantReply).toHaveBeenCalledWith(PRIVATE_CFG, 'Готово.', 'text', 900);
+    expect(billing.deduct).toHaveBeenCalledWith('u-owner', 900);
+    expect(router.persistTurnFailure).not.toHaveBeenCalled();
+  });
+
+  it('ответ из одного видео — в истории бота то, что ушло в чат, а не пустая строка', async () => {
+    const { svc, router } = make({
+      route: { mode: 'on', route: 'relay' }, out: relayOut({ text: '', files: [], videoJobIds: ['v1'] }),
+    });
+    await (svc as any).handleChatMessage(privateMsg(), PRIVATE_CFG);
+    expect(String(router.persistAssistantReply.mock.calls[0][1])).toContain(VIDEO_QUEUED);
+  });
+
   it('видео хода — в очередь бота из результата хода', async () => {
     const { svc, order } = make({ route: { mode: 'on', route: 'relay' }, out: relayOut({ videoJobIds: ['v1'] }) });
     await (svc as any).handleChatMessage(privateMsg(), PRIVATE_CFG);
@@ -274,6 +334,39 @@ describe('ход через релей', () => {
     expect(grammy.editMessageText).toHaveBeenCalledWith(111, 55, expect.stringContaining('веб-чате'));
   });
 
+  describe('«печатает…» на время ожидания веб-хода', () => {
+    beforeEach(() => jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] }));
+    afterEach(() => jest.useRealTimers());
+
+    it('ожидание останавливает «печатает…», первый инструмент включает снова', async () => {
+      const seen: Record<string, number> = {};
+      const h: { grammy?: any } = {};
+      const typing = () => h.grammy.sendChatAction.mock.calls.filter((c: any[]) => c[1] === 'typing').length;
+      const { svc, grammy } = make({
+        route: { mode: 'on', route: 'relay' },
+        generate: async (i: any) => {
+          jest.advanceTimersByTime(4100);
+          seen.beforeWait = typing();
+          i.onWaitingWeb();
+          jest.advanceTimersByTime(20_000);
+          seen.whileWaiting = typing() - seen.beforeWait;
+          i.onTool('Bash');
+          seen.resumedNow = typing() - seen.beforeWait;
+          jest.advanceTimersByTime(8100);
+          seen.afterResume = typing() - seen.beforeWait;
+          return relayOut();
+        },
+      });
+      h.grammy = grammy;
+      await (svc as any).handleChatMessage(privateMsg(), PRIVATE_CFG);
+      expect(seen.beforeWait).toBeGreaterThanOrEqual(2);
+      expect(seen.whileWaiting).toBe(0);
+      expect(seen.resumedNow).toBe(1);
+      expect(seen.afterResume).toBe(3);
+      expect(jest.getTimerCount()).toBe(0);
+    });
+  });
+
   it('маркеры {{…}} и папка чата — только старый путь', async () => {
     const relay = make({
       route: { mode: 'on', route: 'relay' },
@@ -295,6 +388,46 @@ describe('ход через релей', () => {
     await (legacy.svc as any).handleChatMessage(privateMsg(), PRIVATE_CFG);
     expect(legacy.misc.generateImage).toHaveBeenCalledTimes(1);
     expect(legacy.grammy.sendDocument).toHaveBeenCalledWith(111, expect.any(Buffer), 'report.pdf', expect.anything());
+  });
+});
+
+describe('сбои хода через релей: таймеры сняты', () => {
+  beforeEach(() => jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] }));
+  afterEach(() => jest.useRealTimers());
+
+  it('занятый разговор — ни «печатает…», ни отложенной правки статуса', async () => {
+    const { svc } = make({
+      route: { mode: 'owner', route: 'relay' },
+      generate: async (i: any) => { i.onTool('Bash'); i.onTool('Read'); throw new TgWebBusyError(); },
+    });
+    await (svc as any).handleChatMessage(privateMsg(), PRIVATE_CFG);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('бросок хода — таймеры сняты', async () => {
+    const { svc } = make({
+      route: { mode: 'owner', route: 'relay' },
+      generate: async (i: any) => { i.onTool('Bash'); i.onTool('Read'); throw new Error('stream aborted'); },
+    });
+    await expect((svc as any).handleChatMessage(privateMsg(), PRIVATE_CFG)).rejects.toThrow('stream aborted');
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('отложенная правка статуса не перетирает сообщение о сбое', async () => {
+    const { svc, grammy, order } = make({
+      route: { mode: 'owner', route: 'relay' },
+      // Второй инструмент быстрее 1,5 с после первого — правка статуса отложена таймером.
+      generate: async (i: any) => { i.onTool('Bash'); i.onTool('Read'); throw new Error('stream aborted'); },
+    });
+    grammy.editMessageText.mockImplementation(async (_c: number, _id: number, text: string) => {
+      order.push(`edit:${text}`);
+      // Пока уходит сообщение о сбое, проходит время — отложенная правка не должна сработать.
+      if (text.startsWith(FAILED)) jest.advanceTimersByTime(3000);
+    });
+    await expect((svc as any).handleChatMessage(privateMsg(), PRIVATE_CFG)).rejects.toThrow('stream aborted');
+    const edits = order.filter((x) => x.startsWith('edit:'));
+    expect(edits[edits.length - 1].startsWith(`edit:${FAILED}`)).toBe(true);
+    expect(edits).not.toContain(`edit:${TgBotService.toolStatusLabel('Read', 'ru')}`);
   });
 });
 

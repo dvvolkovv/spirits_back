@@ -1,6 +1,7 @@
 import { fetchMediaBytes } from '../common/net/own-media';
 import { TgBotService } from './tg-bot.service';
 import { splitRelayReply } from './tg-relay-reply';
+import { TG_LANGS, tgText } from './tg-i18n';
 
 jest.mock('../common/net/own-media');
 
@@ -14,7 +15,18 @@ jest.mock('../common/net/own-media');
 const JOB = '0b8c3f2e-1111-4222-8333-944445555666';
 
 function make() {
-  const pg = { query: jest.fn(async (_sql: string, _p?: any[]) => ({ rows: [] })) };
+  // tg_bot_video_jobs: первичный ключ job_id — повторная вставка ничего не возвращает.
+  const queued = new Set<string>();
+  const pg = {
+    query: jest.fn(async (sql: string, p?: any[]): Promise<{ rows: any[] }> => {
+      if (/INSERT INTO tg_bot_video_jobs/.test(sql)) {
+        if (queued.has(p![0])) return { rows: [] };
+        queued.add(p![0]);
+        return { rows: [{ job_id: p![0] }] };
+      }
+      return { rows: [] };
+    }),
+  };
   const grammy = {
     sendChatAction: jest.fn(async (..._a: any[]) => {}),
     sendDocument: jest.fn(async (..._a: any[]) => ({})),
@@ -97,6 +109,59 @@ describe('доставка хода релея', () => {
     expect(String(grammy.sendMessage.mock.calls[0][1])).toMatch(/не удалось приложить/);
   });
 
+  it('то же задание второй раз — «видео в очереди» одно: сообщение только при вставленной строке', async () => {
+    const { svc, pg, grammy } = make();
+    await (svc as any).deliverRelayExtras(CFG, MSG, splitRelayReply(''), [], [JOB, JOB], 'ru');
+    await (svc as any).queueRelayVideos(CFG, MSG, [JOB], 'ru');
+    expect(videoRows(pg)).toHaveLength(3);
+    expect(videoRows(pg)[0][0]).toMatch(/RETURNING job_id/);
+    expect(grammy.sendMessage.mock.calls.filter((c: any[]) => /Видео в очереди/.test(String(c[1])))).toHaveLength(1);
+  });
+
+  it('больше 10 файлов — 10 документами, остальные одной строкой со ссылками', async () => {
+    const { svc, grammy } = make();
+    (fetchMediaBytes as jest.Mock).mockResolvedValue({ data: Buffer.from('X'), contentType: 'application/pdf' });
+    const files = Array.from({ length: 12 }, (_, i) => ({ name: `f${i + 1}.pdf`, url: `https://s3/f${i + 1}.pdf` }));
+    await (svc as any).deliverRelayExtras(CFG, MSG, splitRelayReply(''), files, [], 'ru');
+    expect(grammy.sendDocument).toHaveBeenCalledTimes(10);
+    expect(grammy.sendDocument.mock.calls.map((c: any[]) => c[2])).toEqual(files.slice(0, 10).map((f) => f.name));
+    expect(grammy.sendMessage).toHaveBeenCalledTimes(1);
+    const [chat, text] = grammy.sendMessage.mock.calls[0];
+    expect(chat).toBe(777);
+    expect(text).toBe('f11.pdf: https://s3/f11.pdf\nf12.pdf: https://s3/f12.pdf');
+  });
+
+  it('больше 10 картинок — 10 фото, остальные ссылками в той же строке', async () => {
+    const { svc, grammy, photo } = make();
+    const md = Array.from({ length: 12 }, (_, i) => `![](https://s3/p${i + 1}.png)`).join('\n');
+    await (svc as any).deliverRelayExtras(CFG, MSG, splitRelayReply(md), [], [], 'ru');
+    expect(photo).toHaveBeenCalledTimes(10);
+    expect(grammy.sendMessage).toHaveBeenCalledTimes(1);
+    expect(grammy.sendMessage.mock.calls[0][1]).toBe('https://s3/p11.png\nhttps://s3/p12.png');
+  });
+
+  it('имя файла от модели: без переводов строк, не длиннее 120 знаков, расширение на месте; в журнале — в кавычках', async () => {
+    const { svc, grammy } = make();
+    const raw = `отчёт\nподделка строки журнала ${'я'.repeat(300)}.xlsx`;
+    (fetchMediaBytes as jest.Mock)
+      .mockResolvedValueOnce({ data: Buffer.from('X'), contentType: 'application/octet-stream' })
+      .mockRejectedValueOnce(new Error('ECONNRESET'));
+    await (svc as any).deliverRelayExtras(
+      CFG, MSG, splitRelayReply(''), [{ name: raw, url: 'https://s3/a' }, { name: raw, url: 'https://s3/b' }], [], 'ru',
+    );
+    const sentName = String(grammy.sendDocument.mock.calls[0][2]);
+    expect(sentName).not.toMatch(/\n/);
+    expect(sentName.length).toBeLessThanOrEqual(120);
+    expect(sentName.endsWith('.xlsx')).toBe(true);
+    expect(sentName.startsWith('отчёт подделка строки журнала')).toBe(true);
+    const failure = String(grammy.sendMessage.mock.calls[0][1]);
+    expect(failure).toContain(sentName);
+    expect(failure.length).toBeLessThan(300);
+    const warn = String(((svc as any).logger.warn as jest.Mock).mock.calls[0][0]);
+    expect(warn).toContain(JSON.stringify(sentName));
+    expect(warn).not.toMatch(/\n/);
+  });
+
   it('видео: сбой записи задания не роняет доставку файлов', async () => {
     const { svc, pg, grammy } = make();
     pg.query.mockRejectedValueOnce(new Error('db down'));
@@ -105,6 +170,34 @@ describe('доставка хода релея', () => {
       (svc as any).deliverRelayExtras(CFG, MSG, splitRelayReply(''), [{ name: 'a.pdf', url: 'https://s3/a.pdf' }], [JOB], 'ru'),
     ).resolves.toBeUndefined();
     expect(grammy.sendDocument).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('подпись статуса инструмента', () => {
+  it('незнакомый mcp__* — общая строка, без сырого имени', () => {
+    for (const lang of ['ru', 'en', 'zh']) {
+      const label = TgBotService.toolStatusLabel('mcp__talerid__wallet_balance', lang);
+      expect(label).toBe(tgText(lang, 'tool_generic'));
+      expect(label).not.toContain('mcp__');
+    }
+  });
+
+  it('известные инструменты и не-MCP — как раньше', () => {
+    expect(TgBotService.toolStatusLabel('mcp__linkeon__generate_image', 'ru')).toBe(tgText('ru', 'tool_image'));
+    expect(TgBotService.toolStatusLabel('mcp__linkeon__generate_video', 'ru')).toBe(tgText('ru', 'tool_video'));
+    expect(TgBotService.toolStatusLabel('mcp__products__manage_product', 'ru')).toBe(tgText('ru', 'tool_products'));
+    expect(TgBotService.toolStatusLabel('Bash', 'ru')).toBe(tgText('ru', 'tool_bash'));
+    expect(TgBotService.toolStatusLabel('SomethingElse', 'ru')).toBe('⚙️ SomethingElse...');
+  });
+});
+
+describe('строки хода через релей: новые ключи', () => {
+  it.each(TG_LANGS)('%s: «Готово.» и «работаю с инструментами» есть и не русские вне ru', (lang) => {
+    for (const key of ['relay_done_no_text', 'tool_generic'] as const) {
+      const t = tgText(lang, key);
+      expect(t.length).toBeGreaterThan(1);
+      if (lang !== 'ru') expect(t).not.toMatch(/[а-яё]/i);
+    }
   });
 });
 

@@ -563,6 +563,28 @@ describe('routeFor', () => {
   });
 });
 
+describe('recordConversationReply — ответ лички в ленту веба', () => {
+  it('текст и файлы — одной строкой ленты, файлы строками «Скачать»', async () => {
+    const { svc, chat } = make();
+    await svc.recordConversationReply(PRIVATE, '12', '**Готово**', [{ name: 'plan.xlsx', url: 'https://s3/plan.xlsx' }], 900);
+    expect(chat.saveChannelRow).toHaveBeenCalledWith(
+      'u1', '12', 'ai', '**Готово**\n\n[Скачать plan.xlsx](https://s3/plan.xlsx)', 'telegram', 900,
+    );
+  });
+
+  it('только файл — пишется', async () => {
+    const { svc, chat } = make();
+    await svc.recordConversationReply(PRIVATE, '12', '', [{ name: 'plan.xlsx', url: 'https://s3/plan.xlsx' }], 900);
+    expect(chat.saveChannelRow).toHaveBeenCalledTimes(1);
+  });
+
+  it('ни текста, ни файлов (ход из одних инструментов) — в ленту ничего', async () => {
+    const { svc, chat } = make();
+    await svc.recordConversationReply(PRIVATE, '12', '  \n ', [], 900);
+    expect(chat.saveChannelRow).not.toHaveBeenCalled();
+  });
+});
+
 describe('videoJobsForTurn', () => {
   it('видео оборванного хода — ChatService.videoJobsForTurn владельца по метке хода', async () => {
     const { svc, chat } = make();
