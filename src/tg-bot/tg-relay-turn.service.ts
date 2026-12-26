@@ -196,6 +196,8 @@ export class TgRelayTurnService {
       this.router.pendingTail(i.cfg, { names: true, afterId: mark }),
       this.router.relayColdHistory(i.cfg, { upToId: mark }),
     ]);
+    // Taler ID — ходу с личным (спека, раздел 3): владелец один в группе тоже.
+    const talerid = i.personal ? await this.chat.taleridAgentFields(owner) : null;
     // Группа не ждёт веб-хода — токены выпускаются сразу. provider не передаём:
     // проверки согласия здесь нет, runChannelTurn выберет модель сам.
     const r = await this.chat.runChannelTurn({
@@ -209,7 +211,7 @@ export class TgRelayTurnService {
       files: readRelayFiles(i.attachments, i.workspace),
       products: this.productsFields(i, lang, !!i.cfg.custom_agent_id),
       linkeon: linkeonRelayFields(owner, relaySid, this.linkeonOpts(i)),
-      talerid: null,
+      talerid,
       onTool: i.onTool,
       billingContext: 'tg',
       alertAssistantId: persona.ref,
