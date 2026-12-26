@@ -60,9 +60,12 @@ export function buildGroupSystemPrompt(p: { persona: string; lang: string; custo
   return `${io}\n\n${platform}\n\n${p.persona.trim()}\n${LanguageService.buildDirective(p.lang)}`;
 }
 
-/** personal — у хода личные инструменты владельца; без них — TELEGRAM_GUEST_NOTE в служебном блоке. */
+/**
+ * personal — у хода личные инструменты владельца; без них — TELEGRAM_GUEST_NOTE
+ * в служебном блоке. filesNote — строка о не приложенных файлах (skippedFilesNote).
+ */
 export function buildGroupTurnMessage(p: {
-  ownerFirstName: string; nowIso: string; profile: string; tail: string; personal: boolean;
+  ownerFirstName: string; nowIso: string; profile: string; tail: string; personal: boolean; filesNote?: string;
 }): string {
   const parts = [`Владелец бота, который платит за твою работу: ${p.ownerFirstName}. Текущая дата и время: ${p.nowIso}.`];
   if (p.profile) {
@@ -73,6 +76,7 @@ export function buildGroupTurnMessage(p: {
   }
   // До строки «Новые сообщения в группе»: после неё — только реплики людей.
   if (!p.personal) parts.push(TELEGRAM_GUEST_NOTE);
+  if (p.filesNote) parts.push(p.filesNote);
   parts.push(`Новые сообщения в группе — на них ты сейчас отвечаешь:\n${p.tail}`);
   return parts.join('\n\n');
 }

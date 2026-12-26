@@ -10,7 +10,7 @@ import { TgBotConfigRow } from './tg-config.service';
 import { TgRouterService } from './tg-router.service';
 import { TgRelaySettings, relayRouteFor } from './tg-relay-settings';
 import { isPrivateConfig } from './tg-chat-kind';
-import { readRelayFiles } from './tg-relay-files';
+import { readRelayFiles, skippedFilesNote } from './tg-relay-files';
 import {
   TELEGRAM_GUEST_NOTE, TELEGRAM_PRIVATE_NOTE, buildGroupSystemPrompt, buildGroupTurnMessage, groupRelaySessionKey,
 } from './tg-relay-prompt';
@@ -133,7 +133,7 @@ export class TgRelayTurnService {
 
     // Файлы — после ожидания: за полчаса в папке могли появиться новые, а
     // буферы до 50 МБ незачем держать в памяти всё ожидание.
-    const files = readRelayFiles(i.attachments, i.workspace);
+    const { files, skipped } = readRelayFiles(i.attachments, i.workspace);
     const mark = await this.readTailMark(i.cfg);
     await this.migrateLegacyPrivate(i.cfg, assistantId);
     const brief = await this.legacyBrief(i.cfg);
@@ -149,7 +149,9 @@ export class TgRelayTurnService {
     // ключа сессии, а проверка может его сменить.
     handoff = await this.chat.finalizeUploadHandoffForDispatch(owner, handoff);
     const linkeon = linkeonRelayFields(owner, handoff.sessionId, this.linkeonOpts(i));
-    const message = [brief, handoff.uploadContext, TELEGRAM_PRIVATE_NOTE, i.personal ? '' : TELEGRAM_GUEST_NOTE, tail.text]
+    const message = [
+      brief, handoff.uploadContext, TELEGRAM_PRIVATE_NOTE, i.personal ? '' : TELEGRAM_GUEST_NOTE, skippedFilesNote(skipped), tail.text,
+    ]
       .filter(Boolean)
       .join('\n\n');
 
@@ -196,6 +198,7 @@ export class TgRelayTurnService {
       this.router.pendingTail(i.cfg, { names: true, afterId: mark }),
       this.router.relayColdHistory(i.cfg, { upToId: mark }),
     ]);
+    const { files, skipped } = readRelayFiles(i.attachments, i.workspace);
     // Taler ID — ходу с личным (спека, раздел 3): владелец один в группе тоже.
     const talerid = i.personal ? await this.chat.taleridAgentFields(owner) : null;
     // Группа не ждёт веб-хода — токены выпускаются сразу. provider не передаём:
@@ -207,8 +210,9 @@ export class TgRelayTurnService {
       history,
       message: buildGroupTurnMessage({
         ownerFirstName: i.ownerFirstName, nowIso: new Date().toISOString(), profile, tail: tail.text, personal: i.personal,
+        filesNote: skippedFilesNote(skipped),
       }),
-      files: readRelayFiles(i.attachments, i.workspace),
+      files,
       products: this.productsFields(i, lang, !!i.cfg.custom_agent_id),
       linkeon: linkeonRelayFields(owner, relaySid, this.linkeonOpts(i)),
       talerid,

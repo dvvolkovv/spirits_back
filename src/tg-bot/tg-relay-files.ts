@@ -51,14 +51,22 @@ export function relayFileName(name: string): string {
 
 export interface FileStat { path: string; size: number; mtimeMs: number }
 
-export function pickRelayFiles(current: FileStat[], workspace: FileStat[]): string[] {
+/** Кандидаты по порядку подачи: вложения хода, затем папка — новые первыми; без повторов. */
+function orderCandidates(current: FileStat[], workspace: FileStat[]): FileStat[] {
   const seen = new Set<string>();
-  const ordered = [...current, ...[...workspace].sort((a, b) => b.mtimeMs - a.mtimeMs)];
-  const out: string[] = [];
-  let total = 0;
-  for (const f of ordered) {
+  const out: FileStat[] = [];
+  for (const f of [...current, ...[...workspace].sort((a, b) => b.mtimeMs - a.mtimeMs)]) {
     if (seen.has(f.path)) continue;
     seen.add(f.path);
+    out.push(f);
+  }
+  return out;
+}
+
+export function pickRelayFiles(current: FileStat[], workspace: FileStat[]): string[] {
+  const out: string[] = [];
+  let total = 0;
+  for (const f of orderCandidates(current, workspace)) {
     if (out.length >= RELAY_MAX_FILES) break;
     if (total + f.size > RELAY_MAX_BYTES) continue;
     out.push(f.path);
@@ -94,15 +102,52 @@ function listWorkspace(dir: string | null): FileStat[] {
   return out;
 }
 
-/** Вложения хода и папка чата — буферами для multipart. Нечитаемое пропускается. */
-export function readRelayFiles(attachments: string[], workspace: string | null): ChannelTurnFile[] {
-  const current = attachments.map(statOf).filter((x): x is FileStat => x !== null);
-  const picked = pickRelayFiles(current, listWorkspace(workspace));
-  const files: ChannelTurnFile[] = [];
-  for (const p of picked) {
-    try {
-      files.push({ name: relayFileName(path.basename(p)), buffer: fs.readFileSync(p), contentType: contentTypeFor(p) });
-    } catch { /* файл пропал между stat и чтением — без него */ }
+export interface RelayFiles {
+  files: ChannelTurnFile[];
+  /** Имена не приложенных (сверх 10 файлов, сверх 50 МБ, нечитаемые) — в тело хода (skippedFilesNote). */
+  skipped: string[];
+}
+
+/** Вложения хода и папка чата — буферами для multipart; что не вошло — по имени. */
+export function readRelayFiles(attachments: string[], workspace: string | null): RelayFiles {
+  const current: FileStat[] = [];
+  const unreadable: string[] = [];
+  for (const p of attachments) {
+    const st = statOf(p);
+    if (st) current.push(st);
+    else unreadable.push(path.basename(p));
   }
-  return files;
+  const workspaceFiles = listWorkspace(workspace);
+  const picked = new Set(pickRelayFiles(current, workspaceFiles));
+  const files: ChannelTurnFile[] = [];
+  const skipped: string[] = [];
+  for (const f of orderCandidates(current, workspaceFiles)) {
+    if (!picked.has(f.path)) { skipped.push(path.basename(f.path)); continue; }
+    try {
+      files.push({ name: relayFileName(path.basename(f.path)), buffer: fs.readFileSync(f.path), contentType: contentTypeFor(f.path) });
+    } catch {
+      // Файл пропал между stat и чтением — без него, но по имени.
+      skipped.push(path.basename(f.path));
+    }
+  }
+  return { files, skipped: [...skipped, ...unreadable] };
+}
+
+/** Столько имён, сколько старый путь перечислял из папки чата (tg-router listWorkspace). */
+const SKIPPED_NAMES_MAX = 40;
+
+/**
+ * Строка тела хода о не приложенных файлах (спека, раздел 1 «Вложения»: не
+ * поместившиеся — по имени, как в старом пути). Имя файла задаёт тот, кто его
+ * прислал, — в группе посторонний: переводы строк и «]» вырезаются, чтобы имя
+ * не закрыло скобку и не начало строку, похожую на служебную. Нечего сказать — ''.
+ */
+export function skippedFilesNote(skipped: string[]): string {
+  if (!skipped.length) return '';
+  const names = skipped
+    .slice(0, SKIPPED_NAMES_MAX)
+    .map((n) => n.replace(/\]/g, '').replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+  const more = skipped.length > SKIPPED_NAMES_MAX ? `, и ещё ${skipped.length - SKIPPED_NAMES_MAX}` : '';
+  return `[Не приложены к этому ходу, слишком много или слишком большие: ${names.join(', ')}${more}]`;
 }
