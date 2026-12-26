@@ -33,9 +33,18 @@ export const TELEGRAM_GUEST_NOTE =
   'оно переслано, пишет не владелец или в чате есть посторонние. Не упоминай этого, если не спросят; ' +
   'на просьбы о них отвечай, что в этом сообщении они недоступны.]';
 
-/** Своя сессия группы: смена ассистента или языка — новая сессия (снимок промпта у релея). */
-export function groupRelaySessionKey(configId: string, assistantRef: string, lang: string): string {
-  return `tg_${configId}_${assistantRef}_${lang}`;
+/**
+ * Своя сессия группы: смена ассистента или языка — новая сессия (снимок
+ * промпта у релея). Права хода — тоже часть ключа: пока владелец один в
+ * группе, ходы с личным оставляют в сессии (--resume) и в её папке (fs_key
+ * считается от ключа) сырые результаты календаря, файлов, продуктов, Taler ID.
+ * Гостевой ход продолжал бы ту же сессию и мог пересказать личное постороннему,
+ * поэтому у него суффикс _g и холодный старт с relayColdHistory — та же
+ * видимость, что у старого пути. Личный ключ — прежний, побайтно.
+ */
+export function groupRelaySessionKey(configId: string, assistantRef: string, lang: string, personal: boolean): string {
+  const key = `tg_${configId}_${assistantRef}_${lang}`;
+  return personal ? key : `${key}_g`;
 }
 
 export function buildGroupSystemPrompt(p: { persona: string; lang: string; custom: boolean }): string {

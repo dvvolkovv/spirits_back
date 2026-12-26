@@ -269,7 +269,8 @@ export class TgRelayTurnService {
   private async groupTurn(i: TgRelayTurnInput, lang: string): Promise<TgRelayTurnOutput> {
     const owner = i.cfg.owner_user_id;
     const persona = await this.router.relayPersona(i.cfg);
-    const relaySid = groupRelaySessionKey(String(i.cfg.id), persona.ref, lang);
+    // Ключ — и папка хода (fs_key в linkeonRelayFields ниже) — от прав хода.
+    const relaySid = groupRelaySessionKey(String(i.cfg.id), persona.ref, lang, i.personal);
     const mark = await this.readTailMark(i.cfg);
     const [profile, tail, history] = await Promise.all([
       this.router.ownerProfileForTurn(i.cfg),
