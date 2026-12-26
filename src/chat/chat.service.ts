@@ -67,7 +67,7 @@ import { Request, Response } from 'express';
 import { SEAT_TOKENS_PER_USD } from '../common/billing-rates';
 import { CHAT_MODEL, PROBE_MODEL } from '../common/chat-model';
 import { sendTelegramAlert } from '../common/telegram-alert';
-import { RELAY_TURN_BUDGET_MS } from '../common/relay-budget';
+import { CHANNEL_TURN_DEADLINE_MS, RELAY_TURN_BUDGET_MS } from '../common/relay-budget';
 import { neutralizeAtMentions } from '../common/agent-guards';
 import { automaticProfilingAllowed } from '../privacy/profile-privacy';
 import {
@@ -444,14 +444,11 @@ export interface ChannelTurnResult {
 const ROUTINE_SESSION_WAIT_MS = 30 * 60 * 1000;
 
 /**
- * Потолок хода внешнего канала (runChannelTurn) — от начала хода до конца
- * потока, ожидание релея под шлагбаумом выката тоже в счёт. Таймаут axios
- * после заголовков ответа не действует, а релей шлёт heartbeat раз в 30 с:
- * зависший на релее процесс держал бы ход вечно — чат бота под блокировкой,
- * activeStreams +1, вкладка веба показывает «ассистент работает». Законные
- * долгие ходы — юридические ассистенты — идут по 20–25 минут; 40 — с запасом.
+ * Потолок хода внешнего канала (runChannelTurn) живёт в common/relay-budget.ts:
+ * от него считается срок токенов инструментов хода. Реэкспорт — для прежних
+ * импортов из chat.service.
  */
-export const CHANNEL_TURN_DEADLINE_MS = 40 * 60 * 1000;
+export { CHANNEL_TURN_DEADLINE_MS };
 
 /**
  * Фоновый ответ пришёл, когда основная сессия релея занята ходом человека.
@@ -3642,10 +3639,10 @@ ${LanguageService.buildDirective(userLanguage)}`;
     const AGENT_URL = process.env.AGENT_URL || 'https://r.linkeon.io';
     // Метка хода для поиска видео — из того же подписанного токена, что уходит
     // релею, а не отдельным полем: метка, которой generate_video помечает
-    // задание, и метка поиска не могут разойтись. Разбор — в начале хода:
-    // токен живёт 30 минут, ход — до CHANNEL_TURN_DEADLINE_MS (40), и к концу
-    // долгого хода токен уже просрочен. Неразборчивый токен — без метки: у
-    // такого хода нет инструментов, а значит и видео.
+    // задание, и метка поиска не могут разойтись. Разбор — в начале хода: к
+    // концу долгого хода срок токена почти выбран (у Telegram он лишь на 5
+    // минут длиннее CHANNEL_TURN_DEADLINE_MS, у веба — 30 минут). Неразборчивый
+    // токен — без метки: у такого хода нет инструментов, а значит и видео.
     let turnId: string | null = null;
     try {
       turnId = verifyLinkeonToolToken(p.linkeon.linkeon_token).turn;

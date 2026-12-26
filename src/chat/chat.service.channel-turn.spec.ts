@@ -181,8 +181,9 @@ describe('runChannelTurn', () => {
       expect(videoCalls(pg)[0][1]).toEqual(['u1', TURN]);
     });
 
-    // Токен живёт 30 минут, ход — до 40 (CHANNEL_TURN_DEADLINE_MS): метку
-    // разбирают в начале хода, к дедлайну токен уже просрочен.
+    // Метку разбирают в начале хода. Токен с веб-сроком (30 минут) к дедлайну
+    // (CHANNEL_TURN_DEADLINE_MS, 40) уже просрочен: разбор в конце не нашёл бы
+    // метки. У токена Telegram срок длиннее потолка хода — на нём этого не видно.
     it('упавший ход (deadline) — видео по метке тоже в videoJobIds', async () => {
       jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
       try {
@@ -190,7 +191,8 @@ describe('runChannelTurn', () => {
         process.nextTick(() => s.push(sse({ type: 'delta', text: 'думаю' })));
         (axios.post as jest.Mock).mockResolvedValue({ data: s });
         const pg = pgWithJob();
-        const turn = makeService({ pg }).runChannelTurn(turnWith(TURN));
+        const shortLived = { ...base, linkeon: { ...LINKEON, linkeon_token: signLinkeonToolToken('u1', { turn: TURN }) } };
+        const turn = makeService({ pg }).runChannelTurn(shortLived);
         await flush();
         jest.advanceTimersByTime(CHANNEL_TURN_DEADLINE_MS);
         const r = await turn;

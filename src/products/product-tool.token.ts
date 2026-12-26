@@ -92,9 +92,10 @@ function extraClaims(src: any): ProductToolTokenOpts {
  *     timeoutMs 0 — прогресс виден статусом в чате), и 30 минут оборвали бы
  *     доступ к продуктам посреди долгого хода. 2 часа — дольше любого
  *     разумного хода бота и всё так же заметно короче суток; токен там сервер
- *     не покидает. Ход Telegram через релей ограничен ~13 минутами, а токен
- *     уходит за периметр — productsRelayFields срезает срок до 30 минут
- *     (opts.ttlSeconds).
+ *     не покидает. Ход Telegram через релей идёт до CHANNEL_TURN_DEADLINE_MS
+ *     (40 минут), а токен уходит за периметр — productsRelayFields срезает
+ *     срок до потолка хода и 5 минут сверху (opts.ttlSeconds,
+ *     CHANNEL_TOOL_TOKEN_TTL_SECONDS); этот потолок канала выше и его не режет.
  */
 const TTL_SECONDS: Record<ProductToolChannel, number> = {
   web: 30 * 60,

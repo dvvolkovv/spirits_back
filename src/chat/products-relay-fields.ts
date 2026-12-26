@@ -1,4 +1,5 @@
 import { ProductToolChannel, ProductToolTokenOpts, signProductToolToken } from '../products/product-tool.token';
+import { CHANNEL_TOOL_TOKEN_TTL_SECONDS } from '../common/relay-budget';
 
 /**
  * Поля, которыми бэкенд передаёт релею доступ к инструменту продуктов.
@@ -23,12 +24,18 @@ import { ProductToolChannel, ProductToolTokenOpts, signProductToolToken } from '
  * web; ход Telegram через релей (спека 2026-12-25-tg-bot-via-relay) передаёт
  * 'telegram'.
  *
- * Срок — не дольше 30 минут при любом канале (ttlSeconds): токен уходит на
- * релей, за периметр, а ход там ограничен ~13 минутами (таймаут 600 с плюс
- * шлагбаум выката ~150 с). Двухчасовой срок канала telegram — для локального
- * CLI бота (products-cli-tool.ts), где токен сервер не покидает.
+ * Срок — по ходу на релее (ttlSeconds): токен уходит за периметр, поэтому
+ * чуть дольше хода и не дольше. Веб — 30 минут: ход ограничен ~13 минутами
+ * (таймаут 600 с плюс шлагбаум выката ~150 с). Telegram — потолок хода канала
+ * (CHANNEL_TURN_DEADLINE_MS, 40 минут) и 5 минут сверху: при 30 долгий ход в
+ * конце терял бы инструмент. Потолок канала в product-tool.token.ts (2 часа —
+ * для локального CLI бота, products-cli-tool.ts, где токен сервер не
+ * покидает) выше, Math.min там его не срезает.
  */
-const RELAY_TOKEN_TTL_SECONDS = 30 * 60;
+const RELAY_TOKEN_TTL_SECONDS: Record<ProductToolChannel, number> = {
+  web: 30 * 60,
+  telegram: CHANNEL_TOOL_TOKEN_TTL_SECONDS,
+};
 
 export function productsRelayFields(
   userId: string,
@@ -37,7 +44,8 @@ export function productsRelayFields(
 ): { products_token: string; products_mcp_url: string } {
   const base = (process.env.BACKEND_URL || 'https://my.linkeon.io').replace(/\/$/, '');
   return {
-    products_token: signProductToolToken(userId, channel, { ...opts, ttlSeconds: RELAY_TOKEN_TTL_SECONDS }),
+    // Незнакомый канал — undefined: signProductToolToken откажет по своему списку каналов.
+    products_token: signProductToolToken(userId, channel, { ...opts, ttlSeconds: RELAY_TOKEN_TTL_SECONDS[channel] }),
     products_mcp_url: `${base}/webhook/mcp/products`,
   };
 }

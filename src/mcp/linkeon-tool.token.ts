@@ -1,4 +1,5 @@
 import * as jwt from 'jsonwebtoken';
+import { CHANNEL_TOOL_TOKEN_TTL_SECONDS } from '../common/relay-budget';
 
 /**
  * Токен хода для инструментов Linkeon (mcp__linkeon__*: картинки, баннеры,
@@ -61,14 +62,19 @@ export interface LinkeonToolClaims {
 const TURN_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
- * Сколько живёт токен — один срок для обоих каналов. Токен выпускается только
- * для релея (linkeon-relay-fields.ts; локальный CLI бота его не получает) и
- * уходит за периметр, а ход через релей ограничен ~13 минутами (таймаут 600 с
- * плюс шлагбаум выката ~150 с) — и в вебе, и в Telegram. 30 минут — дольше
- * любого хода и заметно короче суток. Канал в подписи остаётся ради запретов
- * (linkeon-tool-access.ts), на срок он не влияет.
+ * Сколько живёт токен — по каналу. Токен выпускается только для релея
+ * (linkeon-relay-fields.ts; локальный CLI бота его не получает) и уходит за
+ * периметр, поэтому срок — чуть дольше хода и заметно короче суток.
+ *   • web: ход ограничен ~13 минутами (таймаут 600 с плюс шлагбаум выката
+ *     ~150 с) — 30 минут, токен побайтно прежний.
+ *   • telegram: ход через релей (ChatService.runChannelTurn) идёт до
+ *     CHANNEL_TURN_DEADLINE_MS — 40 минут; при 30 долгий ход в конце терял бы
+ *     инструменты. Срок — потолок хода и 5 минут сверху (relay-budget.ts).
  */
-const TTL_SECONDS = 30 * 60;
+const TTL_SECONDS: Record<LinkeonToolChannel, number> = {
+  web: 30 * 60,
+  telegram: CHANNEL_TOOL_TOKEN_TTL_SECONDS,
+};
 
 function secret(): string {
   return process.env.JWT_SECRET || 'default_secret_change_me';
@@ -100,7 +106,7 @@ export function signLinkeonToolToken(userId: string, opts: LinkeonToolTokenOpts 
   if (opts.scope === 'guest') payload.scope = 'guest';
   // Последним и только при метке: токен без неё побайтно прежний.
   if (opts.turn !== undefined) payload.turn = opts.turn;
-  return jwt.sign(payload, secret(), { expiresIn: TTL_SECONDS });
+  return jwt.sign(payload, secret(), { expiresIn: TTL_SECONDS[channel] });
 }
 
 /** Пользователь, канал, права и метка хода из подписи — или исключение: звать инструмент нечем. */
