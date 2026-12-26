@@ -780,9 +780,12 @@ describe('routeFor', () => {
 });
 
 describe('recordConversationReply — ответ лички в ленту веба', () => {
+  const VID = '7d1e2c3b-aaaa-4bbb-8ccc-1234567890ab';
+  const VID2 = '7d1e2c3b-bbbb-4ccc-8ddd-1234567890ab';
+
   it('текст и файлы — одной строкой ленты, файлы строками «Скачать»', async () => {
     const { svc, chat } = make();
-    await svc.recordConversationReply(PRIVATE, '12', '**Готово**', [{ name: 'plan.xlsx', url: 'https://s3/plan.xlsx' }], 900);
+    await svc.recordConversationReply(PRIVATE, '12', '**Готово**', [{ name: 'plan.xlsx', url: 'https://s3/plan.xlsx' }], 900, []);
     expect(chat.saveChannelRow).toHaveBeenCalledWith(
       'u1', '12', 'ai', '**Готово**\n\n[Скачать plan.xlsx](https://s3/plan.xlsx)', 'telegram', 900,
     );
@@ -790,14 +793,32 @@ describe('recordConversationReply — ответ лички в ленту веб
 
   it('только файл — пишется', async () => {
     const { svc, chat } = make();
-    await svc.recordConversationReply(PRIVATE, '12', '', [{ name: 'plan.xlsx', url: 'https://s3/plan.xlsx' }], 900);
+    await svc.recordConversationReply(PRIVATE, '12', '', [{ name: 'plan.xlsx', url: 'https://s3/plan.xlsx' }], 900, []);
     expect(chat.saveChannelRow).toHaveBeenCalledTimes(1);
   });
 
-  it('ни текста, ни файлов (ход из одних инструментов) — в ленту ничего', async () => {
+  it('ни текста, ни файлов, ни видео (ход из одних инструментов) — в ленту ничего', async () => {
     const { svc, chat } = make();
-    await svc.recordConversationReply(PRIVATE, '12', '  \n ', [], 900);
+    await svc.recordConversationReply(PRIVATE, '12', '  \n ', [], 900, []);
     expect(chat.saveChannelRow).not.toHaveBeenCalled();
+  });
+
+  // Веб хранит ролики в ленте метками [VIDEO_JOB:<uuid>] в конце текста (после
+  // \n\n, по одной на строку — chat.service, поток веба), и по ним фронт рисует плеер.
+  it('видео хода — метками [VIDEO_JOB:…] в конце строки ленты, как в вебе', async () => {
+    const { svc, chat } = make();
+    await svc.recordConversationReply(PRIVATE, '12', 'Вот ролик', [{ name: 'plan.xlsx', url: 'https://s3/plan.xlsx' }], 900, [VID]);
+    const content: string = chat.saveChannelRow.mock.calls[0][3];
+    expect(content).toBe(`Вот ролик\n\n[Скачать plan.xlsx](https://s3/plan.xlsx)\n\n[VIDEO_JOB:${VID}]`);
+    expect(content.endsWith(`[VIDEO_JOB:${VID}]`)).toBe(true);
+  });
+
+  it('ни текста, ни файлов, но видео — не пусто: строка из меток', async () => {
+    const { svc, chat } = make();
+    await svc.recordConversationReply(PRIVATE, '12', '', [], 900, [VID, VID2]);
+    expect(chat.saveChannelRow).toHaveBeenCalledWith(
+      'u1', '12', 'ai', `[VIDEO_JOB:${VID}]\n[VIDEO_JOB:${VID2}]`, 'telegram', 900,
+    );
   });
 });
 

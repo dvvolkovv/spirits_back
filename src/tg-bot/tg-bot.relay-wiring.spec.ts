@@ -238,7 +238,7 @@ describe('ход через релей', () => {
     );
     // В ленту веба — ответ как есть: веб рисует разметку сам.
     expect(relayTurn.recordConversationReply).toHaveBeenCalledWith(
-      PRIVATE_CFG, '12', relayOut().text, relayOut().files, 900,
+      PRIVATE_CFG, '12', relayOut().text, relayOut().files, 900, [],
     );
     expect(relayTurn.clearTailMark).not.toHaveBeenCalled();
     expect(router.persistTurnFailure).not.toHaveBeenCalled();
@@ -288,6 +288,14 @@ describe('ход через релей', () => {
     });
     await (svc as any).handleChatMessage(privateMsg(), PRIVATE_CFG);
     expect(String(router.persistAssistantReply.mock.calls[0][1])).toContain(VIDEO_QUEUED);
+  });
+
+  it('видео лички — и в ленту веба: задания хода уходят в recordConversationReply', async () => {
+    const { svc, relayTurn } = make({ route: { mode: 'on', route: 'relay' }, out: relayOut({ videoJobIds: ['v1'] }) });
+    await (svc as any).handleChatMessage(privateMsg(), PRIVATE_CFG);
+    expect(relayTurn.recordConversationReply).toHaveBeenCalledWith(
+      PRIVATE_CFG, '12', relayOut().text, relayOut().files, 900, ['v1'],
+    );
   });
 
   it('видео хода — в очередь бота из результата хода', async () => {
