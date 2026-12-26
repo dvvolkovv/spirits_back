@@ -49,10 +49,40 @@ describe('владелец хода доходит до persist', () => {
     expect(store.persist).toHaveBeenCalledWith(['https://r.linkeon.io/files/k/a.pdf'], { budgetMs: 5000, userId: 'u-1' });
   });
 
-  it('chat.service и ручка загрузки передают userId', () => {
+  /** Аргументы каждого вызова `<callee>(` в исходнике — до парной закрывающей скобки. */
+  const callArgs = (src: string, callee: string): string[] => {
+    const out: string[] = [];
+    for (let at = src.indexOf(callee); at !== -1; at = src.indexOf(callee, at + 1)) {
+      const start = at + callee.length;
+      let depth = 1;
+      let i = start;
+      for (; i < src.length && depth > 0; i++) {
+        if (src[i] === '(') depth++;
+        else if (src[i] === ')') depth--;
+      }
+      out.push(src.slice(start, i - 1));
+    }
+    return out;
+  };
+  // Последний аргумент — объект опций, и в нём есть userId (сокращённо или `userId: …`).
+  const passesUserId = (args: string) => /\{[^{}]*\buserId\b[^{}]*\}\s*,?\s*$/.test(args);
+
+  it('chat.service и ручка загрузки передают userId — в каждом вызове', () => {
     const svc = fs.readFileSync(path.join(__dirname, '..', 'chat.service.ts'), 'utf8');
     const ctrl = fs.readFileSync(path.join(__dirname, '..', 'chat.controller.ts'), 'utf8');
-    expect(svc.match(/this\.storeRelayLinks\([\s\S]{0,160}?userId \}/g) ?? []).toHaveLength(2);
-    expect(ctrl).toMatch(/this\.chatService\.storeRelayLinks\([^;]*\{ userId \}\)/);
+    // Число вызовов не фиксируем: путей хода с файлами становится больше
+    // (runChannelTurn — ход Telegram), а смысл один — владелец доходит до persist.
+    const svcCalls = callArgs(svc, 'this.storeRelayLinks(');
+    const ctrlCalls = callArgs(ctrl, 'this.chatService.storeRelayLinks(');
+    expect(svcCalls.length).toBeGreaterThan(0);
+    expect(ctrlCalls.length).toBeGreaterThan(0);
+    for (const args of [...svcCalls, ...ctrlCalls]) expect({ args, userId: passesUserId(args) }).toEqual({ args, userId: true });
+  });
+
+  it('сторож вызовов ловит вызов без userId', () => {
+    const src = 'a = await this.storeRelayLinks(outputFileLines(f, U), U, { budgetMs: b() });';
+    expect(callArgs(src, 'this.storeRelayLinks(').map(passesUserId)).toEqual([false]);
+    const ok = 'a = await this.storeRelayLinks(lines, U, { userId: p.userId });';
+    expect(callArgs(ok, 'this.storeRelayLinks(').map(passesUserId)).toEqual([true]);
   });
 });
