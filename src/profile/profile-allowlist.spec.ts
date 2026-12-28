@@ -63,6 +63,13 @@ describe('sanitizeProfilePatch', () => {
     expect(sanitizeProfilePatch({ language: null })).toEqual({ patch: {}, dropped: ['language'] });
   });
 
+  it('timezone: IANA принимается, мусор отбрасывается', () => {
+    expect(sanitizeProfilePatch({ timezone: 'Europe/Moscow' })).toEqual({ patch: { timezone: 'Europe/Moscow' }, dropped: [] });
+    for (const bad of ['+03:00', 'Europe/Nowhere', '', null, 3]) {
+      expect(sanitizeProfilePatch({ timezone: bad })).toEqual({ patch: {}, dropped: ['timezone'] });
+    }
+  });
+
   it('голоса ассистентов проходят свою чистку', () => {
     const { patch } = sanitizeProfilePatch({ assistant_voices: 'не объект' });
     expect(patch).toEqual({ assistant_voices: {} });
