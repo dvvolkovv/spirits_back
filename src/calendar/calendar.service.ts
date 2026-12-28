@@ -1075,13 +1075,6 @@ export class CalendarService {
   }
 
   /**
-   * Единая точка записи ДЕЛА/РУТИНЫ. Если у юзера подключён TalerID — пишем в календарь TalerID
-   * (owner: TalerID = дефолт для дел И событий, как createEvent), иначе — в локальный «дом дел»
-   * linkeon_tasks. Рекуррентное дело в обоих случаях = ОДНА запись (TalerID разворачивает сам).
-   * idempotencyKey детерминированный (title+due+recurrence) → повторный «Добавить»/двойной accept
-   * возвращает ту же задачу, а не плодит дубли.
-   */
-  /**
    * Напомнить о записанном. true — напомним; undefined — не о чем (без времени, прошло, напомнит
    * подключённый календарь); false — запись есть, а напоминание не завелось: человеку надо сказать.
    */
@@ -1151,6 +1144,13 @@ export class CalendarService {
     return r.rowCount ?? 0;
   }
 
+  /**
+   * Единая точка записи ДЕЛА/РУТИНЫ. Если у юзера подключён TalerID — пишем в календарь TalerID
+   * (owner: TalerID = дефолт для дел И событий, как createEvent), иначе — в локальный «дом дел»
+   * linkeon_tasks. Рекуррентное дело в обоих случаях = ОДНА запись (TalerID разворачивает сам).
+   * idempotencyKey детерминированный (title+due+recurrence) → повторный «Добавить»/двойной accept
+   * возвращает ту же задачу, а не плодит дубли.
+   */
   private async createTaskRouted(
     userId: string,
     t: { title: string; due?: string; deadline?: string; note?: string; recurrence?: Recurrence },
