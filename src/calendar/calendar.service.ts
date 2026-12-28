@@ -171,6 +171,27 @@ export class CalendarService {
     // предложения агента и мог их принять/отклонить. Дефолт 'pending'; старые строки не всплывут
     // из-за окна свежести в listPendingProposals (не бэкфиллим — окно решает).
     await this.pg.query(`ALTER TABLE calendar_proposals ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'pending'`);
+    // Карточка в Telegram: метка хода, когда и каким сообщением ушла. ALTER — только если колонок
+    // нет: ADD COLUMN IF NOT EXISTS берёт ACCESS EXCLUSIVE ещё до проверки, на каждом старте
+    // (подробно — src/video/migrations/005_video_jobs_chat_turn.sql).
+    await this.pg.query(
+      `DO $$
+       BEGIN
+         PERFORM pg_advisory_xact_lock(hashtext('calendar/proposal_cards'));
+         PERFORM set_config('lock_timeout', '5s', true);
+         IF NOT EXISTS (
+           SELECT 1 FROM pg_attribute
+            WHERE attrelid = 'calendar_proposals'::regclass AND attname = 'tg_message_id' AND NOT attisdropped
+         ) THEN
+           ALTER TABLE calendar_proposals
+             ADD COLUMN IF NOT EXISTS chat_turn_id uuid,
+             ADD COLUMN IF NOT EXISTS tg_sent_at timestamptz,
+             ADD COLUMN IF NOT EXISTS tg_chat_id bigint,
+             ADD COLUMN IF NOT EXISTS tg_message_id bigint;
+         END IF;
+       END
+       $$`,
+    );
   }
 
   /**
@@ -249,6 +270,8 @@ export class CalendarService {
     connected: boolean,
     conflicts: { title: string; at: string }[],
     kind: 'event' | 'task' = 'event',
+    /** Метка хода Telegram (подпись токена): по ней ход находит свои карточки. */
+    chatTurnId: string | null = null,
   ): Promise<string> {
     const eventJson = JSON.stringify(event);
     const dupe = await this.pg.query(
@@ -258,9 +281,9 @@ export class CalendarService {
     if (dupe.rows[0]) return dupe.rows[0].id;
     const id = proposalId(userId, eventJson, kind);
     await this.pg.query(
-      `INSERT INTO calendar_proposals (id, user_id, event, connected, conflicts, kind) VALUES ($1,$2,$3::jsonb,$4,$5::jsonb,$6)
+      `INSERT INTO calendar_proposals (id, user_id, event, connected, conflicts, kind, chat_turn_id) VALUES ($1,$2,$3::jsonb,$4,$5::jsonb,$6,$7)
        ON CONFLICT (id) DO NOTHING`,
-      [id, userId, eventJson, connected, JSON.stringify(conflicts), kind],
+      [id, userId, eventJson, connected, JSON.stringify(conflicts), kind, chatTurnId],
     );
     return id;
   }

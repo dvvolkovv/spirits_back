@@ -8,13 +8,14 @@ import { CalendarAccountDeletionAdapter } from './calendar-account-deletion.adap
 import { LinkeonTasksService } from './linkeon-tasks.service';
 import { LinkeonEventsService } from './linkeon-events.service';
 import { RemindersService } from './reminders.service';
+import { ProposalCardsStore } from './proposal-cards.store';
 import { DayFramingStore } from './day-framing.store';
 
 @Module({
   imports: [CommonModule, TalerIdModule, AccountDeletionModule],
   controllers: [CalendarController],
-  providers: [CalendarService, LinkeonTasksService, LinkeonEventsService, RemindersService, DayFramingStore, CalendarAccountDeletionAdapter],
-  exports: [CalendarService, LinkeonTasksService, RemindersService, DayFramingStore],
+  providers: [CalendarService, LinkeonTasksService, LinkeonEventsService, RemindersService, ProposalCardsStore, DayFramingStore, CalendarAccountDeletionAdapter],
+  exports: [CalendarService, LinkeonTasksService, RemindersService, ProposalCardsStore, DayFramingStore],
 })
 export class CalendarModule implements OnModuleInit {
   constructor(
