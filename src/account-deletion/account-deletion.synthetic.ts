@@ -956,6 +956,16 @@ export async function seedSyntheticFixture(stack: SyntheticStack): Promise<Synth
      VALUES ($1,CURRENT_DATE,'morning','synthetic framing',$2)`,
     [main, `${SYNTHETIC_DELETION_PREFIX}hash`],
   );
+  // Срок далеко впереди: проба не должна попасть в рассылку напоминаний.
+  await pg.query(
+    `INSERT INTO reminders (id, user_id, title, source, anchor, tz, occurrence, due_at, next_at)
+     VALUES ($1,$2,$3,'linkeon_task','2099-01-01T09:00:00','UTC','2099-01-01T09:00:00','2099-01-01T09:00:00Z','2099-01-01T09:00:00Z')`,
+    [randomUUID(), main, `${SYNTHETIC_DELETION_PREFIX}reminder`],
+  );
+  await pg.query(
+    `INSERT INTO linkeon_events (uid, user_id, event, tz) VALUES ($1,$2,'{"title":"synthetic"}'::jsonb,'UTC')`,
+    [randomUUID(), main],
+  );
 
   // Продукт на СВОЁМ синтетическом хосте — см. seedSyntheticHost.
   await seedSyntheticHost(pg);
@@ -1205,6 +1215,8 @@ export async function cleanupSyntheticFixture(
     [`DELETE FROM trip_calendars WHERE user_id = ANY($1)`, [userIds]],
     [`DELETE FROM linkeon_tasks WHERE user_id = ANY($1)`, [userIds]],
     [`DELETE FROM day_framing WHERE user_id = ANY($1)`, [userIds]],
+    [`DELETE FROM reminders WHERE user_id = ANY($1)`, [userIds]],
+    [`DELETE FROM linkeon_events WHERE user_id = ANY($1)`, [userIds]],
     // Журнал product_actions ссылается на products с ON DELETE SET NULL:
     // после удаления продукта его строки уже не найти по product_id. Поэтому
     // журнал — ДО products: по user_id синтетических аккаунтов и по
