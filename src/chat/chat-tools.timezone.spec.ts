@@ -8,6 +8,7 @@ describe('инструменты календаря: пояс человека',
   function tools(o: { known?: boolean; tz?: string; events?: any[]; existing?: any; knownTz?: string | null } = {}) {
     const calendar = {
       getStatus: jest.fn(async () => ({ connected: false })),
+      findConflicts: jest.fn(async () => []),
       saveProposal: jest.fn(async () => 'p1'),
       listEventsLocalRange: jest.fn(async () => o.events ?? []),
     };

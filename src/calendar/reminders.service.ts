@@ -210,7 +210,7 @@ export class RemindersService {
     if (occurrenceDate) {
       await this.pg.query(
         `UPDATE reminders SET due_at = $3, next_at = $3, attempts = 0
-          WHERE user_id = $1 AND ref_uid = $2 AND NOT snoozed AND status = 'pending' AND left(occurrence, 10) = $4 AND $3 > $5`,
+          WHERE user_id = $1 AND ref_uid = $2 AND NOT snoozed AND status = 'pending' AND left(occurrence, 10) = $4 AND $3::timestamptz > $5`,
         [userId, refUid, due, occurrenceDate, now],
       );
       return;

@@ -171,7 +171,7 @@ describe('computeCopilotState', () => {
       const event = { title: 'Созвон', datetime: '2026-07-20T15:00:00', durationMin: 60 };
       const calendar = makeCalendar({ getProposal: jest.fn().mockResolvedValue({ kind: 'event', event }) });
       await svc(calendar).applyAction('u1', 'idem-1', 'proposal_accept', { id: 'p1' });
-      expect(calendar.createEvent).toHaveBeenCalledWith('u1', event);
+      expect(calendar.createEvent).toHaveBeenCalledWith('u1', event, 'p1');
       expect(calendar.setProposalStatus).toHaveBeenCalledWith('u1', 'p1', 'accepted', {});
     });
 
