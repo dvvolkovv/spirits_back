@@ -77,6 +77,10 @@ describe('nextOccurrence', () => {
       }
     }
   });
+  it('время без секунд («15:00» от модели) не превращается в полночь', () => {
+    expect(nextOccurrence('2026-08-17T15:00', { freq: 'daily' }, '2026-08-17T15:00:00')).toBe('2026-08-18T15:00:00');
+    expect(expandOccurrences({ datetime: '2026-08-17T15:00', recurrence: { freq: 'daily', count: 1 } })).toEqual(['2026-08-17T15:00:00']);
+  });
   it('правило без единого дня — null, а не бесконечный цикл', () => {
     expect(nextOccurrence(at, { freq: 'weekly', byDay: ['XX'] }, at)).toBeNull();
   });
