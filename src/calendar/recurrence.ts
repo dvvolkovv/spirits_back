@@ -10,8 +10,8 @@ const DOW = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA']; // Date#getDay() index -
 const MAX_ITERATIONS = 366;
 
 function timePart(naive: string): string {
-  const m = /T(\d{2}:\d{2}:\d{2})/.exec(naive);
-  return m ? m[1] : '00:00:00';
+  const m = /T(\d{2}:\d{2})(:\d{2})?/.exec(naive);
+  return m ? `${m[1]}${m[2] ?? ':00'}` : '00:00:00';
 }
 
 function datePart(naive: string): string {

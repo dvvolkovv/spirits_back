@@ -15,6 +15,7 @@ import { TimezoneService } from '../common/services/timezone.service';
 import type { ProposalEdits } from './proposal-accept';
 import { LinkeonTasksService } from './linkeon-tasks.service';
 import { LinkeonEventsService } from './linkeon-events.service';
+import { RemindersService } from './reminders.service';
 import { stableUuid } from './stable-id';
 import { TalerIdStoreService } from '../talerid/talerid-store.service';
 import { TalerIdCalendarConnector } from '../talerid/talerid-calendar.connector';
@@ -100,6 +101,7 @@ export class CalendarService {
     // Последним и @Optional: спеки собирают сервис позиционно. Без него — DEFAULT_TZ.
     @Optional() private readonly timezones?: TimezoneService,
     @Optional() private readonly linkeonEvents?: LinkeonEventsService,
+    @Optional() private readonly reminders?: RemindersService,
   ) {}
 
   /** Пояс человека: в нём он называет время, в нём же записываем и показываем. */
@@ -638,6 +640,7 @@ export class CalendarService {
     }
     if (source === 'linkeon') {
       if (!(await this.linkeonEvents?.remove(userId, uid))) return { ok: false, error: 'Событие не найдено' };
+      await this.reminders?.cancelByRef(userId, uid);
       this.onWrite?.(userId);
       return { ok: true };
     }
@@ -1048,6 +1051,29 @@ export class CalendarService {
    * idempotencyKey детерминированный (title+due+recurrence) → повторный «Добавить»/двойной accept
    * возвращает ту же задачу, а не плодит дубли.
    */
+  /**
+   * Напомнить о записанном. true — напомним; undefined — не о чем (без времени, прошло, напомнит
+   * подключённый календарь); false — запись есть, а напоминание не завелось: человеку надо сказать.
+   */
+  async remindAbout(userId: string, proposalId: string, stored: StoredRecord[] | undefined): Promise<boolean | undefined> {
+    if (!stored?.length || !this.reminders) return undefined;
+    try {
+      return (await this.reminders.scheduleStored(userId, proposalId, stored, await this.tz(userId))) > 0 || undefined;
+    } catch (e: any) {
+      this.logger.error(`напоминание не заведено (предложение ${proposalId}): ${e.message}`);
+      return false;
+    }
+  }
+
+  /** Дело перенесли — напоминание переезжает следом. Сбой переносу не мешает: срок сверим при отправке. */
+  async taskMoved(userId: string, uid: string, newDue: string, occurrenceDate?: string): Promise<void> {
+    try {
+      await this.reminders?.moved(userId, uid, localToInstant(newDue, await this.tz(userId)), occurrenceDate);
+    } catch (e: any) {
+      this.logger.warn(`напоминание не перенесено (дело ${uid}): ${e.message}`);
+    }
+  }
+
   /**
    * Переименовать дело/рутину по текущему названию (title уникален на практике). TalerID → находим
    * задачи широким окном listTasks (рутина отдаёт несколько вхождений с ОДНИМ uid — дедуплицируем)

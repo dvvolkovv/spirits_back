@@ -466,11 +466,13 @@ export class TripService implements OnModuleInit {
       const uid = payload?.uid;
       if (!uid || !payload?.newDue) throw new BadRequestException('uid+newDue required');
       const occ = payload?.occurrenceDate ? String(payload.occurrenceDate) : undefined;
+      let moved = true;
       if (payload?.source === 'talerid') {
-        await this.taleridCalendar.rescheduleTask(userId, String(uid), String(payload.newDue), occ);
+        moved = (await this.taleridCalendar.rescheduleTask(userId, String(uid), String(payload.newDue), occ)).ok;
       } else {
         await this.linkeonTasks.reschedule(userId, String(uid), String(payload.newDue), occ);
       }
+      if (moved) await this.calendar.taskMoved(userId, String(uid), String(payload.newDue), occ);
     } else if (kind === 'task_drop') {
       const uid = payload?.uid;
       if (!uid) throw new BadRequestException('uid required');
