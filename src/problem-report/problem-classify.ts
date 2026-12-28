@@ -48,6 +48,8 @@ const USER_SIDE_PREFIXES = [
   'veo requires a prompt',
   'image2video requires',
   'title обязателен',
+  // пояс не известен — ассистент спрашивает город (chat-tools.needTimezone)
+  'часовой пояс человека неизвестен',
   'from и to обязательны',
   'укажи ',
   'нужен ',

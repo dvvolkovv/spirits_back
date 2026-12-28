@@ -11,6 +11,7 @@ import { RelayDrainingError } from '../chat/relay-drain-retry';
 import { activeWindow, buildMorningFacts, buildEveningFacts, framingPrompt, factsHash } from './day-framing';
 import { TimezoneService } from '../common/services/timezone.service';
 import { DEFAULT_TZ, instantToLocal, localDay, localToInstant } from '../common/timezone';
+import { acceptProposal, dismissProposal } from '../calendar/proposal-accept';
 
 // Ассистент, чьим "голосом" фреймится день [Ф3, 2026-08-05] — тот же RAYA_ID='14', которым
 // routine-push.service.ts доставляет проактивные пуши (см. deliver() там же). Единый персонаж,
@@ -494,29 +495,14 @@ export class TripService implements OnModuleInit {
         recurrence: payload?.recurrence,
       });
     } else if (kind === 'proposal_accept') {
-      // Предложение агента принято из лаунчера [a5131311]. Идемпотентность [фикс дублей 2026-07-29]:
-      // СНАЧАЛА флипаем pending→accepted (атомарно, rowCount) и создаём событие ТОЛЬКО если реально
-      // флипнули — второй accept того же id (двойной тап / гонка) вернёт false и НЕ задвоит событие.
-      // При ошибке записи откатываем статус в pending, чтобы предложение не потерялось.
+      // Предложение агента принято из лаунчера [a5131311] — тем же путём, что в вебе (proposal-accept.ts).
       const id = payload?.id;
       if (!id) throw new BadRequestException('id required');
-      const flipped = await this.calendar.setProposalStatus(userId, id, 'accepted');
-      if (flipped) {
-        const p = await this.calendar.getProposal(userId, id);
-        if (p && p.event) {
-          // Роутим по типу: ДЕЛО/РУТИНА → «дом дел» (linkeon_tasks, рекуррентное = одна строка),
-          // СОБЫТИЕ → календарь. Раньше task-предложение молча НЕ создавалось (был только event-путь),
-          // а расписанные чеклисты уходили событиями — отсюда «куча событий вместо задач».
-          const ok = p.kind === 'task'
-            ? await this.calendar.createTaskFromProposal(userId, p.event as any)
-            : (await this.calendar.createEvent(userId, p.event)).ok;
-          if (!ok) await this.calendar.revertProposalToPending(userId, id);
-        }
-      }
+      await acceptProposal(this.calendar, userId, id);
     } else if (kind === 'proposal_dismiss') {
       const id = payload?.id;
       if (!id) throw new BadRequestException('id required');
-      await this.calendar.setProposalStatus(userId, id, 'dismissed');
+      await dismissProposal(this.calendar, userId, id);
     } else if (kind === 'day_framing_dismiss') {
       // Карточка «day framing» (Ф3, Task 6) отпущена из лаунчера — [Понятно]. payload {kind: 'morning'|'evening'}.
       const k = payload?.kind;

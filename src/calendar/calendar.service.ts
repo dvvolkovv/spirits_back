@@ -1,6 +1,6 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import axios from 'axios';
-import { createHash, randomUUID } from 'crypto';
+import { createHash } from 'crypto';
 import { PgService } from '../common/services/pg.service';
 import { ClaudeCliService } from '../common/services/claude-cli.service';
 import { YandexCalDavConnector } from './caldav';
@@ -12,6 +12,7 @@ import { ExchangeEwsConnector, ExchangeCreds, EXCHANGE_URL_POLICY } from './exch
 import { expandOccurrences, Recurrence } from './recurrence';
 import { DEFAULT_TZ, localToInstant, offsetIso, wallClock } from '../common/timezone';
 import { TimezoneService } from '../common/services/timezone.service';
+import type { ProposalEdits } from './proposal-accept';
 import { LinkeonTasksService } from './linkeon-tasks.service';
 import { TalerIdStoreService } from '../talerid/talerid-store.service';
 import { TalerIdCalendarConnector } from '../talerid/talerid-calendar.connector';
@@ -38,6 +39,12 @@ const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const DEFAULT_EVENT_MIN = 60;
 /** Час дела, когда его не назвали: не полночь, иначе дело просрочено с начала суток. */
 const DEFAULT_TASK_TIME = '09:00';
+
+/** id предложения: одинаковый у одинаковых вызовов в одну десятисекундку (saveProposal). */
+function proposalId(userId: string, eventJson: string, kind: string): string {
+  const h = createHash('sha1').update(`${userId}|${kind}|${Math.floor(Date.now() / 10_000)}|${eventJson}`).digest('hex');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
 
 /** Дни недели в порядке недели и их имена в дательном: «по понедельникам и четвергам». */
 const WEEK_ORDER = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'];
@@ -191,12 +198,19 @@ export class CalendarService {
   /**
    * Перевести pending→status. Возвращает true, только если РЕАЛЬНО флипнули pending-строку
    * (rowCount>0). Идемпотентность приёма предложения строится на этом: второй accept того же id
-   * вернёт false → вызывающий не создаёт второе событие (см. TripService.applyAction).
+   * вернёт false → вызывающий не создаёт второе событие (см. proposal-accept.ts).
+   * edits — правки из карточки: ложатся в событие тем же UPDATE, поэтому запись и показ
+   * карточки видят одно и то же.
    */
-  async setProposalStatus(userId: string, id: string, status: 'accepted' | 'dismissed'): Promise<boolean> {
+  async setProposalStatus(
+    userId: string, id: string, status: 'accepted' | 'dismissed', edits: ProposalEdits = {},
+  ): Promise<boolean> {
+    const { kind, ...event } = edits;
     const r = await this.pg.query(
-      `UPDATE calendar_proposals SET status = $3 WHERE id = $1 AND user_id = $2 AND status = 'pending'`,
-      [id, userId, status],
+      `UPDATE calendar_proposals
+          SET status = $3, event = event || $4::jsonb, kind = COALESCE($5, kind)
+        WHERE id = $1 AND user_id = $2 AND status = 'pending'`,
+      [id, userId, status, JSON.stringify(event), kind ?? null],
     );
     return (r.rowCount ?? 0) > 0;
   }
@@ -214,6 +228,8 @@ export class CalendarService {
    * [CALENDAR_PROPOSAL:<id>] marker. Anti-dupe: if an identical (same user, same event JSON)
    * proposal was already saved in the last 10s — e.g. an agent re-emitting the tool call — return
    * that existing id instead of INSERTing a second row (avoids duplicate cards for one request).
+   * Параллельные вызовы друг друга SELECT-ом не видят — их сводит id: он вычислен из владельца,
+   * события и десятисекундки, и второй INSERT молча уступает.
    */
   async saveProposal(
     userId: string,
@@ -224,13 +240,14 @@ export class CalendarService {
   ): Promise<string> {
     const eventJson = JSON.stringify(event);
     const dupe = await this.pg.query(
-      `SELECT id FROM calendar_proposals WHERE user_id=$1 AND created_at > now() - interval '10 seconds' AND event = $2::jsonb LIMIT 1`,
-      [userId, eventJson],
+      `SELECT id FROM calendar_proposals WHERE user_id=$1 AND created_at > now() - interval '10 seconds' AND event = $2::jsonb AND kind = $3 LIMIT 1`,
+      [userId, eventJson, kind],
     );
     if (dupe.rows[0]) return dupe.rows[0].id;
-    const id = randomUUID();
+    const id = proposalId(userId, eventJson, kind);
     await this.pg.query(
-      `INSERT INTO calendar_proposals (id, user_id, event, connected, conflicts, kind) VALUES ($1,$2,$3::jsonb,$4,$5::jsonb,$6)`,
+      `INSERT INTO calendar_proposals (id, user_id, event, connected, conflicts, kind) VALUES ($1,$2,$3::jsonb,$4,$5::jsonb,$6)
+       ON CONFLICT (id) DO NOTHING`,
       [id, userId, eventJson, connected, JSON.stringify(conflicts), kind],
     );
     return id;
@@ -244,11 +261,15 @@ export class CalendarService {
     connected: boolean;
     conflicts: { title: string; at: string }[];
     kind: 'event' | 'task';
+    /** pending | accepted | dismissed — карточка показывает итог и после перезагрузки. */
+    status: string;
+    /** Пояс человека: в нём показывать моменты (пересечения). */
+    timezone: string;
     occurrenceCount: number;
     firstAt?: string;
     lastAt?: string;
   } | null> {
-    const r = await this.pg.query(`SELECT event, connected, conflicts, kind FROM calendar_proposals WHERE id = $1 AND user_id = $2`, [id, userId]);
+    const r = await this.pg.query(`SELECT event, connected, conflicts, kind, status FROM calendar_proposals WHERE id = $1 AND user_id = $2`, [id, userId]);
     const row = r.rows[0];
     if (!row) return null;
     const occ = expandOccurrences(row.event);
@@ -257,6 +278,8 @@ export class CalendarService {
       connected: row.connected,
       conflicts: row.conflicts,
       kind: row.kind,
+      status: row.status,
+      timezone: await this.tz(userId),
       occurrenceCount: occ.length,
       firstAt: occ[0],
       lastAt: occ[occ.length - 1],

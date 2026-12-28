@@ -1,8 +1,9 @@
-import { Controller, Get, Post, Delete, Body, Param, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Delete, Body, Param, ParseUUIDPipe, UseGuards } from '@nestjs/common';
 import { CalendarService } from './calendar.service';
 import { JwtGuard } from '../common/guards/jwt.guard';
 import { CurrentUser } from '../common/decorators/user.decorator';
 import { ProposedEvent } from './calendar.types';
+import { acceptProposal, dismissProposal, ProposalEdits } from './proposal-accept';
 
 @Controller('calendar') // global prefix 'webhook' → /webhook/calendar/*
 export class CalendarController {
@@ -112,5 +113,19 @@ export class CalendarController {
   async proposal(@CurrentUser() user: any, @Param('id') id: string) {
     const p = await this.calendar.getProposal(String(user.userId), id);
     return p ?? { error: 'not found' };
+  }
+
+  // «Добавить» и «Отклонить» на карточке предложения: статус меняется в базе, поэтому второй
+  // раз добавить нельзя ни с другой вкладки, ни после перезагрузки.
+  @Post('proposals/:id/accept')
+  @UseGuards(JwtGuard)
+  async acceptProposal(@CurrentUser() user: any, @Param('id', ParseUUIDPipe) id: string, @Body() body: ProposalEdits) {
+    return acceptProposal(this.calendar, String(user.userId), id, body);
+  }
+
+  @Post('proposals/:id/dismiss')
+  @UseGuards(JwtGuard)
+  async dismissProposal(@CurrentUser() user: any, @Param('id', ParseUUIDPipe) id: string) {
+    return dismissProposal(this.calendar, String(user.userId), id);
   }
 }
