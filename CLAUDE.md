@@ -522,6 +522,22 @@ ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now();
 - Упавший ход Telegram через релей не списывается вовсе (`runChannelTurn`: `tokens: 0` при любой причине сбоя) — частичного списания, как у веба (`partial-billing.ts`), нет
 - **До выката ветки** миграцию `src/chat/migrations/001_custom_chat_history_channel.sql` прогнать вручную на стенде и проде: при старте API её `ALTER` на горячей таблице с `lock_timeout 5s` может не взять блокировку, и API не поднимется. Команды — в плане `docs/superpowers/plans/2026-12-25-tg-bot-via-relay.md`, «К задаче 21»
 
+### Напоминания и карточки событий
+
+С 2026-12 принятое предложение ассистента ставит напоминание (спека `docs/superpowers/specs/2026-12-28-tg-bot-calendar-reminders-design.md`). О деле — в его срок, о встрече, которую храним сами (`linkeon_events`, календарь не подключён), — за 30 минут; о событии в подключённом календаре напоминает он сам. Пуш уходит всегда, личка Telegram и карточки «Добавить / Отклонить» в боте — по переключателю, выката не нужно:
+
+```sql
+-- off (или нет строки) — в Telegram ни карточек, ни напоминаний, propose_calendar_event боту закрыт; on — всем
+INSERT INTO tg_bot_settings (key, value) VALUES ('tg_calendar_mode', '"on"')
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now();
+```
+
+- Карточки в Telegram идут только ходами через релей (`relay_mode`); карточка из группы приходит владельцу в личку
+- Записать предложение можно одним путём — `acceptProposal` (`src/calendar/proposal-accept.ts`): веб, лаунчер и Telegram. Второй `acceptProposal` того же предложения ничего не пишет
+- Строки и сроки — `RemindersService` (`reminders`: `pending` → `sending` → `done`/`cancelled`), отправка — `ReminderDispatchService` раз в минуту. Исход неизвестен (таймаут, упал процесс) — второй раз не шлём; Telegram точно не принял — повтор через 1, 5 и 15 минут; опоздало больше чем на 12 часов — не шлём
+- Дело перед отправкой сверяется (`ReminderTargetService`): сделано — молчим, перенесли — ждём нового срока, удалили — напоминание снимаем
+- Отменить: ассистенту — `manage_routine` с `action=cancel_reminder` (отдельный инструмент потребовал бы выката релея), в Telegram у повтора — кнопка «Больше не напоминать»
+
 ### Модель ответов: общий рубильник (`src/common/services/global-llm-provider.service.ts`, спека `docs/superpowers/specs/2026-10-31-global-llm-switch-design.md`)
 - `GET/POST /webhook/admin/llm-provider` (админ) — `{provider: 'claude'|'qwen'|'kimi'}`; модель без ключа на сервере — 409 `no_key`. Каждое переключение — лог и сообщение в группу алертов; пока не Claude — напоминание раз в сутки в 10:01 МСК (cron `'0 1 10 * * *'`, `GlobalLlmReminderService`, со счётом за сутки) и плашка в админке
 - Хранится в `llm_settings` (`key = 'global_provider'`, `value = {"provider": …}`), кэш 15 с — действует без выката. Откат — переключить на Claude в админке или `UPDATE llm_settings SET value = '{"provider":"claude"}', updated_at = now() WHERE key = 'global_provider'`; откат кода — только после этого (строка переживает откат, и следующий выкат молча вернёт ту же модель)
