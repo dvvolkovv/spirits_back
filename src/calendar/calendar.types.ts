@@ -31,6 +31,9 @@ export interface StoredRecord {
   event: Pick<ProposedEvent, 'title' | 'recurrence' | 'dates'> & { datetime?: string };
 }
 
+/** Дело перед напоминанием. gone — закрыто или удалено целиком, closed — закрыт один день рутины. */
+export type TaskState = { state: 'open'; title: string; due?: Date } | { state: 'closed' } | { state: 'gone' };
+
 export interface Task {
   uid: string;
   title: string;

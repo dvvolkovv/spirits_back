@@ -9,13 +9,14 @@ import { LinkeonTasksService } from './linkeon-tasks.service';
 import { LinkeonEventsService } from './linkeon-events.service';
 import { RemindersService } from './reminders.service';
 import { ProposalCardsStore } from './proposal-cards.store';
+import { ReminderTargetService } from './reminder-target.service';
 import { DayFramingStore } from './day-framing.store';
 
 @Module({
   imports: [CommonModule, TalerIdModule, AccountDeletionModule],
   controllers: [CalendarController],
-  providers: [CalendarService, LinkeonTasksService, LinkeonEventsService, RemindersService, ProposalCardsStore, DayFramingStore, CalendarAccountDeletionAdapter],
-  exports: [CalendarService, LinkeonTasksService, RemindersService, ProposalCardsStore, DayFramingStore],
+  providers: [CalendarService, LinkeonTasksService, LinkeonEventsService, RemindersService, ReminderTargetService, ProposalCardsStore, DayFramingStore, CalendarAccountDeletionAdapter],
+  exports: [CalendarService, LinkeonTasksService, RemindersService, ReminderTargetService, ProposalCardsStore, DayFramingStore],
 })
 export class CalendarModule implements OnModuleInit {
   constructor(

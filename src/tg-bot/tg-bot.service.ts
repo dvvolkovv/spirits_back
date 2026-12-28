@@ -32,6 +32,7 @@ import { CostGrowthService } from '../cost-growth/cost-growth.service';
 import { InsightsCallbackService, shouldRouteToInsights } from '../insights/insights-callback.service';
 import { TgProductActionsService, shouldRouteToProductActions } from './tg-product-actions.service';
 import { TgCalendarCardsService, shouldRouteToCalendarCards } from './tg-calendar-cards.service';
+import { ReminderDispatchService, shouldRouteToReminders } from './reminder-dispatch.service';
 import { RelaySessionBusyError } from '../chat/chat.service';
 import { TgRelayTurnOutput, TgRelayTurnService, TgWebBusyError } from './tg-relay-turn.service';
 import { RelayReplyParts, relayHistoryText, splitRelayReply } from './tg-relay-reply';
@@ -398,6 +399,7 @@ export class TgBotService implements OnModuleInit {
     // Карточки событий календаря (спека 2026-12-28-tg-bot-calendar-reminders).
     // Последним и @Optional — как выше; сторож там же, где у relayTurn.
     @Optional() private readonly calendarCards?: TgCalendarCardsService,
+    @Optional() private readonly reminderDispatch?: ReminderDispatchService,
   ) {}
 
   async onModuleInit() {
@@ -682,9 +684,10 @@ export class TgBotService implements OnModuleInit {
       return;
     }
 
-    // Кнопки карточки события — так же до проверки привязки: владельца сверяет обработчик.
-    if (shouldRouteToCalendarCards(data)) {
-      if (this.calendarCards) await this.calendarCards.handleCallback(cb);
+    // Кнопки карточки события и напоминания — так же до проверки привязки: владельца сверяет обработчик.
+    if (shouldRouteToCalendarCards(data) || shouldRouteToReminders(data)) {
+      const handler = shouldRouteToReminders(data) ? this.reminderDispatch : this.calendarCards;
+      if (handler) await handler.handleCallback(cb);
       else await this.grammy.answerCallbackQuery(cb.id, {}).catch(() => undefined);
       return;
     }

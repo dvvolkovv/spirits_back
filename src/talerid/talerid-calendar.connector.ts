@@ -3,7 +3,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { TalerIdOauthService } from './talerid-oauth.service';
 import { expandOccurrences, Recurrence } from '../calendar/recurrence';
-import { CalEvent, EVENT_REMINDER_MIN, ProposedEvent, Task } from '../calendar/calendar.types';
+import { CalEvent, EVENT_REMINDER_MIN, ProposedEvent, Task, TaskState } from '../calendar/calendar.types';
 import { detectMeetingUrl, pickMeetingUrl, normDetail } from '../calendar/meeting-url';
 import { DEFAULT_TZ, instantToLocal, localDay, localToInstant, offsetIso } from '../common/timezone';
 
@@ -395,6 +395,30 @@ export class TalerIdCalendarConnector {
         + (kept ? ` — отдаём последний удачный ответ от ${kept.at.toISOString()}` : ' — подпорки нет'));
       throw new SourceUnavailable('TalerID', e, kept);
     }
+  }
+
+  /**
+   * Что с делом сейчас; day — день рутины (дата UTC, как её считает Taler ID). null — узнать не
+   * удалось: «не ответил» нельзя принять за «удалено», иначе напоминание пропало бы.
+   */
+  async taskState(userId: string, id: string, day?: string): Promise<TaskState | null> {
+    const from = day ?? new Date().toISOString().slice(0, 10);
+    const to = new Date(Date.parse(`${from}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+    let rows: any;
+    try {
+      const raw = await this.callTool(userId, 'list_tasks', { from, to, includeDone: true });
+      rows = Array.isArray(raw) ? raw : raw?.tasks;
+    } catch (e: any) {
+      this.logger.warn(`talerid taskState ${id} для ${userId}: ${e?.message}`);
+      return null;
+    }
+    if (!Array.isArray(rows)) return null;
+    const t = rows.find((x: any) => x?.uid === id);
+    if (!t || t.status === 'done' || t.status === 'dropped') return { state: 'gone' };
+    const occ = day ? t.occurrences?.find((o: any) => o?.occurrenceDate === day) : undefined;
+    if (occ?.status && occ.status !== 'pending') return { state: 'closed' };
+    const due = t.recurrence ? occ?.dueOverride : t.due;
+    return { state: 'open', title: String(t.title ?? ''), ...(due ? { due: new Date(due) } : {}) };
   }
 
   async setTaskStatus(userId: string, id: string, status: 'done' | 'pending' | 'dropped', occurrenceDate?: string): Promise<{ ok: boolean }> {
