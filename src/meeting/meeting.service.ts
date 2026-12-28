@@ -9,7 +9,7 @@ import { TalerIdRoomClient } from './talerid-room.client';
 import { AttendeeClient, bridgeConfigured } from './attendee.client';
 import { IntegrationFlagsService } from '../integrations/integration-flags.service';
 import { assistantSignature } from './assistant-signature';
-import { MeetingProvider, zoomMeetingNumber } from './meeting-link';
+import { bridgeJoinUrl, MeetingProvider, zoomMeetingNumber } from './meeting-link';
 import { alertMeetingFailure } from './meeting-alert';
 import { ZoomOauthService } from '../zoom/zoom-oauth.service';
 
@@ -220,7 +220,10 @@ export class MeetingService {
       throw new ConflictException({ message: 'meeting bot is not configured', reason: 'meet_unavailable' });
     }
 
-    if ((isZoom || isTeams || isTelemost) && !url) {
+    // Адрес для браузера моста — только проверенный и собранный нами (см.
+    // bridgeJoinUrl). У Meet проверяем код: из него адрес соберёт attachBot.
+    const joinUrl = isBridged ? bridgeJoinUrl(provider, isMeet ? `https://meet.google.com/${code}` : url || '') : null;
+    if (isBridged && !joinUrl) {
       // Без адреса входить некуда: из короткого кода ссылку не собрать. У
       // Zoom в ней хост аккаунта и хеш пароля, у Teams — пароль встречи, а у
       // корпоративных ссылок и вовсе весь опознаватель целиком. Отказ ДО
@@ -228,7 +231,9 @@ export class MeetingService {
       // выше.
       throw new ConflictException({
         message: 'join url is required',
-        reason: isZoom ? 'zoom_url_required' : isTelemost ? 'telemost_url_required' : 'teams_url_required',
+        reason: isMeet
+          ? 'meet_url_required'
+          : isZoom ? 'zoom_url_required' : isTelemost ? 'telemost_url_required' : 'teams_url_required',
       });
     }
 
@@ -303,7 +308,7 @@ export class MeetingService {
        // Адрес храним отдельной колонкой, а не поверх external_room: там у
        // всех остальных провайдеров лежит короткий код, и колонка с двумя
        // смыслами однажды была бы прочитана не тем способом.
-       isZoom || isTeams || isTelemost ? url : null],
+       isZoom || isTeams || isTelemost ? joinUrl : null],
     );
 
     try {
@@ -438,9 +443,17 @@ export class MeetingService {
       // Адрес входа: у Zoom он лежит в базе целиком, у Meet собирается из
       // кода. `external_url` — единственный признак, по которому здесь
       // отличается площадка, и он же страхует от рассинхрона с provider.
-      const meetingUrl = call.external_url
-        ? String(call.external_url)
-        : `https://meet.google.com/${call.external_room}`;
+      //
+      // Вторая проверка, после join(): в базе есть строки старше неё.
+      const meetingUrl = bridgeJoinUrl(
+        call.external_url ? call.provider : PROVIDER_MEET,
+        call.external_url ? String(call.external_url) : `https://meet.google.com/${call.external_room}`,
+      );
+      if (!meetingUrl) {
+        this.logger.error(`[attachBot] call=${callId} адрес встречи не прошёл проверку, provider=${call.provider}`);
+        await this.calls.fail(callId, 'meeting url is not allowed');
+        return { status: 'failed' };
+      }
       // Токен входа для Zoom — от имени того, кто позвал ассистента.
       //
       // Без него ассистент заперт во встречах нашего же аккаунта (правило Zoom

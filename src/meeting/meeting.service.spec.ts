@@ -741,6 +741,31 @@ describe('MeetingService', () => {
     });
   });
 
+  describe('адрес встречи проверяет сервер', () => {
+    const FAKE = 'data:text/html,<script>1</script>#https://telemost.yandex.ru/j/00000000000001';
+
+    it.each([
+      ['telemost', '00000000000001', FAKE, 'telemost_url_required'],
+      ['zoom', '71077562785', 'https://example.com/?x=https://us04web.zoom.us/j/71077562785', 'zoom_url_required'],
+      ['teams', '0000000000001', 'http://127.0.0.1/#https://teams.live.com/meet/0000000000001', 'teams_url_required'],
+      ['meet', 'linkredirect?dest=https://example.com', undefined, 'meet_url_required'],
+    ])('%s: подложный адрес — отказ ДО создания записи', async (provider, code, url, reason) => {
+      withAgent();
+      await expect(svc.join('u1', 7, code, provider as any, url as any)).rejects.toMatchObject({
+        response: expect.objectContaining({ reason }),
+      });
+      expect(pg.query.mock.calls.find(([sql]: any) => /INSERT INTO voice_calls/.test(sql))).toBeUndefined();
+      expect(livekit.dispatchAgent).not.toHaveBeenCalled();
+    });
+
+    it('attachBot: подложный адрес из базы боту не отдаёт и закрывает вход', async () => {
+      withAgent();
+      calls.load.mockResolvedValue({ id: 'c1', agent_id: 7, user_id: 'u1', provider: 'telemost', external_room: '1', external_url: FAKE });
+      await expect(svc.attachBot('c1', 'wss://my.linkeon.io/attendee/8141?callId=c1')).resolves.toEqual({ status: 'failed' });
+      expect(attendee.createBot).not.toHaveBeenCalled();
+    });
+  });
+
   describe('attachBot', () => {
     // Порт под звук свой у каждого задания, и знает его только воркер (см.
     // AttendeeAudioHub). Бот поэтому создаётся не в join(), а здесь — когда

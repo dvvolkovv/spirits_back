@@ -276,6 +276,29 @@ export function parseMeetingLink(text: string): ParsedMeetingLink | null {
 }
 
 /**
+ * Адрес, который можно отдать браузеру моста, или null.
+ *
+ * parseMeetingLink ищет ссылку В ТЕКСТЕ, и для разбора сообщений это верно. А
+ * адрес для бота приходит полем запроса, и «внутри где-то есть ссылка на
+ * площадку» — не проверка. Поэтому сверяем схему и хост самого адреса и отдаём
+ * каноническую форму, собранную нами, а не то, что прислали.
+ */
+export function bridgeJoinUrl(provider: MeetingProvider, raw: string): string | null {
+  const parsed = parseMeetingLink(raw);
+  if (!parsed || parsed.provider !== provider) return null;
+  const canonical = provider === 'meet' ? `https://meet.google.com/${parsed.code}` : parsed.url;
+  if (!canonical) return null;
+  try {
+    const given = new URL(raw);
+    if (given.protocol !== 'https:' && given.protocol !== 'http:') return null;
+    if (given.hostname !== new URL(canonical).hostname) return null;
+  } catch {
+    return null;
+  }
+  return canonical;
+}
+
+/**
  * Номер встречи Zoom из ссылки.
  *
  * Нужен для токена On-Behalf-Of: Zoom выдаёт его на конкретную встречу
