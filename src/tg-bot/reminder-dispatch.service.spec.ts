@@ -13,7 +13,7 @@ describe('ReminderDispatchService', () => {
   const api = (error_code: number, parameters: any = {}) =>
     new GrammyError('x', { ok: false, error_code, description: 'x', parameters } as any, 'sendMessage', {});
 
-  function make(o: { rows?: any[]; state?: any; mode?: 'on' | 'off'; owner?: number | null; send?: any; pushed?: any } = {}) {
+  function make(o: { rows?: any[]; state?: any; mode?: 'on' | 'off'; owner?: number | null; cfg?: any; send?: any; pushed?: any } = {}) {
     let batch: any[] | null = o.rows ?? [row()];
     const reminders = {
       releaseStuck: jest.fn(async () => 0),
@@ -34,9 +34,11 @@ describe('ReminderDispatchService', () => {
     const identity = { getIdentityByLinkeonId: jest.fn(async () => (o.owner === null ? null : { tgUserId: o.owner ?? 5 })) };
     const settings = { calendarMode: jest.fn(async () => o.mode ?? 'on') };
     const pg = { query: jest.fn(async () => ({ rows: [{ language: 'ru' }] })) };
-    const svc = new ReminderDispatchService(reminders as any, target as any, push as any, grammy as any, identity as any, settings as any, pg as any);
+    const configs = { getActiveByTgChatId: jest.fn(async () => (o.cfg === undefined ? { id: 'cfg-p', owner_user_id: 'u' } : o.cfg)) };
+    const relayTurn = { recordReminder: jest.fn(async (..._a: any[]) => {}) };
+    const svc = new ReminderDispatchService(reminders as any, target as any, push as any, grammy as any, identity as any, settings as any, pg as any, configs as any, relayTurn as any);
     (svc as any).logger = { warn: jest.fn(), log: jest.fn(), error: jest.fn() };
-    return { svc, reminders, target, push, grammy, settings };
+    return { svc, reminders, target, push, grammy, settings, configs, relayTurn };
   }
   const buttons = (call: any[]) => call[call.length - 1]?.reply_markup?.inline_keyboard?.flat().map((b: any) => b.callback_data) ?? [];
   beforeEach(() => { jest.useFakeTimers({ now: NOW }); });
@@ -89,6 +91,26 @@ describe('ReminderDispatchService', () => {
       await first;
       await m.svc.tick();
       expect(m.reminders.releaseStuck).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('память о напоминании', () => {
+    it('ушло в личку — записано в разговор; сбой записи второго сообщения не даёт', async () => {
+      const m = make();
+      m.relayTurn.recordReminder.mockRejectedValue(new Error('нет связи'));
+      await m.svc.tick();
+      expect(m.configs.getActiveByTgChatId).toHaveBeenCalledWith(5);
+      expect(m.relayTurn.recordReminder).toHaveBeenCalledWith(expect.objectContaining({ id: 'cfg-p' }), '⏰ Позвонить');
+      expect(m.reminders.advance).toHaveBeenCalledTimes(1);
+      expect(m.reminders.retry).not.toHaveBeenCalled();
+    });
+
+    it('не дошло, лички нет или она чужая — не пишем', async () => {
+      for (const o of [{ send: api(403) }, { cfg: null }, { cfg: { id: 'x', owner_user_id: 'другой' } }]) {
+        const m = make(o);
+        await m.svc.tick();
+        expect(m.relayTurn.recordReminder).not.toHaveBeenCalled();
+      }
     });
   });
 

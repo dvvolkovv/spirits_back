@@ -203,4 +203,19 @@ maybe('RemindersService против живого Postgres', () => {
       expect(await svc.get('x')).toBeNull();
     });
   });
+
+  it('hasChannel: пуш или включённый Telegram; узнать не удалось — считаем, что есть', async () => {
+    expect(await svc.hasChannel('u')).toBe(true); // таблиц нет
+    await pool.query(`CREATE TABLE push_subscriptions (user_id text)`);
+    await pool.query(`CREATE TABLE tg_user_identities (linkeon_user_id text)`);
+    await pool.query(`CREATE TABLE tg_bot_settings (key text PRIMARY KEY, value jsonb)`);
+    expect(await svc.hasChannel('u')).toBe(false);
+    await pool.query(`INSERT INTO tg_user_identities VALUES ('u')`);
+    expect(await svc.hasChannel('u')).toBe(false); // привязан, но напоминания в Telegram выключены
+    await pool.query(`INSERT INTO tg_bot_settings VALUES ('tg_calendar_mode', '"on"')`);
+    expect(await svc.hasChannel('u')).toBe(true);
+    expect(await svc.hasChannel('v')).toBe(false);
+    await pool.query(`INSERT INTO push_subscriptions VALUES ('v')`);
+    expect(await svc.hasChannel('v')).toBe(true);
+  });
 });

@@ -10,6 +10,7 @@ describe('инструменты календаря: пояс человека',
       getStatus: jest.fn(async () => ({ connected: false })),
       findConflicts: jest.fn(async () => []),
       saveProposal: jest.fn(async () => 'p1'),
+      canRemind: jest.fn(async () => true),
       listEventsLocalRange: jest.fn(async () => o.events ?? []),
     };
     const routines = {

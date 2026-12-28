@@ -1,5 +1,5 @@
 import {
-  GROUP_MISSED_HEADING, TELEGRAM_GUEST_NOTE, TELEGRAM_PRIVATE_NOTE, buildGroupSystemPrompt, buildGroupTurnMessage, groupRelaySessionKey,
+  GROUP_MISSED_HEADING, TELEGRAM_GROUP_CALENDAR_NOTE, TELEGRAM_GUEST_NOTE, buildGroupSystemPrompt, buildGroupTurnMessage, groupRelaySessionKey, telegramPrivateNote,
 } from './tg-relay-prompt';
 
 describe('промпт хода Telegram через релей', () => {
@@ -125,10 +125,27 @@ describe('промпт хода Telegram через релей', () => {
     expect(groupRelaySessionKey('cfg-1', '-2002', '12', 'ru', false)).not.toBe(groupRelaySessionKey('cfg-1', '-1001', '12', 'ru', false));
   });
 
-  it('заметка лички: канал, простой текст, файлы сами, этап 2 — в вебе', () => {
-    expect(TELEGRAM_PRIVATE_NOTE).toMatch(/Telegram/);
-    expect(TELEGRAM_PRIVATE_NOTE).toMatch(/тот же разговор/);
-    expect(TELEGRAM_PRIVATE_NOTE).toMatch(/простым текстом/);
-    expect(TELEGRAM_PRIVATE_NOTE).toMatch(/календар/i);
+  it('заметка лички: канал, простой текст, файлы сами; чего нет — в вебе', () => {
+    for (const calendar of [false, true]) {
+      const note = telegramPrivateNote(calendar);
+      expect(note).toMatch(/Telegram/);
+      expect(note).toMatch(/тот же разговор/);
+      expect(note).toMatch(/простым текстом/);
+      expect(note).toMatch(/Регулярные сообщения.*в веб-чате|Календарь и регулярные сообщения.*в веб-чате/);
+    }
+    expect(telegramPrivateNote(false)).not.toContain('propose_calendar_event');
+    expect(telegramPrivateNote(true)).toContain('propose_calendar_event');
+    expect(telegramPrivateNote(true)).not.toMatch(/Календарь и регулярные сообщения/);
+  });
+
+  it('группа: строка о календаре и местное время — в служебном блоке, до реплик людей', () => {
+    const base = { ownerFirstName: 'Д', nowIso: 'x', profile: '', tail: 't', personal: true };
+    const m = buildGroupTurnMessage({ ...base, calendar: true, localTime: 'МЕСТНОЕ ВРЕМЯ' });
+    for (const part of [TELEGRAM_GROUP_CALENDAR_NOTE, 'МЕСТНОЕ ВРЕМЯ']) {
+      expect(m.indexOf(part)).toBeGreaterThan(-1);
+      expect(m.indexOf(part)).toBeLessThan(m.indexOf('Новые сообщения в группе'));
+    }
+    expect(TELEGRAM_GROUP_CALENDAR_NOTE).toMatch(/в личку/);
+    expect(buildGroupTurnMessage({ ...base, calendar: false, localTime: '' })).toBe(buildGroupTurnMessage(base));
   });
 });

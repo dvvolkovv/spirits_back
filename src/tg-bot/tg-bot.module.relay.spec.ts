@@ -56,6 +56,7 @@ describe('модуль бота: ход через релей подключён
     const relayTurn = find(container, TgBotService).relayTurn;
     expect(relayTurn).toBeInstanceOf(TgRelayTurnService);
     expect(relayTurn.settings).toBeInstanceOf(TgRelaySettings);
+    expect(relayTurn.timezones).toBeInstanceOf(require('../common/services/timezone.service').TimezoneService);
   });
 
   it('ход идёт через тот же ChatService, что у ChatModule (общий учёт ходов с вебом)', () => {
@@ -84,6 +85,7 @@ describe('модуль бота: ход через релей подключён
     expect(d).toBe(find(container, ReminderDispatchService));
     expect(d.target).toBeInstanceOf(ReminderTargetService);
     expect(d.push).toBeInstanceOf(PushService);
+    expect(d.relayTurn).toBe(find(container, TgBotService).relayTurn);
     // Расписание: без него сервис собран, но напоминаний не шлёт никто.
     expect(Reflect.getMetadata('SCHEDULE_CRON_OPTIONS', ReminderDispatchService.prototype.tick)).toMatchObject({ cronTime: expect.any(String) });
   });

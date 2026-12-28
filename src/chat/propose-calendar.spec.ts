@@ -2,11 +2,11 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import { ChatToolsService } from './chat-tools';
 
-function svc(status: any, conflicts: any[], findConflictsFn?: jest.Mock) {
+function svc(status: any, conflicts: any[], findConflictsFn?: jest.Mock, channel = true) {
   const getStatusFn = jest.fn(async () => status);
   const findConflictsImpl = findConflictsFn || jest.fn(async () => conflicts);
   const saveProposalFn = jest.fn(async () => 'test-id');
-  const calendar = { getStatus: getStatusFn, findConflicts: findConflictsImpl, saveProposal: saveProposalFn } as any;
+  const calendar = { getStatus: getStatusFn, findConflicts: findConflictsImpl, saveProposal: saveProposalFn, canRemind: jest.fn(async () => channel) } as any;
   // остальные зависимости не нужны для этой ветки — передать заглушки
   return { svc: new ChatToolsService({} as any, {} as any, {} as any, {} as any, calendar, {} as any), findConflictsFn: findConflictsImpl, saveProposalFn };
 }
@@ -67,6 +67,26 @@ describe('propose_calendar_event tool', () => {
     const { svc: service } = svc({ connected: true }, []);
     const r: any = await service.executeTool('u1', 'propose_calendar_event', { title: 'Синк', datetime: '2026-07-20T15:00:00' }, { turn: null, channel: 'web' });
     expect(r).not.toHaveProperty('note');
+  });
+});
+
+describe('напомнить некуда — ассистент говорит сразу', () => {
+  const at = '2026-07-20T15:00:00';
+  const call = (status: any, input: any, channel: boolean) =>
+    svc(status, [], undefined, channel).svc.executeTool('u1', 'propose_calendar_event', { title: 'X', ...input }) as Promise<any>;
+
+  it('дело со временем и встреча без календаря', async () => {
+    for (const input of [{ kind: 'task', datetime: at }, { datetime: at }]) {
+      const r = await call({ connected: false }, input, false);
+      expect(r).toMatchObject({ ok: true, no_channel: true });
+      expect(r.note).toMatch(/не обещай напомнить/i);
+    }
+  });
+
+  it('есть куда, дело без времени или напомнит сам календарь — молчим', async () => {
+    expect(await call({ connected: false }, { kind: 'task', datetime: at }, true)).not.toHaveProperty('no_channel');
+    expect(await call({ connected: false }, { kind: 'task' }, false)).not.toHaveProperty('no_channel');
+    expect(await call({ connected: true }, { datetime: at }, false)).not.toHaveProperty('no_channel');
   });
 });
 

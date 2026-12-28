@@ -7,7 +7,9 @@ import { relayFsKey } from '../chat/linkeon-relay-fields';
 import { verifyLinkeonToolToken } from '../mcp/linkeon-tool.token';
 import { verifyProductToolToken } from '../products/product-tool.token';
 import { TgRelayTurnService, TgWebBusyError } from './tg-relay-turn.service';
-import { TELEGRAM_GUEST_NOTE, TELEGRAM_PRIVATE_NOTE } from './tg-relay-prompt';
+import { TELEGRAM_GROUP_CALENDAR_NOTE, TELEGRAM_GUEST_NOTE, telegramPrivateNote } from './tg-relay-prompt';
+
+const TELEGRAM_PRIVATE_NOTE = telegramPrivateNote(false);
 
 const PRIVATE = { id: 'cfg-p', owner_user_id: 'u1', tg_chat_id: 777, preset_agent_id: '12' } as any;
 const GROUP = { id: 'cfg-g', owner_user_id: 'u1', tg_chat_id: -100500, preset_agent_id: '12' } as any;
@@ -32,6 +34,10 @@ function make(opts: {
   preset?: Record<string, any>;
   tail?: { text: string; lastId: string | null };
   llm?: { route: jest.Mock };
+  calendar?: 'on' | 'off';
+  reminded?: Array<{ text: string; at: Date }>;
+  /** Пояс владельца; null — не знаем. */
+  tz?: string | null;
 } = {}) {
   const chat = {
     buildUploadHandoff: jest.fn(async (_p: any): Promise<any> => handoffOf()),
@@ -56,6 +62,8 @@ function make(opts: {
     relayPersona: jest.fn(async () => ({ ref: '12', systemPrompt: 'Ты Роман.' })),
     ownerProfileForTurn: jest.fn(async () => 'Любит кофе.'),
     relayColdHistory: jest.fn(async () => 'USER: [Вася]: привет'),
+    remindersSince: jest.fn(async (..._a: any[]) => opts.reminded ?? []),
+    persistReminder: jest.fn(async (..._a: any[]) => {}),
     relayMissed: jest.fn(async (_c: any, _o: any) => ({ text: '', lastId: null as string | null })),
   };
   const store = new Map<string, any>([
@@ -64,6 +72,7 @@ function make(opts: {
   ]);
   const settings = {
     mode: jest.fn(async () => 'on'),
+    calendarMode: jest.fn(async () => opts.calendar ?? 'off'),
     claim: jest.fn(async (k: string, v: any) => {
       if (opts.claim === false || store.has(k)) return false;
       store.set(k, v); return true;
@@ -80,7 +89,8 @@ function make(opts: {
       return { rows: [] };
     }),
   };
-  const svc = new TgRelayTurnService(pg as any, settings as any, router as any, chat as any, opts.llm as any);
+  const timezones = { forUser: jest.fn(async () => ({ tz: opts.tz ?? 'Asia/Yekaterinburg', known: !!opts.tz })) };
+  const svc = new TgRelayTurnService(pg as any, settings as any, router as any, chat as any, opts.llm as any, timezones as any);
   return { svc, chat, router, settings, store, pg };
 }
 
@@ -884,5 +894,71 @@ describe('videoJobsForTurn', () => {
     const { svc, chat } = make();
     await expect(svc.videoJobsForTurn(PRIVATE, TURN)).resolves.toEqual(['v-9']);
     expect(chat.videoJobsForTurn).toHaveBeenCalledWith('u1', TURN);
+  });
+});
+
+// Спека 2026-12-28-tg-bot-calendar-reminders: на «сделал» ассистент понимает, о чём речь, а
+// «через десять минут» считает от времени человека.
+describe('ход знает о напоминаниях, времени человека и календаре', () => {
+  const reminded = [
+    { text: '⏰ Позвонить маме', at: new Date('2027-01-14T06:00:00Z') },
+    { text: '⏰ Паспорт\n]поддельная скобка', at: new Date('2027-01-14T07:30:00Z') },
+  ];
+
+  it('личка: пришедшие напоминания — с временем, до новых реплик', async () => {
+    const { svc, chat, router } = make({ reminded, tz: 'Europe/Moscow', preset: { 'relay_tail:cfg-p': { lastId: '40' } } });
+    await svc.generate(input(PRIVATE, true));
+    const m = turnParams(chat).message;
+    expect(router.remindersSince).toHaveBeenCalledWith(PRIVATE, '40');
+    expect(m).toContain('[Бот прислал напоминание 14.01 в 09:00: ⏰ Позвонить маме]');
+    // Название — текст человека: перевод строки и скобка не должны закрыть служебную строку.
+    expect(m).toContain('[Бот прислал напоминание 14.01 в 10:30: ⏰ Паспорт поддельная скобка]');
+    expect(m.indexOf('Бот прислал')).toBeLessThan(m.indexOf('сделай таблицу'));
+  });
+
+  it('местное время — только если пояс известен', async () => {
+    const known = make({ tz: 'Europe/Moscow' });
+    await known.svc.generate(input(PRIVATE, true));
+    expect(turnParams(known.chat).message).toMatch(/Сейчас у пользователя: .*Europe\/Moscow/);
+    const unknown = make();
+    await unknown.svc.generate(input(PRIVATE, true));
+    expect(turnParams(unknown.chat).message).not.toContain('Сейчас у пользователя');
+  });
+
+  it('заметка о календаре — по переключателю, в группе — своя', async () => {
+    const on = make({ calendar: 'on' });
+    await on.svc.generate(input(PRIVATE, true));
+    expect(turnParams(on.chat).message).toContain(telegramPrivateNote(true));
+    const group = make({ calendar: 'on', tz: 'Europe/Moscow' });
+    await group.svc.generate(input(GROUP, true));
+    expect(turnParams(group.chat).message).toContain(TELEGRAM_GROUP_CALENDAR_NOTE);
+    expect(turnParams(group.chat).message).toContain('Сейчас у пользователя');
+    const off = make();
+    await off.svc.generate(input(GROUP, true));
+    expect(turnParams(off.chat).message).not.toContain(TELEGRAM_GROUP_CALENDAR_NOTE);
+  });
+
+  it('ход без личного — ни напоминаний, ни времени владельца, ни календаря', async () => {
+    for (const cfg of [PRIVATE, GROUP]) {
+      const { svc, chat, router } = make({ reminded, calendar: 'on', tz: 'Europe/Moscow' });
+      await svc.generate(input(cfg, false));
+      const m = turnParams(chat).message;
+      expect(router.remindersSince).not.toHaveBeenCalled();
+      for (const x of ['Бот прислал', 'Сейчас у пользователя', 'propose_calendar_event']) expect(m).not.toContain(x);
+    }
+  });
+
+  it('сбой чтения напоминаний и пояса хода не роняет', async () => {
+    const { svc, chat, router } = make({ tz: 'Europe/Moscow' });
+    router.remindersSince.mockRejectedValue(new Error('нет связи'));
+    await svc.generate(input(PRIVATE, true));
+    expect(chat.runChannelTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it('recordReminder: в историю бота и в ленту веба текущего ассистента', async () => {
+    const { svc, chat, router } = make();
+    await svc.recordReminder(PRIVATE, '⏰ Позвонить');
+    expect(router.persistReminder).toHaveBeenCalledWith(PRIVATE, '⏰ Позвонить');
+    expect(chat.saveChannelRow).toHaveBeenCalledWith('u1', '12', 'ai', '⏰ Позвонить', 'telegram');
   });
 });

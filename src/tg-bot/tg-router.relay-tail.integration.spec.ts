@@ -85,6 +85,32 @@ maybe('хвост хода через релей против живого Postg
     await say('user', 'Чужой', 'реплика другого конфига', OTHER);
   });
 
+  describe('напоминания бота', () => {
+    const texts = async (after: string | null) => (await router().remindersSince(cfg, after)).map((x) => x.text);
+
+    it('после отметки — видны ходу, но хвостом не считаются; сбойные строки — не они', async () => {
+      await router().persistReminder(cfg, '⏰ Позвонить');
+      await say('system', null, 'ход упал: сеть');
+      expect(await texts(c)).toEqual(['⏰ Позвонить']);
+      expect((await router().remindersSince(cfg, c))[0].at).toBeInstanceOf(Date);
+      await expect(router().pendingTail(cfg, { names: false, afterId: c })).resolves.toEqual({ text: '', lastId: null });
+    });
+
+    it('без отметки — после последнего ответа бота; граница хвоста от напоминания не сдвигается', async () => {
+      await router().persistReminder(cfg, '⏰ Позвонить');
+      expect(await texts(null)).toEqual(['⏰ Позвонить']);
+      await expect(router().pendingTail(cfg, { names: false })).resolves.toEqual({ text: 'спасибо', lastId: c });
+    });
+
+    it('уже поданное (до отметки) и чужой конфиг не повторяются; не больше пяти последних, по порядку', async () => {
+      await router().persistReminder(cfg, 'старое');
+      const mark = await say('user', 'Петя', 'ок');
+      await say('system', null, 'напоминание: чужое', OTHER);
+      for (let n = 1; n <= 7; n++) await router().persistReminder(cfg, `№${n}`);
+      expect(await texts(mark)).toEqual(['№3', '№4', '№5', '№6', '№7']);
+    });
+  });
+
   describe('pendingTail', () => {
     it('с отметкой: реплика «во время хода» попадает в хвост, lastId — самой новой', async () => {
       await expect(router().pendingTail(cfg, { names: true, afterId: a })).resolves.toEqual({
