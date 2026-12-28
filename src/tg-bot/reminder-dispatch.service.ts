@@ -7,10 +7,12 @@ import { PgService } from '../common/services/pg.service';
 import { instantToLocal } from '../common/timezone';
 import { PushService } from '../push/push.service';
 import { reminderText } from './tg-calendar-text';
+import { TgConfigService } from './tg-config.service';
 import { TgGrammyClient } from './tg-grammy.client';
 import { ownerTgLanguage, tgText } from './tg-i18n';
 import { TgIdentityService } from './tg-identity.service';
 import { TgRelaySettings } from './tg-relay-settings';
+import { TgRelayTurnService } from './tg-relay-turn.service';
 import { retryAfterMs, tgSendOutcome } from './tg-send-outcome';
 
 const MIN = 60_000;
@@ -45,6 +47,8 @@ export class ReminderDispatchService {
     private readonly identity: TgIdentityService,
     private readonly settings: TgRelaySettings,
     private readonly pg: PgService,
+    private readonly configs: TgConfigService,
+    private readonly relayTurn: TgRelayTurnService,
   ) {}
 
   @Cron('1 * * * * *')
@@ -85,16 +89,25 @@ export class ReminderDispatchService {
     const pushed = r.attempts === 1 && (await this.sendPush(r, lang, text));
     const owner = (await this.settings.calendarMode()) === 'on' ? await this.identity.getIdentityByLinkeonId(r.userId) : null;
     if (!owner) return this.reminders.advance(r, { now, sent: pushed });
+    let sent: any;
     try {
-      const sent: any = await this.withTimeout(this.grammy.sendMessage(owner.tgUserId, text, this.keyboard(lang, r, r.occurrence.slice(0, 10))));
-      await this.reminders.advance(r, { now, sent: true, chatId: owner.tgUserId, messageId: sent?.message_id });
+      sent = await this.withTimeout(this.grammy.sendMessage(owner.tgUserId, text, this.keyboard(lang, r, r.occurrence.slice(0, 10))));
     } catch (e: any) {
       const outcome = tgSendOutcome(e);
       const wait = RETRY_AFTER[r.attempts - 1];
       this.logger.warn(`напоминание ${r.id} в Telegram: ${outcome}, попытка ${r.attempts}: ${e?.message}`);
       if (outcome === 'not_sent' && wait) return this.reminders.retry(r, new Date(now.getTime() + Math.max(wait, retryAfterMs(e))));
-      await this.reminders.advance(r, { now, sent: pushed });
+      return this.reminders.advance(r, { now, sent: pushed });
     }
+    await this.reminders.advance(r, { now, sent: true, chatId: owner.tgUserId, messageId: sent?.message_id });
+    await this.remember(r, owner.tgUserId, text)
+      .catch((e: any) => this.logger.warn(`напоминание ${r.id} не записано в разговор: ${e?.message}`));
+  }
+
+  /** Чтобы на «сделал» ассистент понял, о чём речь. */
+  private async remember(r: Reminder, chatId: number, text: string): Promise<void> {
+    const cfg = await this.configs.getActiveByTgChatId(chatId);
+    if (cfg?.owner_user_id === r.userId) await this.relayTurn.recordReminder(cfg, text);
   }
 
   private async sendPush(r: Reminder, lang: string, body: string): Promise<boolean> {

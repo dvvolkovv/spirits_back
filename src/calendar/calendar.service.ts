@@ -288,6 +288,11 @@ export class CalendarService {
     return id;
   }
 
+  /** Дойдёт ли напоминание до человека (RemindersService.hasChannel). */
+  async canRemind(userId: string): Promise<boolean> {
+    return this.reminders ? this.reminders.hasChannel(userId) : true;
+  }
+
   async getProposal(
     userId: string,
     id: string,

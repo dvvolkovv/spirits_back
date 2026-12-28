@@ -1,6 +1,7 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { relayAuthHeaders } from './relay-auth';
+import { userTimeBlock } from '../common/timezone';
 import { PgService } from '../common/services/pg.service';
 import { Neo4jService } from '../neo4j/neo4j.service';
 import { ChatToolsService } from './chat-tools';
@@ -2304,16 +2305,7 @@ ${LanguageService.buildDirective(userLanguage)}`;
     // прислал или прислал мусор: показать заведомо чужое время хуже, чем никакое.
     if (clientTz && /^[A-Za-z]+\/[A-Za-z0-9_+\-\/]+$/.test(clientTz)) {
       try {
-        const now = new Date();
-        const local = new Intl.DateTimeFormat('ru-RU', {
-          timeZone: clientTz,
-          dateStyle: 'full',
-          timeStyle: 'short',
-        }).format(now);
-        contextPrefix +=
-          `--- Время пользователя ---\n` +
-          `Сейчас у пользователя: ${local} (часовой пояс ${clientTz}).\n` +
-          `Считай «сегодня», «завтра», сроки и дедлайны от ЭТОГО времени, а не от своего системного.\n\n`;
+        contextPrefix += `${userTimeBlock(clientTz)}\n\n`;
       } catch (e: any) {
         // Незнакомый Intl пояс — не повод ронять ход.
         this.logger.warn(`не удалось отформатировать время для пояса ${clientTz}: ${e?.message}`);

@@ -30,6 +30,9 @@ const CUSTOM_AGENT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9
 
 const PG_BIGINT_MAX = BigInt('9223372036854775807');
 
+/** Строка system с напоминанием — в отличие от «ход упал: …». */
+const REMINDER_PREFIX = 'напоминание: ';
+
 /**
  * Только чат, где идёт ход ($1 — id конфига, $chat — tg_chat_id из cfg хода).
  * reissueClaim переподключает тот же конфиг к другой группе, и без этого новая
@@ -649,6 +652,30 @@ ${recent}
     const { text, cut } = cutTail(lines.join('\n\n'));
     const note = skipped ? '(пропущено более ранних реплик)' : cut ? '…' : null;
     return { text: note ? `${note}\n${text}` : text, lastId };
+  }
+
+  /** Напоминание ушло в личку. Роль system — ни ответ бота (граница хвоста, сторож молчания), ни реплика человека. */
+  async persistReminder(cfg: TgBotConfigRow, text: string): Promise<void> {
+    await this.pg.query(
+      `INSERT INTO tg_bot_messages (config_id, tg_chat_id, role, content, content_type, tokens_charged)
+       VALUES ($1, $2, 'system', $3, 'text', 0)`,
+      [cfg.id, Number(cfg.tg_chat_id), `${REMINDER_PREFIX}${text}`],
+    );
+  }
+
+  /** Напоминания, которых ход ещё не видел: граница — как у pendingTail. Последние пять, по порядку. */
+  async remindersSince(cfg: TgBotConfigRow, afterId?: string | null): Promise<Array<{ text: string; at: Date }>> {
+    const mark = this.tailMark(afterId, cfg, 'afterId');
+    const r = await this.pg.query(
+      `SELECT content, created_at FROM tg_bot_messages
+        WHERE config_id = $1 AND ${thisChat(3)} AND role = 'system' AND content LIKE '${REMINDER_PREFIX}%'
+          AND CASE WHEN $2::bigint IS NOT NULL THEN id > $2::bigint
+                   ELSE created_at > COALESCE(
+                     (SELECT max(created_at) FROM tg_bot_messages WHERE config_id = $1 AND role = 'assistant'), '-infinity'::timestamptz) END
+        ORDER BY id DESC LIMIT 5`,
+      [cfg.id, mark ?? null, cfg.tg_chat_id],
+    );
+    return r.rows.reverse().map((x: any) => ({ text: String(x.content).slice(REMINDER_PREFIX.length), at: x.created_at }));
   }
 
   /**

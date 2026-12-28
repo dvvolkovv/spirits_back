@@ -240,4 +240,20 @@ export class RemindersService {
     const r = await this.pg.query(`SELECT * FROM reminders WHERE id = $1`, [id]);
     return r.rows[0] ? toReminder(r.rows[0]) : null;
   }
+
+  /** Есть ли куда напомнить: пуш или личка Telegram (если напоминания в ней включены). Не узнали — считаем, что есть. */
+  async hasChannel(userId: string): Promise<boolean> {
+    try {
+      const r = await this.pg.query(
+        `SELECT EXISTS (SELECT 1 FROM push_subscriptions WHERE user_id = $1)
+             OR (EXISTS (SELECT 1 FROM tg_user_identities WHERE linkeon_user_id = $1)
+                 AND EXISTS (SELECT 1 FROM tg_bot_settings WHERE key = 'tg_calendar_mode' AND value = '"on"'::jsonb)) AS ok`,
+        [userId],
+      );
+      return r.rows[0]?.ok !== false;
+    } catch (e: any) {
+      this.logger.warn(`куда напоминать, не узнали: ${e?.message}`);
+      return true;
+    }
+  }
 }

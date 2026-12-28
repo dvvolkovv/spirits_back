@@ -105,3 +105,10 @@ export function vtimezone(tz: string, around: Date): string {
   }
   return [...lines, 'END:VTIMEZONE'].join('\r\n');
 }
+
+/** Время глазами человека — для модели: от своего (UTC) она ошибалась в «сегодня» и сроках. Незнакомый пояс — бросок. */
+export function userTimeBlock(tz: string, now: Date = new Date()): string {
+  const local = new Intl.DateTimeFormat('ru-RU', { timeZone: tz, dateStyle: 'full', timeStyle: 'short' }).format(now);
+  return `--- Время пользователя ---\nСейчас у пользователя: ${local} (часовой пояс ${tz}).\n` +
+    'Считай «сегодня», «завтра», сроки и дедлайны от ЭТОГО времени, а не от своего системного.';
+}

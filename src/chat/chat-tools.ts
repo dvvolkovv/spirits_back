@@ -537,6 +537,10 @@ const TELEGRAM_PROPOSAL_NOTE =
   'Не повторяй её текстом и не говори, что записал: запись появится после нажатия. Если вы в группе — скажи, что ' +
   'прислал карточку в личку, без подробностей. Попросит поправить — предложи заново с тем же title: прежняя карточка закроется.';
 
+const NO_CHANNEL_NOTE =
+  'Напомнить пока некуда: уведомления Linkeon у человека не включены. Скажи об этом сразу и не обещай напомнить; ' +
+  'включить их можно в настройках кабинета (где именно — linkeon_help).';
+
 /** Целое из того, что прислала модель: '3000' и 3000 одинаковы, мусор — undefined. */
 function intOrNull(v: unknown): number | undefined {
   if (v === null || v === undefined || v === '') return undefined;
@@ -879,9 +883,14 @@ export class ChatToolsService {
           ? (await this.calendar.findConflicts(userId, event as any)).map((c) => ({ title: c.title, at: c.at }))
           : [];
         const proposalId = await this.calendar.saveProposal(userId, event as any, connected, conflicts, kind, ctx.turn ?? null);
+        // Напоминаем мы — о деле и о встрече, которую хранит Linkeon; о событии в подключённом календаре — он сам.
+        const ours = kind === 'task' ? !!event.datetime : !connected;
+        const noChannel = ours && !(await this.calendar.canRemind(userId));
+        const note = [ctx.channel === 'telegram' && TELEGRAM_PROPOSAL_NOTE, noChannel && NO_CHANNEL_NOTE].filter(Boolean).join(' ');
         return {
           ok: true, kind: 'calendar_proposal', proposalId, itemKind: kind, event, connected, conflicts, occurrenceCount,
-          ...(ctx.channel === 'telegram' ? { note: TELEGRAM_PROPOSAL_NOTE } : {}),
+          ...(noChannel ? { no_channel: true } : {}),
+          ...(note ? { note } : {}),
         };
       }
 
