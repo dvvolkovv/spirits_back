@@ -1,4 +1,5 @@
 import { SUPPORTED_LANGUAGES } from '../common/services/language.service';
+import { isValidTz } from '../common/timezone';
 import { VOICE_CATALOG } from '../speech/voices';
 
 /** Ассистентов в каталоге полтора десятка; 50 — запас, за которым уже мусор. */
@@ -76,6 +77,12 @@ export function sanitizeProfilePatch(data: Record<string, any>): { patch: Record
       // значения и молча переписал бы язык человека — незнакомое отбрасываем.
       const root = typeof value === 'string' ? value.toLowerCase().split(/[-_]/)[0] : '';
       if ((SUPPORTED_LANGUAGES as readonly string[]).includes(root)) patch.language = root;
+      else dropped.push(key);
+      continue;
+    }
+
+    if (key === 'timezone') {
+      if (isValidTz(value)) patch.timezone = value;
       else dropped.push(key);
       continue;
     }

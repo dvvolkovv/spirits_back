@@ -6,6 +6,7 @@ import { IpRateLimiter } from './guards/ip-rate-limit';
 import { StorageService } from './services/storage.service';
 import { ClaudeCliService } from './services/claude-cli.service';
 import { LanguageService } from './services/language.service';
+import { TimezoneService } from './services/timezone.service';
 import { MailService } from './services/mail.service';
 import { UserLlmProviderService } from './services/user-llm-provider.service';
 import { GlobalLlmProviderService } from './services/global-llm-provider.service';
@@ -16,7 +17,7 @@ import { LiveKitClient } from '../voice-call/livekit.client';
 
 @Global()
 @Module({
-  providers: [PgService, RedisService, JwtService, IpRateLimiter, StorageService, ClaudeCliService, LanguageService, MailService, LiveKitClient, UserLlmProviderService, GlobalLlmProviderService],
-  exports: [PgService, RedisService, JwtService, IpRateLimiter, StorageService, ClaudeCliService, LanguageService, MailService, LiveKitClient, UserLlmProviderService, GlobalLlmProviderService],
+  providers: [PgService, RedisService, JwtService, IpRateLimiter, StorageService, ClaudeCliService, LanguageService, TimezoneService, MailService, LiveKitClient, UserLlmProviderService, GlobalLlmProviderService],
+  exports: [PgService, RedisService, JwtService, IpRateLimiter, StorageService, ClaudeCliService, LanguageService, TimezoneService, MailService, LiveKitClient, UserLlmProviderService, GlobalLlmProviderService],
 })
 export class CommonModule {}
