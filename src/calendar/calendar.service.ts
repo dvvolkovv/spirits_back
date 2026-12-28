@@ -202,7 +202,8 @@ export class CalendarService {
    * edits — правки из карточки: ложатся в событие тем же UPDATE, поэтому запись и показ
    * карточки видят одно и то же. Дату правят только у одиночного предложения (серия в
    * карточке не редактируется), поэтому с новой датой набор `dates` из одной даты и повтор
-   * на один раз уходят: иначе запись взяла бы прежнюю дату.
+   * на один раз уходят: иначе запись взяла бы прежнюю дату. Повтор без своего времени
+   * («пить воду каждый день») — настоящий, он остаётся.
    */
   async setProposalStatus(
     userId: string, id: string, status: 'accepted' | 'dismissed', edits: ProposalEdits = {},
@@ -211,7 +212,10 @@ export class CalendarService {
     const r = await this.pg.query(
       `UPDATE calendar_proposals
           SET status = $3, kind = COALESCE($5, kind),
-              event = (CASE WHEN $4::jsonb ? 'datetime' THEN event - 'dates' - 'recurrence' ELSE event END) || $4::jsonb
+              event = (CASE
+                WHEN NOT $4::jsonb ? 'datetime' THEN event
+                WHEN event->>'datetime' IS NULL THEN event - 'dates'
+                ELSE event - 'dates' - 'recurrence' END) || $4::jsonb
         WHERE id = $1 AND user_id = $2 AND status = 'pending'`,
       [id, userId, status, JSON.stringify(event), kind ?? null],
     );

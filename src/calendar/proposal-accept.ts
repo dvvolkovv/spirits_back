@@ -27,6 +27,9 @@ type Calendar = Pick<
   'setProposalStatus' | 'getProposal' | 'revertProposalToPending' | 'createEvent' | 'createTaskFromProposal'
 >;
 
+/** Две недели: конференция или поездка длиннее суток — тоже событие. */
+const MAX_DURATION_MIN = 20_160;
+
 const LOCAL_DATETIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/;
 
 /** Правки приходят из браузера: берём только известные поля и только годные значения. */
@@ -37,7 +40,7 @@ function cleanEdits(raw: ProposalEdits | undefined): ProposalEdits {
   }
   if (raw?.datetime === null) out.datetime = null;
   const min = raw?.durationMin;
-  if (typeof min === 'number' && Number.isInteger(min) && min >= 5 && min <= 1440) out.durationMin = min;
+  if (typeof min === 'number' && Number.isInteger(min) && min >= 5 && min <= MAX_DURATION_MIN) out.durationMin = min;
   if (raw?.kind === 'event' || raw?.kind === 'task') out.kind = raw.kind;
   return out;
 }
