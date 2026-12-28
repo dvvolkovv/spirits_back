@@ -5,38 +5,18 @@ import { TalerIdOauthService } from './talerid-oauth.service';
 import { expandOccurrences, Recurrence } from '../calendar/recurrence';
 import { CalEvent, ProposedEvent, Task } from '../calendar/calendar.types';
 import { detectMeetingUrl, pickMeetingUrl, normDetail } from '../calendar/meeting-url';
+import { DEFAULT_TZ, instantToLocal, localDay, localToInstant, offsetIso } from '../common/timezone';
 
-const TZID = 'Asia/Yekaterinburg';
-const OFFSET = '+05:00'; // Asia/Yekaterinburg, no DST — mirrors src/calendar/{recurrence,caldav}.ts
 
 function mcpBaseUrl(): string {
   const base = process.env.TALERID_BASE_URL || 'https://staging.id.taler.tirol';
   return `${base.replace(/\/$/, '')}/mcp`;
 }
 
-/**
- * Convert a naive-local occurrence string ("2026-08-17T09:45:00", as produced by
- * expandOccurrences) into an offset ISO 8601 string TalerID's create_calendar_event expects
- * ("2026-08-17T09:45:00+05:00").
- */
-function occurrenceToOffsetIso(occ: string): string {
-  return `${occ}${OFFSET}`;
-}
-
-/**
- * Compute the offset-ISO endAt for an occurrence: parse the +05:00 start instant, add
- * durationMin minutes, and render the resulting instant back as an Asia/Yekaterinburg
- * wall-clock string with the same fixed offset — mirrors buildVEvent's end computation in
- * src/calendar/caldav.ts.
- */
-function endOffsetIso(startOffsetIso: string, durationMin: number): string {
-  const start = new Date(startOffsetIso);
-  const end = new Date(start.getTime() + durationMin * 60_000);
-  const endNaive = new Intl.DateTimeFormat('sv-SE', {
-    timeZone: TZID, year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
-  }).format(end).replace(' ', 'T');
-  return `${endNaive}${OFFSET}`;
+/** Конец события: +durationMin к началу, со смещением пояса на момент конца (create_calendar_event ждёт ISO со смещением). */
+function endOffsetIso(startOffsetIso: string, durationMin: number, tz: string): string {
+  const end = new Date(new Date(startOffsetIso).getTime() + durationMin * 60_000);
+  return offsetIso(instantToLocal(end, tz), tz);
 }
 
 /**
@@ -212,7 +192,7 @@ export class TalerIdCalendarConnector {
     }
   }
 
-  async createEvent(userId: string, event: ProposedEvent): Promise<{ created: number; failed: number; ids: string[] }> {
+  async createEvent(userId: string, event: ProposedEvent, tz: string = DEFAULT_TZ): Promise<{ created: number; failed: number; ids: string[] }> {
     const occurrences = expandOccurrences({
       datetime: event.datetime,
       recurrence: event.recurrence,
@@ -225,12 +205,12 @@ export class TalerIdCalendarConnector {
     const ids: string[] = [];
 
     for (const occ of occurrences) {
-      const startAt = occurrenceToOffsetIso(occ);
+      const startAt = offsetIso(occ, tz);
       const args: Record<string, any> = {
         title: event.title,
         type: 'EVENT',
         startAt,
-        endAt: endOffsetIso(startAt, durationMin),
+        endAt: endOffsetIso(startAt, durationMin, tz),
       };
       if (event.note) args.description = event.note;
 
@@ -310,20 +290,7 @@ export class TalerIdCalendarConnector {
   //      update_task, scope mcp:calendar]. Зеркалит форму linkeon-tasks.list (→ зона «Дела»
   //      применяет ту же логику). Best-effort: не подключён / ошибка MCP → []/{ok:false}. ----
 
-  private localDay(ms: number): string {
-    return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Yekaterinburg' }).format(new Date(ms));
-  }
-
-  /** Время-суток (HH:mm:ss) абсолютного момента в локальной зоне — как naiveLocal в linkeon-tasks. */
-  private localHms(d: Date): string {
-    const p = new Intl.DateTimeFormat('sv-SE', {
-      timeZone: 'Asia/Yekaterinburg', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
-    }).formatToParts(d);
-    const g = (t: string) => p.find((x) => x.type === t)!.value;
-    return `${g('hour')}:${g('minute')}:${g('second')}`;
-  }
-
-  async listTasks(userId: string, start: Date, end: Date, now: Date): Promise<Task[]> {
+  async listTasks(userId: string, start: Date, end: Date, now: Date, tz: string = DEFAULT_TZ): Promise<Task[]> {
     let schedErr: any = null;
     let flatErr: any = null;
     try {
@@ -364,7 +331,7 @@ export class TalerIdCalendarConnector {
       ];
       const out: Task[] = [];
       const toMs = end.getTime();
-      const today = this.localDay(now.getTime());
+      const today = localDay(now, tz);
       for (const t of rows) {
         if (!t?.uid) continue;
         const title = String(t.title || '').trim() || 'Дело';
@@ -387,8 +354,8 @@ export class TalerIdCalendarConnector {
             // Время-суток вхождения берём из базового due рутины (утро/вечер и т.п.), а НЕ хардкодим
             // 09:00 — иначе утренняя и вечерняя рутина обе показывались в 9:00 (bug 2026-08-30).
             // dueOverride (перенос конкретного вхождения) имеет приоритет. Зеркалит linkeon-tasks.
-            const timeOfDay = t.due ? this.localHms(new Date(t.due)) : '09:00:00';
-            const instant = o?.dueOverride ? new Date(o.dueOverride) : new Date(`${occDate}T${timeOfDay}${OFFSET}`);
+            const timeOfDay = t.due ? instantToLocal(new Date(t.due), tz).slice(11) : '09:00:00';
+            const instant = o?.dueOverride ? new Date(o.dueOverride) : localToInstant(`${occDate}T${timeOfDay}`, tz);
             if (Number.isNaN(instant.getTime()) || instant.getTime() > toMs) continue;
             if (st === 'done') {
               if (occDate === today) {
@@ -403,7 +370,7 @@ export class TalerIdCalendarConnector {
           const done = t.status === 'done';
           const due = t.due ? new Date(t.due).toISOString() : undefined;
           if (done) {
-            if (t.doneAt && this.localDay(new Date(t.doneAt).getTime()) === today) {
+            if (t.doneAt && localDay(new Date(t.doneAt), tz) === today) {
               out.push({ uid: t.uid, title, due, deadline, done: true, status: 'done', doneAt: new Date(t.doneAt).toISOString(), source: 'talerid', ...detail });
             }
           } else if (t.status !== 'dropped' && (!due || new Date(due).getTime() <= toMs)) {

@@ -6,7 +6,6 @@ export interface Recurrence {
   until?: string;
 }
 
-const OFFSET = '+05:00'; // Asia/Yekaterinburg, no DST
 const DOW = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA']; // Date#getDay() index -> RRULE day code
 const MAX_ITERATIONS = 366;
 
@@ -19,22 +18,19 @@ function datePart(naive: string): string {
   return naive.slice(0, 10);
 }
 
-/** Add `days` calendar days to a naive-local "YYYY-MM-DD" date string, returned in the same form. */
+/**
+ * Add `days` calendar days to a "YYYY-MM-DD" date string, returned in the same form. Повтор — это
+ * календарные даты и местный час: часовой пояс (и летнее время) здесь ни при чём, его применяют
+ * уже к готовому вхождению (common/timezone).
+ */
 function addDays(dateStr: string, days: number): string {
-  const d = new Date(`${dateStr}T00:00:00${OFFSET}`);
-  d.setUTCDate(d.getUTCDate() + days);
-  // Render back to Asia/Yekaterinburg calendar date.
-  return new Intl.DateTimeFormat('sv-SE', {
-    timeZone: 'Asia/Yekaterinburg', year: 'numeric', month: '2-digit', day: '2-digit',
-  }).format(d);
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
 }
 
 /**
- * Day-of-week of a "YYYY-MM-DD" calendar date, independent of any timezone offset.
- * (Constructing `new Date(`${dateStr}T00:00:00${OFFSET}`)` and calling getUTCDay() would shift
- * the instant back across midnight into the previous UTC calendar day for a positive offset —
- * the day-of-week of a calendar date never depends on timezone, so compute it from Date.UTC
- * with the date's own y/m/d components instead.)
+ * Day-of-week of a "YYYY-MM-DD" calendar date, independent of any timezone offset: computed from
+ * Date.UTC with the date's own y/m/d components.
  */
 function dowOf(dateStr: string): number {
   const [y, m, d] = dateStr.split('-').map(Number);
@@ -51,7 +47,6 @@ export function expandOccurrences(e: { datetime?: string; recurrence?: Recurrenc
     const step = interval && interval > 1 ? interval : 1;
     const startDate = datePart(e.datetime);
     const time = timePart(e.datetime);
-    const untilLimit = until ? new Date(`${until}T23:59:59${OFFSET}`) : undefined;
     const startDow = dowOf(startDate);
 
     const out: string[] = [];
@@ -72,10 +67,9 @@ export function expandOccurrences(e: { datetime?: string; recurrence?: Recurrenc
         matches = dayMatches && weekIndex % step === 0;
       }
       if (matches) {
-        const candidate = `${curDateStr}T${time}`;
-        const candidateDate = new Date(`${candidate}${OFFSET}`);
-        if (untilLimit && candidateDate.getTime() > untilLimit.getTime()) break;
-        out.push(candidate);
+        // until включительно; обе даты — "YYYY-MM-DD", строки сравниваются как даты.
+        if (until && curDateStr > until.slice(0, 10)) break;
+        out.push(`${curDateStr}T${time}`);
         if (count && out.length >= count) break;
       }
     }

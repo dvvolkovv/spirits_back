@@ -1,26 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { PgService } from '../common/services/pg.service';
+import { DEFAULT_TZ, instantToLocal, localDay, localToInstant } from '../common/timezone';
 import { Task } from './calendar.types';
 import { Recurrence, expandOccurrences } from './recurrence';
 
-const OFFSET = '+05:00'; // Asia/Yekaterinburg
-
-/** YYYY-MM-DD в локальной зоне (Екб) для инстанта. */
-function localDay(d: Date): string {
-  return new Intl.DateTimeFormat('sv-SE', {
-    timeZone: 'Asia/Yekaterinburg', year: 'numeric', month: '2-digit', day: '2-digit',
-  }).format(d);
-}
-/** naive-local "YYYY-MM-DDTHH:MM:SS" (Екб) — якорь для expandOccurrences. */
-function naiveLocal(d: Date): string {
-  const p = new Intl.DateTimeFormat('sv-SE', {
-    timeZone: 'Asia/Yekaterinburg', year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
-  }).formatToParts(d);
-  const g = (t: string) => p.find((x) => x.type === t)!.value;
-  return `${g('year')}-${g('month')}-${g('day')}T${g('hour')}:${g('minute')}:${g('second')}`;
-}
 const iso = (v: any): string | undefined => (v ? new Date(v).toISOString() : undefined);
 
 /**
@@ -118,8 +102,8 @@ export class LinkeonTasksService {
     await this.pg.query(`UPDATE linkeon_tasks SET status='dropped', updated_at=now() WHERE user_id=$1 AND uid=$2`, [userId, uid]);
   }
 
-  /** Дела/рутины за окно [from,to] как Task[] — вход в computeCopilotState. */
-  async list(userId: string, from: Date, to: Date, now: Date = new Date()): Promise<Task[]> {
+  /** Дела/рутины за окно [from,to] как Task[] — вход в computeCopilotState. tz — пояс человека: в нём «сегодня» и час рутины. */
+  async list(userId: string, from: Date, to: Date, now: Date = new Date(), tz: string = DEFAULT_TZ): Promise<Task[]> {
     const rows = (
       await this.pg.query(
         `SELECT uid, title, due, deadline, note, recurrence, status, done_at FROM linkeon_tasks
@@ -140,7 +124,7 @@ export class LinkeonTasksService {
       occByTask.get(o.task_uid)!.set(o.occ, o);
     }
 
-    const today = localDay(now);
+    const today = localDay(now, tz);
     const out: Task[] = [];
     for (const r of rows) {
       const deadline = iso(r.deadline);
@@ -149,7 +133,7 @@ export class LinkeonTasksService {
         const done = r.status === 'done';
         const due = iso(r.due);
         if (done) {
-          if (r.done_at && localDay(new Date(r.done_at)) === today) {
+          if (r.done_at && localDay(new Date(r.done_at), tz) === today) {
             out.push({ uid: r.uid, title: r.title, due, deadline, done: true, status: 'done', doneAt: iso(r.done_at), source: 'linkeon' });
           }
         } else if (!due || new Date(due) <= to) {
@@ -159,14 +143,14 @@ export class LinkeonTasksService {
       } else {
         // Рутина: развернуть вхождения, показать сегодня + будущее в окне.
         const recurrence: Recurrence = typeof r.recurrence === 'string' ? JSON.parse(r.recurrence) : r.recurrence;
-        const anchor = r.due ? naiveLocal(new Date(r.due)) : `${today}T09:00:00`;
+        const anchor = r.due ? instantToLocal(new Date(r.due), tz) : `${today}T09:00:00`;
         const occs = expandOccurrences({ datetime: anchor, recurrence });
         const occMap = occByTask.get(r.uid) || new Map();
         for (const dt of occs) {
           const occDate = dt.slice(0, 10);
           if (occDate < today) continue; // прошедшие дни рутины не тащим (сбрасывается каждый день)
           const o = occMap.get(occDate);
-          const instant = o?.due_override ? new Date(o.due_override) : new Date(`${dt}${OFFSET}`);
+          const instant = o?.due_override ? new Date(o.due_override) : localToInstant(dt, tz);
           if (instant > to) continue;
           const st = o?.status || 'pending';
           if (st === 'skipped') continue;

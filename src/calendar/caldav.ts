@@ -2,53 +2,40 @@ import * as ical from 'node-ical';
 import { randomUUID } from 'crypto';
 import { CalendarConnector, CalendarCreds, CalEvent, ProposedEvent, ProposedTask, Task } from './calendar.types';
 import { detectMeetingUrl, pickMeetingUrl, normDetail } from './meeting-url';
+import { DEFAULT_TZ, instantToLocal, isValidTz, localToInstant, vtimezone } from '../common/timezone';
 
 export const YANDEX_CALDAV_BASE = 'https://caldav.yandex.ru';
-const TZID = 'Asia/Yekaterinburg';
-const OFFSET = '+05:00'; // Russia has no DST
-
-const VTIMEZONE_ASIA_YEKATERINBURG = (
-  'BEGIN:VTIMEZONE\r\n' +
-  'TZID:Asia/Yekaterinburg\r\n' +
-  'BEGIN:STANDARD\r\n' +
-  'DTSTART:19700101T000000\r\n' +
-  'TZOFFSETFROM:+0500\r\n' +
-  'TZOFFSETTO:+0500\r\n' +
-  'TZNAME:+05\r\n' +
-  'END:STANDARD\r\n' +
-  'END:VTIMEZONE'
-);
-
 /** Format a naive local datetime "2026-07-20T15:00:00" as an ICS local stamp "20260720T150000". */
 function icsLocal(naive: string): string {
   return naive.replace(/[-:]/g, '').replace(/\.\d+$/, '');
 }
 
 /**
- * Convert an ICS basic-format value (as extracted from a DUE/DTSTART line, i.e. WITHOUT the
- * leading `;TZID=...` param — already stripped by the caller's regex) into an ISO instant string.
- * Two shapes seen in the wild:
- *  - `20260720T090000` — basic local wall-clock. We only ever write these with
- *    `TZID=Asia/Yekaterinburg` (see buildVEvent/buildVTodo), so read them back with the same
- *    fixed +05:00 offset (Russia has no DST).
- *  - `20260720T090000Z` — already UTC (trailing Z per RFC 5545 form 2).
- * Returns undefined if the value doesn't match the expected basic shape.
+ * DUE дела из VTODO: наивное местное время, его пояс и момент. Две формы:
+ *  - `DUE;TZID=Europe/Moscow:20260720T090000` — местное время зоны из TZID;
+ *  - `DUE:20260720T090000Z` — уже UTC.
+ * Пояс — из самой строки, а не из профиля: дела, записанные до 28.12.2026, лежат с
+ * TZID=Asia/Yekaterinburg и должны остаться на своём моменте, даже если человек в Москве.
+ * Без TZID (или с нечитаемым) — DEFAULT_TZ, как читали раньше.
  */
-function basicToIso(raw: string): string | undefined {
-  const isUtc = raw.endsWith('Z');
-  const basic = isUtc ? raw.slice(0, -1) : raw;
-  const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})$/.exec(basic);
-  if (!m) return undefined;
+function parseDue(block: string): { raw: string; naive?: string; tz: string; iso?: string } | undefined {
+  const line = /^DUE(?:;([^:\r\n]*))?:(.*)$/m.exec(block);
+  if (!line) return undefined;
+  const raw = line[2].trim();
+  const tzid = /(?:^|;)TZID=([^;]+)/.exec(line[1] ?? '')?.[1]?.replace(/^"|"$/g, '');
+  const tz = isValidTz(tzid) ? tzid : DEFAULT_TZ;
+  const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z?)$/.exec(raw);
+  if (!m) return { raw, tz };
   const naive = `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}`;
-  const d = new Date(isUtc ? `${naive}Z` : `${naive}${OFFSET}`);
-  return isNaN(d.getTime()) ? undefined : d.toISOString();
+  const d = m[7] ? new Date(`${naive}Z`) : localToInstant(naive, tz);
+  return { raw, naive, tz, iso: isNaN(d.getTime()) ? undefined : d.toISOString() };
 }
 
 /**
  * Build an RFC 5545 RRULE value (without the `RRULE:` prefix) from a Recurrence.
  * Order matters for the test fixtures / readability: FREQ, [INTERVAL], [BYDAY], then exactly
  * one of COUNT/UNTIL. `until` is a naive local date ("YYYY-MM-DD") rendered as an inclusive
- * end-of-day UTC stamp (`YYYYMMDDT235959Z`) per the local Asia/Yekaterinburg offset.
+ * end-of-day UTC stamp (`YYYYMMDDT235959Z`).
  */
 function buildRRule(r: ProposedEvent['recurrence']): string {
   const parts = [`FREQ=${r!.freq.toUpperCase()}`];
@@ -58,21 +45,18 @@ function buildRRule(r: ProposedEvent['recurrence']): string {
     parts.push(`COUNT=${r!.count}`);
   } else if (r!.until) {
     // Per plan: end-of-day UTC-stamp form, i.e. the naive local date's 23:59:59 with a literal
-    // `Z` suffix — NOT a real Asia/Yekaterinburg->UTC conversion (RRULE UNTIL just needs to be
+    // `Z` suffix — NOT a real local->UTC conversion (RRULE UNTIL just needs to be
     // an unambiguous inclusive bound; Yandex accepts this form).
     parts.push(`UNTIL=${r!.until.replace(/-/g, '')}T235959Z`);
   }
   return parts.join(';');
 }
 
-export function buildVEvent(e: ProposedEvent, uid: string): string {
-  const start = new Date(`${e.datetime}${OFFSET}`);
+export function buildVEvent(e: ProposedEvent, uid: string, tz: string = DEFAULT_TZ): string {
+  const start = localToInstant(e.datetime, tz);
   const end = new Date(start.getTime() + (e.durationMin ?? 60) * 60_000);
   // render end back to naive local wall-clock
-  const endNaive = new Intl.DateTimeFormat('sv-SE', {
-    timeZone: TZID, year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
-  }).format(end).replace(' ', 'T');
+  const endNaive = instantToLocal(end, tz);
   const esc = (s: string) => s.replace(/([,;\\])/g, '\\$1').replace(/\n/g, '\\n');
   // DTSTAMP is REQUIRED by RFC 5545; without it Yandex stores the event but its
   // web/app UI won't render it. CREATED/SEQUENCE/STATUS keep the event well-formed.
@@ -84,8 +68,8 @@ export function buildVEvent(e: ProposedEvent, uid: string): string {
     `CREATED:${stamp}`,
     `SUMMARY:${esc(e.title)}`,
     e.note ? `DESCRIPTION:${esc(e.note)}` : '',
-    `DTSTART;TZID=${TZID}:${icsLocal(e.datetime)}`,
-    `DTEND;TZID=${TZID}:${icsLocal(endNaive)}`,
+    `DTSTART;TZID=${tz}:${icsLocal(e.datetime)}`,
+    `DTEND;TZID=${tz}:${icsLocal(endNaive)}`,
     e.recurrence ? `RRULE:${buildRRule(e.recurrence)}` : '',
     'STATUS:CONFIRMED',
     'SEQUENCE:0',
@@ -94,13 +78,15 @@ export function buildVEvent(e: ProposedEvent, uid: string): string {
 }
 
 /** Build a VTODO block. DTSTAMP is REQUIRED (RFC 5545) — Yandex stores it but won't render without it. */
-export function buildVTodo(t: { title: string; datetime?: string; note?: string }, uid: string, done: boolean): string {
+export function buildVTodo(
+  t: { title: string; datetime?: string; note?: string }, uid: string, done: boolean, tz: string = DEFAULT_TZ,
+): string {
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
   const esc = (s: string) => s.replace(/([,;\\])/g, '\\$1').replace(/\n/g, '\\n');
   const lines = [
     'BEGIN:VTODO', `UID:${uid}`, `DTSTAMP:${stamp}`, `SUMMARY:${esc(t.title)}`,
     t.note ? `DESCRIPTION:${esc(t.note)}` : '',
-    t.datetime ? `DUE;TZID=${TZID}:${icsLocal(t.datetime)}` : '',
+    t.datetime ? `DUE;TZID=${tz}:${icsLocal(t.datetime)}` : '',
     done ? 'STATUS:COMPLETED' : 'STATUS:NEEDS-ACTION',
     done ? 'PERCENT-COMPLETE:100' : '',
     done ? `COMPLETED:${stamp}` : '',
@@ -280,7 +266,8 @@ export class YandexCalDavConnector implements CalendarConnector {
    * series writer below can continue past a single bad PUT instead of aborting the whole batch.
    */
   private async putVEvent(creds: CalendarCreds, base: string, event: ProposedEvent, uid: string): Promise<{ ok: boolean; error?: string }> {
-    const body = `BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Linkeon//trip//RU\r\n${VTIMEZONE_ASIA_YEKATERINBURG}\r\n${buildVEvent(event, uid)}\r\nEND:VCALENDAR\r\n`;
+    const tz = creds.tz ?? DEFAULT_TZ;
+    const body = `BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Linkeon//trip//RU\r\n${vtimezone(tz, localToInstant(event.datetime, tz))}\r\n${buildVEvent(event, uid, tz)}\r\nEND:VCALENDAR\r\n`;
     try {
       const res = await fetch(`${base}${uid}.ics`, {
         method: 'PUT',
@@ -451,7 +438,7 @@ export class YandexCalDavConnector implements CalendarConnector {
     const taskCol = await this.resolveTaskCollection(creds);
     if (!taskCol) throw new Error('CalDAV task collection not found');
     const uid = randomUUID();
-    const body = `BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Linkeon//trip//RU\r\n${buildVTodo(task, uid, false)}\r\nEND:VCALENDAR\r\n`;
+    const body = `BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Linkeon//trip//RU\r\n${buildVTodo(task, uid, false, creds.tz ?? DEFAULT_TZ)}\r\nEND:VCALENDAR\r\n`;
     const base = taskCol.endsWith('/') ? taskCol : `${taskCol}/`;
     const res = await fetch(`${base}${uid}.ics`, {
       method: 'PUT',
@@ -485,10 +472,8 @@ export class YandexCalDavConnector implements CalendarConnector {
         const block = m[0];
         const title = /^SUMMARY:(.*)$/m.exec(block)?.[1]?.trim();
         const uid = /^UID:(.*)$/m.exec(block)?.[1]?.trim();
-        const dueLine = /^DUE[^:]*:(.*)$/m.exec(block)?.[1]?.trim();
-        // dueLine is the ICS basic value (TZID param already stripped by the regex above) —
-        // normalize to an ISO instant so downstream `new Date(due)` parsing never yields NaN.
-        const due = dueLine ? (basicToIso(dueLine) ?? dueLine) : undefined;
+        const parsedDue = parseDue(block);
+        const due = parsedDue ? (parsedDue.iso ?? parsedDue.raw) : undefined;
         const done = /^STATUS:COMPLETED\s*$/m.test(block);
         if (uid) out.push({ uid, title: title || 'Задача', due, done, source: 'yandex' });
       }
@@ -513,11 +498,11 @@ export class YandexCalDavConnector implements CalendarConnector {
       if (getRes.status < 200 || getRes.status >= 300) return false;
       const current = await getRes.text();
       const title = /^SUMMARY:(.*)$/m.exec(current)?.[1]?.trim() || 'Задача';
-      const dueLine = /^DUE[^:]*:(.*)$/m.exec(current)?.[1]?.trim();
-      // dueLine is an ICS local stamp "20260720T090000" — reverse icsLocal() back to naive "2026-07-20T09:00:00".
-      const dueMatch = dueLine ? /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})/.exec(dueLine) : null;
-      const datetime = dueMatch ? `${dueMatch[1]}-${dueMatch[2]}-${dueMatch[3]}T${dueMatch[4]}:${dueMatch[5]}:${dueMatch[6]}` : undefined;
-      const body = `BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Linkeon//trip//RU\r\n${buildVTodo({ title, datetime }, uid, done)}\r\nEND:VCALENDAR\r\n`;
+      // Срок пишем обратно в его же поясе (parseDue), а не в поясе человека: отметка «сделано» не
+      // должна сдвигать дело. UTC-форма (…Z) раньше теряла Z и съезжала — переводим её в пояс.
+      const due = parseDue(current);
+      const datetime = due?.iso ? instantToLocal(new Date(due.iso), due.tz) : undefined;
+      const body = `BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Linkeon//trip//RU\r\n${buildVTodo({ title, datetime }, uid, done, due?.tz)}\r\nEND:VCALENDAR\r\n`;
       const putRes = await fetch(url, {
         method: 'PUT',
         headers: { Authorization: this.authHeader(creds), 'Content-Type': 'text/calendar; charset=utf-8' },

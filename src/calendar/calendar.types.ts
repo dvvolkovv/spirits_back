@@ -14,7 +14,7 @@ export interface CalEvent {
 
 export interface ProposedEvent {
   title: string;
-  datetime: string;  // naive local (Asia/Yekaterinburg wall-clock), e.g. "2026-07-20T15:00:00"
+  datetime: string;  // местное время человека без смещения, e.g. "2026-07-20T15:00:00"
   durationMin?: number;
   note?: string;
   recurrence?: Recurrence;
@@ -40,7 +40,7 @@ export interface Task {
 
 export interface ProposedTask {
   title: string;
-  datetime?: string; // naive local (Asia/Yekaterinburg wall-clock), e.g. "2026-07-20T09:00:00"
+  datetime?: string; // местное время человека без смещения, e.g. "2026-07-20T09:00:00"
   note?: string;
 }
 
@@ -50,6 +50,8 @@ export interface CalendarCreds {
   appPassword: string;
   collectionUrl?: string;
   taskCollectionUrl?: string;
+  /** Пояс человека (IANA): в нём записываются его события и дела. Нет — DEFAULT_TZ. */
+  tz?: string;
 }
 
 export interface CalendarConnector {
