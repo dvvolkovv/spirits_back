@@ -111,8 +111,13 @@ export class CalendarController {
   @Get('proposal/:id')
   @UseGuards(JwtGuard)
   async proposal(@CurrentUser() user: any, @Param('id') id: string) {
-    const p = await this.calendar.getProposal(String(user.userId), id);
-    return p ?? { error: 'not found' };
+    const userId = String(user.userId);
+    const p = await this.calendar.getProposal(userId, id);
+    if (!p) return { error: 'not found' };
+    if (p.status !== 'pending') return p;
+    // В строке — «подключён ли» на момент ответа ассистента, а «Добавить» запишет туда, что подключено сейчас.
+    const [status, canRemind] = await Promise.all([this.calendar.getStatus(userId), this.calendar.canRemind(userId)]);
+    return { ...p, connected: status.connected || !!status.talerid?.connected, canRemind };
   }
 
   // «Добавить» и «Отклонить» на карточке предложения: статус меняется в базе, поэтому второй
