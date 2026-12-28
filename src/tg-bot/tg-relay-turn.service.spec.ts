@@ -406,7 +406,7 @@ describe('TgRelayTurnService: отметка хвоста', () => {
 
   it('ход группы бросил — отметка не сдвинута', async () => {
     const { svc, chat, store } = make({ preset: { 'relay_tail:cfg-g': { lastId: '41' } } });
-    chat.runChannelTurn.mockRejectedValueOnce(new RelaySessionBusyError('tg_cfg-g_12_ru'));
+    chat.runChannelTurn.mockRejectedValueOnce(new RelaySessionBusyError('tg_cfg-g_-100500_12_ru'));
     await expect(svc.generate(input(GROUP, true))).rejects.toBeInstanceOf(RelaySessionBusyError);
     expect(store.get('relay_tail:cfg-g')).toEqual({ lastId: '41' });
   });
@@ -457,7 +457,7 @@ describe('TgRelayTurnService: отметка хвоста', () => {
 });
 
 describe('TgRelayTurnService: что видела сессия группы (relay_seen)', () => {
-  const SEEN = 'relay_seen:tg_cfg-g_12_ru';
+  const SEEN = 'relay_seen:tg_cfg-g_-100500_12_ru';
 
   it('границы блока — отметка сессии и общая отметка хвоста; после хода отметка сессии новая', async () => {
     const { svc, chat, router, store } = make({
@@ -509,7 +509,7 @@ describe('TgRelayTurnService: группа — своя сессия', () => {
     const { svc, chat } = make();
     const out = await svc.generate(input(GROUP, false));
     const p = turnParams(chat);
-    expect(p.relaySid).toBe('tg_cfg-g_12_ru_g');
+    expect(p.relaySid).toBe('tg_cfg-g_-100500_12_ru_g');
     expect(p.conversationAssistantId).toBeUndefined();
     expect(p.systemPrompt).toContain('Ты Роман.');
     expect(p.systemPrompt).toMatch(/Telegram-группе/);
@@ -537,14 +537,14 @@ describe('TgRelayTurnService: группа — своя сессия', () => {
       const own = make();
       await own.svc.generate(input(GROUP, true));
       const po = turnParams(own.chat);
-      expect(po.relaySid).toBe('tg_cfg-g_12_ru');
-      expect(po.linkeon.fs_key).toBe(relayFsKey('tg_cfg-g_12_ru'));
+      expect(po.relaySid).toBe('tg_cfg-g_-100500_12_ru');
+      expect(po.linkeon.fs_key).toBe(relayFsKey('tg_cfg-g_-100500_12_ru'));
 
       const guest = make();
       await guest.svc.generate(input(GROUP, false));
       const pg = turnParams(guest.chat);
-      expect(pg.relaySid).toBe('tg_cfg-g_12_ru_g');
-      expect(pg.linkeon.fs_key).toBe(relayFsKey('tg_cfg-g_12_ru_g'));
+      expect(pg.relaySid).toBe('tg_cfg-g_-100500_12_ru_g');
+      expect(pg.linkeon.fs_key).toBe(relayFsKey('tg_cfg-g_-100500_12_ru_g'));
       expect(pg.linkeon.fs_key).not.toBe(po.linkeon.fs_key);
     } finally {
       if (prev === undefined) delete process.env.RELAY_FS_SALT;
@@ -684,7 +684,7 @@ describe('TgRelayTurnService: файлы папки чата — один раз
     expect(filesOf(chat, 0)).toEqual(['a.txt']);
     expect(filesOf(chat, 1)).toEqual([]);
     expect(chat.runChannelTurn.mock.calls[1][0].message).not.toContain('Не приложены');
-    expect(store.get('relay_ws:tg_cfg-g_12_ru')).toEqual({ sent: [markOf(ws, 'a.txt')] });
+    expect(store.get('relay_ws:tg_cfg-g_-100500_12_ru')).toEqual({ sent: [markOf(ws, 'a.txt')] });
   });
 
   it('новый файл в папке после первого хода — уходит во втором, старый — нет', async () => {
@@ -716,7 +716,7 @@ describe('TgRelayTurnService: файлы папки чата — один раз
     const { svc, chat, store } = make();
     chat.runChannelTurn.mockResolvedValueOnce(FAILED_TURN);
     await svc.generate(input(GROUP, true, { workspace: ws }));
-    expect(store.has('relay_ws:tg_cfg-g_12_ru')).toBe(false);
+    expect(store.has('relay_ws:tg_cfg-g_-100500_12_ru')).toBe(false);
     await svc.generate(input(GROUP, true, { workspace: ws }));
     expect(filesOf(chat, 1)).toEqual(['a.txt']);
   });
@@ -727,7 +727,7 @@ describe('TgRelayTurnService: файлы папки чата — один раз
     const { svc, chat, store } = make();
     chat.runChannelTurn.mockRejectedValueOnce(new Error('relay channel turn failed: ECONNRESET'));
     await expect(svc.generate(input(GROUP, true, { workspace: ws }))).rejects.toThrow('ECONNRESET');
-    expect(store.has('relay_ws:tg_cfg-g_12_ru')).toBe(false);
+    expect(store.has('relay_ws:tg_cfg-g_-100500_12_ru')).toBe(false);
   });
 
   it('другая сессия — гостевой ключ группы, другой ассистент лички — получает папку заново', async () => {
@@ -737,7 +737,7 @@ describe('TgRelayTurnService: файлы папки чата — один раз
     await g.svc.generate(input(GROUP, true, { workspace: ws }));
     await g.svc.generate(input(GROUP, false, { workspace: ws }));
     expect(filesOf(g.chat, 1)).toEqual(['a.txt']);
-    expect(g.store.get('relay_ws:tg_cfg-g_12_ru_g')).toEqual({ sent: [markOf(ws, 'a.txt')] });
+    expect(g.store.get('relay_ws:tg_cfg-g_-100500_12_ru_g')).toEqual({ sent: [markOf(ws, 'a.txt')] });
 
     const p = make();
     p.router.privateAssistantId.mockResolvedValueOnce('12').mockResolvedValueOnce('14');
@@ -805,9 +805,9 @@ describe('TgRelayTurnService: файлы папки чата — один раз
     const ws = tmp();
     fs.writeFileSync(path.join(ws, 'a.txt'), 'A');
     const old = Array.from({ length: 500 }, (_, i) => `gone${i}.txt|1|1`);
-    const { svc, store } = make({ preset: { 'relay_ws:tg_cfg-g_12_ru': { sent: old } } });
+    const { svc, store } = make({ preset: { 'relay_ws:tg_cfg-g_-100500_12_ru': { sent: old } } });
     await svc.generate(input(GROUP, true, { workspace: ws }));
-    const sent: string[] = store.get('relay_ws:tg_cfg-g_12_ru').sent;
+    const sent: string[] = store.get('relay_ws:tg_cfg-g_-100500_12_ru').sent;
     expect(sent).toHaveLength(500);
     expect(sent[sent.length - 1]).toBe(markOf(ws, 'a.txt'));
     expect(sent).not.toContain('gone0.txt|1|1');

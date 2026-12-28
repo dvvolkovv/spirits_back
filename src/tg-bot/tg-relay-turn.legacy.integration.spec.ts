@@ -69,6 +69,9 @@ maybe('перенос старой лички против живого Postgres
       message_type varchar(20) NOT NULL DEFAULT 'text', tokens_used integer DEFAULT 0, channel varchar(16)
     )`);
     await client.query(`CREATE TEMP TABLE user_id (internal_id text PRIMARY KEY, state text NOT NULL)`);
+    // Чат конфига — для выборок переписки: они берут строки только текущего чата.
+    await client.query(`CREATE TEMP TABLE tg_bot_configs (id uuid PRIMARY KEY, tg_chat_id bigint)`);
+    await client.query(`INSERT INTO tg_bot_configs VALUES ('${CFG}', 777)`);
     await client.query(`CREATE TEMP TABLE tg_bot_settings (
       key text PRIMARY KEY, value jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now()
     )`);

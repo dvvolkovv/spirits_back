@@ -61,6 +61,9 @@ maybe('хвост хода через релей против живого Postg
       tokens_charged int NOT NULL DEFAULT 0,
       created_at timestamptz NOT NULL DEFAULT now()
     )`);
+    // Чат конфига — для выборок переписки: они берут строки только текущего чата.
+    await client.query(`CREATE TEMP TABLE tg_bot_configs (id uuid PRIMARY KEY, tg_chat_id bigint)`);
+    await client.query(`INSERT INTO tg_bot_configs VALUES ('${CFG}', -1003), ('${OTHER}', -1003)`);
   });
 
   afterAll(async () => {
@@ -132,5 +135,57 @@ maybe('хвост хода через релей против живого Postg
         'USER: [Петя]: сделай таблицу\n\nUSER: [Вася]: и добавь столбец итогов\n\nASSISTANT: Готово, таблица во вложении.',
       );
     });
+  });
+
+  describe('relayMissed', () => {
+    it('с отметкой: реплики между сессией и отметкой с ответами; «во время хода» — не здесь, а в хвосте', async () => {
+      // Сессия видела разговор до A; отметка — на «спасибо» (C), D пришла позже.
+      const d = await say('user', 'Вася', 'новое');
+      await say('system', null, 'ход упал: timeout');
+      const got = await router().relayMissed(cfg, { afterId: a, upToId: c });
+      expect(got.text).toBe('USER: [Вася]: и добавь столбец итогов\n\nASSISTANT: Готово, таблица во вложении.\n\nUSER: [Петя]: спасибо');
+      expect(got.lastId).toBe(c);
+      await expect(router().pendingTail(cfg, { names: true, afterId: c })).resolves.toEqual({ text: '[Вася]: новое', lastId: d });
+    });
+
+    it('без отметки: блок и хвост делят переписку ровно по последнему ответу бота, и при равном времени', async () => {
+      await client.query(`UPDATE tg_bot_messages SET created_at = (SELECT created_at FROM tg_bot_messages WHERE id = $1) WHERE id = $2`, [r, c]);
+      const d = await say('user', 'Вася', 'новое');
+      const missed = await router().relayMissed(cfg, { afterId: a });
+      expect(missed.text).toContain('спасибо');
+      expect(missed.text).not.toContain('новое');
+      await expect(router().pendingTail(cfg, { names: true })).resolves.toEqual({ text: '[Вася]: новое', lastId: d });
+    });
+
+    it('только ответы бота — это ответ самой сессии: пусто', async () => {
+      const b = await say('user', 'Петя', 'ещё');
+      await say('assistant', null, 'и это готово');
+      await expect(router().relayMissed(cfg, { afterId: b, upToId: b })).resolves.toEqual({ text: '', lastId: null });
+    });
+
+    it('больше предела — последние строки и пометка о пропуске', async () => {
+      for (let n = 1; n <= 25; n++) await say('user', 'Петя', `реплика ${n}.`);
+      const last = await say('user', 'Петя', 'последняя');
+      const got = await router().relayMissed(cfg, { afterId: a, upToId: last });
+      expect(got.text.startsWith('(пропущено более ранних реплик)\n')).toBe(true);
+      expect(got.text.split('\n\n')).toHaveLength(20);
+      expect(got.text).toContain('последняя');
+      expect(got.text).not.toContain('реплика 6.');
+      expect(got.lastId).toBe(last);
+    });
+  });
+
+  it('строки прежнего чата конфига не видны ни хвосту, ни истории, ни блоку пропущенного', async () => {
+    // reissueClaim переподключает тот же конфиг к другой группе с тем же id.
+    await client.query('UPDATE tg_bot_configs SET tg_chat_id = -9009 WHERE id = $1', [CFG]);
+    try {
+      await expect(router().pendingTail(cfg, { names: true, afterId: a })).resolves.toEqual({ text: '', lastId: null });
+      await expect(router().relayColdHistory(cfg, { upToId: c })).resolves.toBe('');
+      await expect(router().relayMissed(cfg, { afterId: a, upToId: c })).resolves.toEqual({ text: '', lastId: null });
+      // Старый путь (loadHistory) — тоже.
+      await expect((router() as any).loadHistory(CFG)).resolves.toEqual([]);
+    } finally {
+      await client.query('UPDATE tg_bot_configs SET tg_chat_id = -1003 WHERE id = $1', [CFG]);
+    }
   });
 });

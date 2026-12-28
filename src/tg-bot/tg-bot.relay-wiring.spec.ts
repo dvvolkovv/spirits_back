@@ -503,7 +503,7 @@ describe('сбои хода через релей', () => {
   it('сессия группы занята (RelaySessionBusyError) — «минутку», без списания', async () => {
     const { svc, grammy, billing, relayTurn } = make({
       route: { mode: 'on', route: 'relay' },
-      generate: async () => { throw new RelaySessionBusyError('tg_cfg-g_12_ru'); },
+      generate: async () => { throw new RelaySessionBusyError('tg_cfg-g_-100500_12_ru'); },
     });
     await expect((svc as any).handleChatMessage(groupMsg(222), GROUP_CFG)).resolves.toBeUndefined();
     expect(grammy.editMessageText).toHaveBeenCalledWith(-100123, 55, expect.stringMatching(/Минутку/));

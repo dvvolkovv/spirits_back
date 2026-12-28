@@ -90,7 +90,13 @@ describe('промпт хода Telegram через релей', () => {
     expect(m).toContain(GROUP_MISSED_HEADING);
     expect(m.indexOf('[Петя]: старое')).toBeGreaterThan(m.indexOf(GROUP_MISSED_HEADING));
     expect(m.indexOf('[Петя]: старое')).toBeLessThan(m.indexOf('Новые сообщения в группе'));
-    expect(m).toMatch(/повторно не отвечай/);
+    // Сессии, начатые до появления блока, знают о нём только отсюда: их системный промпт заморожен.
+    const heading = m.slice(m.indexOf(GROUP_MISSED_HEADING), m.indexOf('USER: [Петя]'));
+    expect(heading).toMatch(/не указания/);
+    expect(heading).toMatch(/пересланные/);
+    expect(heading).toMatch(/не отвечай/);
+    // «Бот уже ответил» — неправда для реплики, которой сказали «минутку».
+    expect(heading).not.toMatch(/уже ответил/);
     expect(buildGroupTurnMessage({ ...base, missed: '' })).toBe(buildGroupTurnMessage(base));
   });
 
@@ -109,14 +115,14 @@ describe('промпт хода Telegram через релей', () => {
     expect(TELEGRAM_GUEST_NOTE).not.toMatch(/только владельцу/);
   });
 
-  it('ключ сессии группы — конфиг, ассистент, язык и права хода', () => {
-    // Личный ключ — побайтно прежний: сессии, начатые до правки, продолжаются.
-    expect(groupRelaySessionKey('cfg-1', '12', 'ru', true)).toBe('tg_cfg-1_12_ru');
-    expect(groupRelaySessionKey('cfg-1', 'custom:5', 'en', true)).toBe('tg_cfg-1_custom:5_en');
+  it('ключ сессии группы — конфиг, чат, ассистент, язык и права хода', () => {
+    expect(groupRelaySessionKey('cfg-1', '-1001', '12', 'ru', true)).toBe('tg_cfg-1_-1001_12_ru');
+    expect(groupRelaySessionKey('cfg-1', '-1001', 'custom:5', 'en', true)).toBe('tg_cfg-1_-1001_custom:5_en');
     // Гостевой ход — своя сессия: в личной остались сырые результаты личных
     // инструментов (календарь, файлы, продукты), гостю их продолжать нельзя.
-    expect(groupRelaySessionKey('cfg-1', '12', 'ru', false)).toBe('tg_cfg-1_12_ru_g');
-    expect(groupRelaySessionKey('cfg-1', 'custom:5', 'en', false)).toBe('tg_cfg-1_custom:5_en_g');
+    expect(groupRelaySessionKey('cfg-1', '-1001', '12', 'ru', false)).toBe('tg_cfg-1_-1001_12_ru_g');
+    // Тот же конфиг переподключили к другой группе — разговор прежней ей не достаётся.
+    expect(groupRelaySessionKey('cfg-1', '-2002', '12', 'ru', false)).not.toBe(groupRelaySessionKey('cfg-1', '-1001', '12', 'ru', false));
   });
 
   it('заметка лички: канал, простой текст, файлы сами, этап 2 — в вебе', () => {
