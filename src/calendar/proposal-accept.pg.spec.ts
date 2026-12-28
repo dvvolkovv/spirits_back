@@ -42,6 +42,21 @@ maybe('предложение календаря против живого Postg
     });
   });
 
+  it('дату перенесли — прежний набор из одной даты и повтор её не перебивают', async () => {
+    const dates = ['2026-07-20T15:00:00'];
+    const recurrence = { freq: 'weekly' as const, byDay: ['MO' as const], count: 1 };
+    for (const extra of [{ dates, datetime: undefined }, { recurrence }]) {
+      const id = await svc.saveProposal('u5', { ...EVENT, ...extra } as any, true, []);
+      await svc.setProposalStatus('u5', id, 'accepted', { datetime: '2026-07-22T10:00:00' });
+      const p = await svc.getProposal('u5', id);
+      expect(p).toMatchObject({ occurrenceCount: 1, firstAt: '2026-07-22T10:00:00' });
+    }
+    // Дату не трогали (серия) — набор на месте.
+    const id = await svc.saveProposal('u5', { ...EVENT, dates: [...dates, '2026-07-21T15:00:00'] }, true, []);
+    await svc.setProposalStatus('u5', id, 'accepted', { kind: 'event' });
+    expect((await svc.getProposal('u5', id))!.occurrenceCount).toBe(2);
+  });
+
   it('правок нет — событие и тип прежние; чужой принять не может', async () => {
     const id = await svc.saveProposal('u2', EVENT, true, []);
     expect(await svc.setProposalStatus('чужой', id, 'accepted')).toBe(false);

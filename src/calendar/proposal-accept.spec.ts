@@ -17,7 +17,8 @@ describe('acceptProposal / dismissProposal', () => {
     expect(await accept(first)).toEqual({ outcome: 'accepted', created: 1, failed: 0 });
     expect(first.createEvent).toHaveBeenCalledWith('u', EVENT);
     const second = cal({ flipped: false, proposal: { kind: 'event', event: EVENT, status: 'accepted' } });
-    expect(await accept(second)).toEqual({ outcome: 'already_accepted' });
+    // Вместе с тем, что записано на самом деле: у второго в полях могло стоять другое время.
+    expect(await accept(second, { datetime: '2026-07-20T18:00:00' })).toEqual({ outcome: 'already_accepted', kind: 'event', event: EVENT });
     expect(second.createEvent).not.toHaveBeenCalled();
   });
 
