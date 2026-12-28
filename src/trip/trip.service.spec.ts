@@ -429,7 +429,7 @@ describe('computeCopilotState', () => {
       const spy = jest.spyOn(svc, 'generateFramingAsync').mockResolvedValue(undefined);
       const state = await svc.getState('u1');
       expect(state.dayFraming).toBeUndefined();
-      expect(spy).toHaveBeenCalledWith('u1', 'morning', expect.any(Array), expect.any(Array), expect.any(Date));
+      expect(spy).toHaveBeenCalledWith('u1', 'morning', expect.any(Array), expect.any(Array), expect.any(Date), 'Asia/Yekaterinburg');
       expect(store.get).toHaveBeenCalledWith('u1', '2026-08-06', 'morning');
     });
 

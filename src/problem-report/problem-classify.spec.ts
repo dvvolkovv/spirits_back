@@ -89,6 +89,7 @@ describe('isUserSideToolError: виноват ли не сервис', () => {
     'too many concurrent jobs — wait for one to finish',
     'own voice not ready — upload a voice sample first',
     'title обязателен',
+    'Часовой пояс человека неизвестен, а время названо. Спроси, в каком он городе, и повтори этот же вызов с timezone (IANA).',
     'from и to обязательны (период чтения календаря)',
     'Укажи ровно один способ времени для события: datetime (разово), recurrence (регулярный повтор) или dates (набор дат)',
     'Укажи assistant — своё имя ассистента (например "Райя"), чтобы привязать рутину к тебе.',
