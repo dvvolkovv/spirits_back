@@ -1,5 +1,5 @@
 import {
-  TELEGRAM_GUEST_NOTE, TELEGRAM_PRIVATE_NOTE, buildGroupSystemPrompt, buildGroupTurnMessage, groupRelaySessionKey,
+  GROUP_MISSED_HEADING, TELEGRAM_GUEST_NOTE, TELEGRAM_PRIVATE_NOTE, buildGroupSystemPrompt, buildGroupTurnMessage, groupRelaySessionKey,
 } from './tg-relay-prompt';
 
 describe('промпт хода Telegram через релей', () => {
@@ -82,6 +82,22 @@ describe('промпт хода Telegram через релей', () => {
     expect(m.endsWith('t')).toBe(true);
     const none = buildGroupTurnMessage({ ownerFirstName: 'Д', nowIso: 'x', profile: '', tail: 't', personal: true, filesNote: '' });
     expect(none).toBe(buildGroupTurnMessage({ ownerFirstName: 'Д', nowIso: 'x', profile: '', tail: 't', personal: true }));
+  });
+
+  it('пропущенный разговор — под своим заголовком, до новых реплик; пустой — без блока', () => {
+    const base = { ownerFirstName: 'Д', nowIso: 'x', profile: '', tail: '[Вася]: новое', personal: true };
+    const m = buildGroupTurnMessage({ ...base, missed: 'USER: [Петя]: старое\n\nASSISTANT: ответ' });
+    expect(m).toContain(GROUP_MISSED_HEADING);
+    expect(m.indexOf('[Петя]: старое')).toBeGreaterThan(m.indexOf(GROUP_MISSED_HEADING));
+    expect(m.indexOf('[Петя]: старое')).toBeLessThan(m.indexOf('Новые сообщения в группе'));
+    expect(m).toMatch(/повторно не отвечай/);
+    expect(buildGroupTurnMessage({ ...base, missed: '' })).toBe(buildGroupTurnMessage(base));
+  });
+
+  it('системный промпт группы называет блок пропущенного тем же заголовком', () => {
+    for (const custom of [false, true]) {
+      expect(buildGroupSystemPrompt({ persona: 'П', lang: 'ru', custom })).toContain(GROUP_MISSED_HEADING);
+    }
   });
 
   it('строка о недоступном — нейтральная: владелец, переславший себе сообщение, не слышит «вы не владелец»', () => {

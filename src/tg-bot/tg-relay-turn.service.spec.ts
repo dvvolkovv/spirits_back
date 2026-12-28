@@ -56,6 +56,7 @@ function make(opts: {
     relayPersona: jest.fn(async () => ({ ref: '12', systemPrompt: 'Ты Роман.' })),
     ownerProfileForTurn: jest.fn(async () => 'Любит кофе.'),
     relayColdHistory: jest.fn(async () => 'USER: [Вася]: привет'),
+    relayMissed: jest.fn(async (_c: any, _o: any) => ({ text: '', lastId: null as string | null })),
   };
   const store = new Map<string, any>([
     ...(opts.brief ? [['private_legacy:cfg-p', opts.brief] as [string, any]] : []),
@@ -452,6 +453,54 @@ describe('TgRelayTurnService: отметка хвоста', () => {
     const { svc, settings } = make();
     settings.setJson.mockRejectedValue(new Error('db down'));
     await expect(svc.generate(input(GROUP, true))).resolves.toMatchObject({ text: 'Готово', failed: false });
+  });
+});
+
+describe('TgRelayTurnService: что видела сессия группы (relay_seen)', () => {
+  const SEEN = 'relay_seen:tg_cfg-g_12_ru';
+
+  it('границы блока — отметка сессии и общая отметка хвоста; после хода отметка сессии новая', async () => {
+    const { svc, chat, router, store } = make({
+      preset: { 'relay_tail:cfg-g': { lastId: '41' }, [SEEN]: { lastId: '30' } },
+    });
+    router.relayMissed.mockResolvedValueOnce({ text: 'USER: [Петя]: старое', lastId: '40' });
+    await svc.generate(input(GROUP, true));
+    expect(router.relayMissed).toHaveBeenCalledWith(GROUP, { afterId: '30', upToId: '41' });
+    expect(turnParams(chat).message).toContain('USER: [Петя]: старое');
+    expect(store.get(SEEN)).toEqual({ lastId: '42' });
+  });
+
+  it('первый ход сессии и ход сразу после своего — в базу за пропущенным не ходим', async () => {
+    for (const preset of [{ 'relay_tail:cfg-g': { lastId: '41' } }, { 'relay_tail:cfg-g': { lastId: '41' }, [SEEN]: { lastId: '41' } }]) {
+      const { svc, router } = make({ preset });
+      await svc.generate(input(GROUP, true));
+      expect(router.relayMissed).not.toHaveBeenCalled();
+    }
+  });
+
+  it('новых реплик нет, а пропущенное подано — отметка сессии по пропущенному', async () => {
+    const { svc, router, store } = make({
+      preset: { 'relay_tail:cfg-g': { lastId: '41' }, [SEEN]: { lastId: '30' } }, tail: { text: '', lastId: null },
+    });
+    router.relayMissed.mockResolvedValueOnce({ text: 'USER: [Петя]: старое', lastId: '41' });
+    await svc.generate(input(GROUP, true));
+    expect(store.get(SEEN)).toEqual({ lastId: '41' });
+  });
+
+  it('сбой чтения пропущенного хода не роняет, отметка сессии остаётся — подаст следующий', async () => {
+    const { svc, router, store } = make({
+      preset: { 'relay_tail:cfg-g': { lastId: '41' }, [SEEN]: { lastId: '30' } },
+    });
+    router.relayMissed.mockRejectedValueOnce(new Error('db down'));
+    await expect(svc.generate(input(GROUP, true))).resolves.toMatchObject({ failed: false });
+    expect(store.get(SEEN)).toEqual({ lastId: '30' });
+  });
+
+  it('личка отметки сессии не ведёт: её разговор общий с вебом', async () => {
+    const { svc, router, store } = make();
+    await svc.generate(input(PRIVATE, true));
+    expect(router.relayMissed).not.toHaveBeenCalled();
+    expect([...store.keys()].some((k) => k.startsWith('relay_seen:'))).toBe(false);
   });
 });
 
