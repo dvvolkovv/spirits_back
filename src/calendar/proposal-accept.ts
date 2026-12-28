@@ -5,7 +5,8 @@ export type ProposalOutcome =
 
 /** Что человек вправе поправить в карточке до «Добавить». */
 export interface ProposalEdits {
-  datetime?: string;
+  /** null — время стёрли (делу оно не обязательно). */
+  datetime?: string | null;
   durationMin?: number;
   kind?: 'event' | 'task';
 }
@@ -30,6 +31,7 @@ function cleanEdits(raw: ProposalEdits | undefined): ProposalEdits {
   if (typeof raw?.datetime === 'string' && LOCAL_DATETIME.test(raw.datetime)) {
     out.datetime = raw.datetime.length === 16 ? `${raw.datetime}:00` : raw.datetime;
   }
+  if (raw?.datetime === null) out.datetime = null;
   const min = raw?.durationMin;
   if (typeof min === 'number' && Number.isInteger(min) && min >= 5 && min <= 1440) out.durationMin = min;
   if (raw?.kind === 'event' || raw?.kind === 'task') out.kind = raw.kind;
