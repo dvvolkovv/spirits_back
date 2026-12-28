@@ -200,24 +200,25 @@ export class CalendarService {
    * (rowCount>0). Идемпотентность приёма предложения строится на этом: второй accept того же id
    * вернёт false → вызывающий не создаёт второе событие (см. proposal-accept.ts).
    * edits — правки из карточки: ложатся в событие тем же UPDATE, поэтому запись и показ
-   * карточки видят одно и то же. Дату правят только у одиночного предложения (серия в
-   * карточке не редактируется), поэтому с новой датой набор `dates` из одной даты и повтор
-   * на один раз уходят: иначе запись взяла бы прежнюю дату. Повтор без своего времени
-   * («пить воду каждый день») — настоящий, он остаётся.
+   * карточки видят одно и то же. Новая дата у одиночного предложения снимает набор `dates`
+   * из одной даты и повтор на один раз: иначе запись взяла бы прежнюю дату. Настоящий повтор
+   * («пить воду каждый день», ни одного или много вхождений) остаётся.
    */
   async setProposalStatus(
     userId: string, id: string, status: 'accepted' | 'dismissed', edits: ProposalEdits = {},
   ): Promise<boolean> {
     const { kind, ...event } = edits;
+    let moved = false;
+    if ('datetime' in event) {
+      const cur = await this.pg.query(`SELECT event FROM calendar_proposals WHERE id = $1 AND user_id = $2`, [id, userId]);
+      moved = !!cur.rows[0] && expandOccurrences(cur.rows[0].event).length === 1;
+    }
     const r = await this.pg.query(
       `UPDATE calendar_proposals
           SET status = $3, kind = COALESCE($5, kind),
-              event = (CASE
-                WHEN NOT $4::jsonb ? 'datetime' THEN event
-                WHEN event->>'datetime' IS NULL THEN event - 'dates'
-                ELSE event - 'dates' - 'recurrence' END) || $4::jsonb
+              event = (CASE WHEN $6 THEN event - 'dates' - 'recurrence' ELSE event END) || $4::jsonb
         WHERE id = $1 AND user_id = $2 AND status = 'pending'`,
-      [id, userId, status, JSON.stringify(event), kind ?? null],
+      [id, userId, status, JSON.stringify(event), kind ?? null, moved],
     );
     return (r.rowCount ?? 0) > 0;
   }
