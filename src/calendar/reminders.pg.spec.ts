@@ -263,9 +263,9 @@ maybe('RemindersService против живого Postgres', () => {
         expect(await waiting()).toEqual([
           [true, '2027-01-14T15:00:00', '2027-01-14T18:00:00.000Z'], [false, '2027-01-15T15:00:00', '2027-01-15T12:00:00.000Z'],
         ]);
-        await svc.moved('u', REF, at('2027-01-15T10:00:00Z'), '2027-01-15', NOW);
         await svc.moved('u', REF, at('2027-01-16T10:00:00Z'), '2027-01-16', NOW);
-        for (const t of ['2027-01-14T18:00:00Z', '2027-01-15T10:00:00Z', '2027-01-16T10:00:00Z']) {
+        // Перенесённое 14-е, серия 15-го, перенесённое 16-е — и серия подходит к 16-му сама.
+        for (const t of ['2027-01-14T18:00:00Z', '2027-01-15T12:00:00Z', '2027-01-16T10:00:00Z']) {
           await svc.advance(await claimOne(t), { now: at(t), sent: true });
         }
         const main = await claimOne('2027-01-16T12:00:00Z');

@@ -536,6 +536,7 @@ ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now();
 - Записать предложение можно одним путём — `acceptProposal` (`src/calendar/proposal-accept.ts`): веб, лаунчер и Telegram. Второй `acceptProposal` того же предложения ничего не пишет
 - Строки и сроки — `RemindersService` (`reminders`: `pending` → `sending` → `done`/`cancelled`), отправка — `ReminderDispatchService` раз в минуту. Исход неизвестен (таймаут, упал процесс) — второй раз не шлём; Telegram точно не принял — повтор через 1, 5 и 15 минут; опоздало больше чем на 12 часов — не шлём
 - Дело перед отправкой сверяется (`ReminderTargetService`): сделано — молчим, перенесли — ждём нового срока, удалили — напоминание снимаем
+- «Через час» и перенос одного дня рутины — отдельная строка `reminders` (`snoozed`): приходит один раз, серию не сдвигает; `recurrence` в ней остаётся, чтобы «Сделано» закрыло день, а не всю рутину
 - Отменить: ассистенту — `manage_routine` с `action=cancel_reminder` (отдельный инструмент потребовал бы выката релея), в Telegram у повтора — кнопка «Больше не напоминать»
 
 ### Модель ответов: общий рубильник (`src/common/services/global-llm-provider.service.ts`, спека `docs/superpowers/specs/2026-10-31-global-llm-switch-design.md`)
