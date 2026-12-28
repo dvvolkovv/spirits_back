@@ -4,13 +4,13 @@ import { createHash } from 'crypto';
 import { PgService } from '../common/services/pg.service';
 import { ClaudeCliService } from '../common/services/claude-cli.service';
 import { YandexCalDavConnector } from './caldav';
-import { CalEvent, CalendarCreds, ProposedEvent, ProposedTask, StoredRecord, Task } from './calendar.types';
+import { CalEvent, CalendarCreds, PendingReminder, ProposedEvent, ProposedTask, StoredRecord, Task } from './calendar.types';
 import { fetchCalendarEvents, ICS_FETCH_POLICY, ICS_MAX_BYTES } from '../trip/calendar'; // read-only ICS sources (T6)
 import { assertPublicUrl, isUnsafeUrlError, safeGet } from '../common/net/safe-fetch';
 import { encryptSecret, decryptSecret } from './crypto';
 import { ExchangeEwsConnector, ExchangeCreds, EXCHANGE_URL_POLICY } from './exchange';
 import { expandOccurrences, Recurrence } from './recurrence';
-import { DEFAULT_TZ, localToInstant, offsetIso, wallClock } from '../common/timezone';
+import { DEFAULT_TZ, instantToLocal, localToInstant, offsetIso, wallClock } from '../common/timezone';
 import { TimezoneService } from '../common/services/timezone.service';
 import type { ProposalEdits } from './proposal-accept';
 import { LinkeonTasksService } from './linkeon-tasks.service';
@@ -1093,6 +1093,24 @@ export class CalendarService {
       this.logger.error(`напоминание не заведено (предложение ${proposalId}): ${e.message}`);
       return false;
     }
+  }
+
+  /** О чём Linkeon ещё напомнит — для ассистента: время местное, у встречи отдельно её начало. */
+  async listReminders(userId: string): Promise<PendingReminder[]> {
+    return ((await this.reminders?.listPending(userId)) ?? []).map((r) => ({
+      id: r.id, title: r.title, kind: r.source === 'linkeon_event' ? 'meeting' as const : 'task' as const,
+      at: instantToLocal(r.dueAt, r.tz),
+      ...(r.source === 'linkeon_event' ? { starts: r.occurrence } : {}),
+      ...(r.recurrence ? { repeat: r.recurrence } : {}),
+    }));
+  }
+
+  /** Больше не напоминать; dropMeeting — удалить и саму встречу, если её хранит Linkeon. */
+  async cancelReminder(userId: string, id: string, dropMeeting = false): Promise<{ title: string; meetingDeleted: boolean } | null> {
+    const r = await this.reminders?.cancel(userId, id);
+    if (!r) return null;
+    const drop = dropMeeting && r.source === 'linkeon_event' && !!r.refUid;
+    return { title: r.title, meetingDeleted: drop && (await this.deleteEvent(userId, r.refUid!, 'linkeon')).ok };
   }
 
   /** Дело перенесли — напоминание переезжает следом. Сбой переносу не мешает: срок сверим при отправке. */

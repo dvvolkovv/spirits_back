@@ -32,6 +32,18 @@ export interface StoredRecord {
 }
 
 /** Дело перед напоминанием. gone — закрыто или удалено целиком, closed — закрыт один день рутины. */
+/** Ближайшее напоминание — как его видит ассистент (manage_routine, action=list). */
+export interface PendingReminder {
+  id: string;
+  title: string;
+  kind: 'task' | 'meeting';
+  /** Когда напомним, местное время. */
+  at: string;
+  /** Начало встречи, местное время. */
+  starts?: string;
+  repeat?: Recurrence;
+}
+
 export type TaskState = { state: 'open'; title: string; due?: Date } | { state: 'closed' } | { state: 'gone' };
 
 export interface Task {

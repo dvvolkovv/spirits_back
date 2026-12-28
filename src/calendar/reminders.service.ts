@@ -235,6 +235,22 @@ export class RemindersService {
     );
   }
 
+  /** Что ещё придёт, ближайшие сверху. */
+  async listPending(userId: string, limit = 50): Promise<Reminder[]> {
+    const r = await this.pg.query(`SELECT * FROM reminders WHERE user_id = $1 AND status = 'pending' ORDER BY next_at LIMIT $2`, [userId, limit]);
+    return r.rows.map(toReminder);
+  }
+
+  /** Больше не напоминать — у повтора обо всех следующих разах. null — снимать нечего. */
+  async cancel(userId: string, id: string): Promise<Reminder | null> {
+    if (!UUID.test(id)) return null;
+    const r = await this.pg.query(
+      `UPDATE reminders SET status = 'cancelled' WHERE user_id = $1 AND id = $2 AND status IN ('pending','sending') RETURNING *`,
+      [userId, id],
+    );
+    return r.rows[0] ? toReminder(r.rows[0]) : null;
+  }
+
   async get(id: string): Promise<Reminder | null> {
     if (!UUID.test(id)) return null;
     const r = await this.pg.query(`SELECT * FROM reminders WHERE id = $1`, [id]);

@@ -24,7 +24,7 @@ const TOO_LATE_MS = 12 * 60 * MIN;
 /** Свой предел: у клиента Telegram он больше восьми минут, и одна зависшая отправка держала бы все остальные. */
 const SEND_TIMEOUT_MS = 1 * MIN;
 const SNOOZE_MIN = 60;
-const CALLBACK_RE = /^rem:(done|hour):([0-9a-f-]{36}):(\d{4})(\d{2})(\d{2})$/i;
+const CALLBACK_RE = /^rem:(done|hour|stop):([0-9a-f-]{36}):(\d{4})(\d{2})(\d{2})$/i;
 
 export function shouldRouteToReminders(data: string): boolean {
   return typeof data === 'string' && data.startsWith('rem:');
@@ -137,6 +137,11 @@ export class ReminderDispatchService {
         const at = await this.reminders.snooze(r, day, SNOOZE_MIN);
         return await this.edit(cb, tgText(lang, 'rem_hour', { title: r.title, time: instantToLocal(at, r.tz).slice(11, 16) }));
       }
+      if (verb === 'stop') {
+        // Снимать нечего — серия кончилась сама: человеку всё равно «больше не напомню».
+        await this.reminders.cancel(r.userId, r.id);
+        return await this.edit(cb, tgText(lang, 'rem_stopped', { title: r.title }));
+      }
       if (await this.target.done(r, day)) return await this.edit(cb, tgText(lang, 'rem_done', { title: r.title }));
     } catch (e: any) {
       this.logger.warn(`кнопка напоминания ${id} (${verb}): ${e?.message}`);
@@ -144,14 +149,15 @@ export class ReminderDispatchService {
     await this.edit(cb, `⏰ ${r.title}\n${tgText(lang, 'rem_failed')}`, this.keyboard(lang, r, day));
   }
 
-  /** У встречи кнопок нет: «сделать» её нельзя, а через час она уже идёт. */
+  /** Встречу нельзя «сделать», а через час она уже идёт. От повтора — и дела, и встречи — можно отказаться. */
   private keyboard(lang: string, r: Reminder, day: string): any {
-    if (r.source === 'linkeon_event') return {};
     const tail = `${r.id}:${day.replace(/-/g, '')}`;
-    return { reply_markup: { inline_keyboard: [[
-      { text: tgText(lang, 'rem_done_btn'), callback_data: `rem:done:${tail}` },
-      { text: tgText(lang, 'rem_hour_btn'), callback_data: `rem:hour:${tail}` },
-    ]] } };
+    const button = (verb: 'done' | 'hour' | 'stop') => ({ text: tgText(lang, `rem_${verb}_btn` as const), callback_data: `rem:${verb}:${tail}` });
+    const rows = [
+      ...(r.source === 'linkeon_event' ? [] : [[button('done'), button('hour')]]),
+      ...(r.recurrence ? [[button('stop')]] : []),
+    ];
+    return rows.length ? { reply_markup: { inline_keyboard: rows } } : {};
   }
 
   private async edit(cb: any, text: string, options: any = { reply_markup: { inline_keyboard: [] } }): Promise<void> {
