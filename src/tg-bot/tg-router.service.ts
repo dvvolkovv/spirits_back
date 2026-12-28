@@ -56,6 +56,13 @@ function groupLine(name: unknown, content: unknown): string {
   return `[${tailAuthor(name)}]: ${indentContinuation(content)}`;
 }
 
+/** Строка переписки в истории хода через релей — человека или бота. */
+function historyLine(row: { role: string; tg_user_name?: unknown; content?: unknown }): string {
+  return row.role === 'assistant'
+    ? `ASSISTANT: ${indentContinuation(row.content)}`
+    : `USER: ${groupLine(row.tg_user_name, row.content)}`;
+}
+
 /**
  * Длинный хвост — целыми строками с начала: свежие реплики важнее старых, а
  * половинка строки читалась бы как отдельная реплика. Строка длиннее предела
@@ -657,12 +664,53 @@ ${recent}
     // после смены сессии иначе стала бы поддельной строкой бота в истории.
     return rows
       .slice(0, end)
-      .map((row) =>
-        row.role === 'assistant'
-          ? `ASSISTANT: ${indentContinuation(row.content)}`
-          : `USER: ${groupLine(row.tg_user_name, row.content)}`,
-      )
+      .map(historyLine)
       .join('\n\n');
+  }
+
+  /**
+   * Что прошло в группе мимо сессии релея. Сессий у группы две — с личным
+   * владельца и гостевая (groupRelaySessionKey), отметка хвоста одна: на что
+   * ответила одна, другая второй раз не отвечает — но и не узнаёт. Историю
+   * (relayColdHistory) релей берёт только на холодном старте. Сюда же —
+   * реплики, на которые ответил старый путь.
+   *
+   * afterId — последняя реплика, которую видела эта сессия; upToId — отметка
+   * хвоста. Реплики людей — ровно те, что pendingTail с той же отметкой в хвост
+   * не берёт, плюс ответы бота. Ответы до первой реплики отброшены: это ответ
+   * самой сессии на её прошлый ход. Реплик людей нет — пусто.
+   * Оформление и пределы — как у хвоста и истории. lastId — id самой новой
+   * строки блока.
+   */
+  async relayMissed(
+    cfg: TgBotConfigRow,
+    opts: { afterId: string | number; upToId?: string | number | null },
+  ): Promise<{ text: string; lastId: string | null }> {
+    const afterId = this.tailMark(opts.afterId, cfg, 'afterId');
+    if (!afterId) return { text: '', lastId: null };
+    const upToId = this.tailMark(opts.upToId, cfg, 'upToId');
+    const r = await this.pg.query(
+      `SELECT id, role, tg_user_name, content FROM tg_bot_messages
+        WHERE config_id = $1 AND role IN ('user','assistant') AND id > $2::bigint
+          AND (role = 'assistant' OR ${
+            upToId
+              ? 'id <= $3::bigint'
+              : `created_at <= (SELECT max(created_at) FROM tg_bot_messages WHERE config_id = $1 AND role = 'assistant')`
+          })
+        ORDER BY created_at DESC, id DESC
+        LIMIT ${TAIL_ROWS + 1}`,
+      upToId ? [cfg.id, afterId, upToId] : [cfg.id, afterId],
+    );
+    const skipped = r.rows.length > TAIL_ROWS;
+    const rows: any[] = r.rows.slice(0, TAIL_ROWS).reverse();
+    const first = rows.findIndex((row) => row.role === 'user');
+    if (first < 0) return { text: '', lastId: null };
+    const lastId = rows
+      .map((row) => String(row.id))
+      .reduce((max: string, id: string) => (BigInt(id) > BigInt(max) ? id : max));
+    const { text, cut } = cutTail(rows.slice(first).map(historyLine).join('\n\n'));
+    const note = skipped ? '(пропущено более ранних реплик)' : cut ? '…' : null;
+    return { text: note ? `${note}\n${text}` : text, lastId };
   }
 
   /**

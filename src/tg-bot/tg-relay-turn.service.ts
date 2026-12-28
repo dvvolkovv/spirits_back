@@ -25,6 +25,13 @@ const legacyKey = (configId: string) => `private_legacy:${configId}`;
  */
 const tailKey = (configId: string) => `relay_tail:${configId}`;
 /**
+ * Последняя реплика группы, которую видела сессия релея. Отметка хвоста одна на
+ * группу, а сессий две (с личным и гостевая): разница между ними — то, что прошло
+ * мимо этой сессии (TgRouterService.relayMissed). Личке не нужна: её разговор
+ * общий с вебом.
+ */
+const seenKey = (relaySid: string) => `relay_seen:${relaySid}`;
+/**
  * Отметка файлов папки чата, которые уже получила сессия релея (readRelayFiles):
  * { sent: workspaceFileMark[] }. Ключ — ключ сессии, ушедший в ход: другая
  * сессия (другой ассистент, «Очистить чат», гостевой ход группы) получит папку
@@ -298,6 +305,7 @@ export class TgRelayTurnService {
       this.router.pendingTail(i.cfg, { names: true, afterId: mark }),
       this.router.relayColdHistory(i.cfg, { upToId: mark }),
     ]);
+    const missed = await this.readMissed(i.cfg, relaySid, mark);
     const wsSent = await this.readWorkspaceSent(i.cfg, relaySid);
     const { files, skipped, sentMarks } = await readRelayFiles(i.attachments, i.workspace, wsSent);
     // Taler ID — ходу с личным (спека, раздел 3): владелец один в группе тоже.
@@ -311,7 +319,7 @@ export class TgRelayTurnService {
       history,
       message: buildGroupTurnMessage({
         ownerFirstName: i.ownerFirstName, nowIso: new Date().toISOString(), profile, tail: tail.text, personal: i.personal,
-        filesNote: skippedFilesNote(skipped),
+        filesNote: skippedFilesNote(skipped), missed: missed?.text,
       }),
       files,
       products: this.productsFields(i, lang, !!i.cfg.custom_agent_id),
@@ -323,6 +331,8 @@ export class TgRelayTurnService {
     });
     if (!r.failed) {
       await this.moveTailMark(i.cfg, tail.lastId);
+      // Пропущенное не прочиталось — отметку сессии не двигаем: подаст следующий ход.
+      if (missed) await this.moveSeenMark(i.cfg, relaySid, tail.lastId ?? missed.lastId);
       await this.recordWorkspaceSent(i.cfg, relaySid, sentMarks);
     }
     return this.output(r, null);
@@ -343,6 +353,30 @@ export class TgRelayTurnService {
       this.logger.warn(`отметка хвоста не прочитана (config ${cfg.id}), ход без неё: ${e?.message}`);
       return null;
     }
+  }
+
+  /**
+   * Что прошло мимо сессии relaySid с её прошлого хода. Отметки нет — первый ход
+   * сессии, всё прошлое в history; отметка равна отметке хвоста — последней
+   * отвечала она же. Сбой чтения — null: ход идёт без блока.
+   */
+  private async readMissed(
+    cfg: TgBotConfigRow, relaySid: string, tailMark: string | null,
+  ): Promise<{ text: string; lastId: string | null } | null> {
+    try {
+      const seen = (await this.settings.getJson<{ lastId: string }>(seenKey(relaySid)))?.lastId;
+      if (!seen || seen === tailMark) return { text: '', lastId: null };
+      return await this.router.relayMissed(cfg, { afterId: seen, upToId: tailMark });
+    } catch (e: any) {
+      this.logger.warn(`пропущенное сессией не прочитано (config ${cfg.id}), ход без него: ${e?.message}`);
+      return null;
+    }
+  }
+
+  private async moveSeenMark(cfg: TgBotConfigRow, relaySid: string, lastId: string | null): Promise<void> {
+    if (!lastId) return;
+    await this.settings.setJson(seenKey(relaySid), { lastId })
+      .catch((e: any) => this.logger.warn(`отметка сессии группы не записана (config ${cfg.id}): ${e?.message}`));
   }
 
   /**
