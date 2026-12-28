@@ -10,11 +10,11 @@ import { assertPublicUrl, isUnsafeUrlError, safeGet } from '../common/net/safe-f
 import { encryptSecret, decryptSecret } from './crypto';
 import { ExchangeEwsConnector, ExchangeCreds, EXCHANGE_URL_POLICY } from './exchange';
 import { expandOccurrences, Recurrence } from './recurrence';
+import { DEFAULT_TZ, localToInstant, offsetIso, wallClock } from '../common/timezone';
+import { TimezoneService } from '../common/services/timezone.service';
 import { LinkeonTasksService } from './linkeon-tasks.service';
 import { TalerIdStoreService } from '../talerid/talerid-store.service';
 import { TalerIdCalendarConnector } from '../talerid/talerid-calendar.connector';
-
-const OFFSET = '+05:00';
 
 /**
  * Ответ многоходового quick-add (дизайн 2026-08-21-voice-clarify-dialog):
@@ -53,24 +53,22 @@ function plural(n: number, few: string, many: string): string {
   return unit >= 2 && unit <= 4 && !(tens >= 12 && tens <= 14) ? few : many;
 }
 
-/** Append the product TZ offset when the ISO string carries none (no trailing Z / ±hh:mm). */
-function withOffset(s: string): string {
-  return /[zZ]$|[+-]\d{2}:?\d{2}$/.test(s) ? s : `${s}${OFFSET}`;
+/** Начало периода по местному времени: одна дата → 00:00 этого дня в поясе tz. */
+export function parseLocalStart(s: string, tz: string = DEFAULT_TZ): Date {
+  return localToInstant(DATE_ONLY_RE.test(s) ? `${s}T00:00:00` : s, tz);
 }
-/** Parse an ISO-local range start: date-only → 00:00 that day (product TZ). */
-export function parseLocalStart(s: string): Date {
-  return new Date(withOffset(DATE_ONLY_RE.test(s) ? `${s}T00:00:00` : s));
-}
-/** Parse an ISO-local range end: a date-only bound is INCLUSIVE of that whole day → next-day 00:00
- *  (listEvents' window is half-open [start, end)); a datetime is used as-is. */
-export function parseLocalEnd(s: string): Date {
-  if (DATE_ONLY_RE.test(s)) return new Date(new Date(withOffset(`${s}T00:00:00`)).getTime() + 86_400_000);
-  return new Date(withOffset(s));
+/** Конец периода: одна дата включает ВЕСЬ день → 00:00 следующего (окно listEvents полуоткрытое
+ *  [start, end)); дата со временем берётся как есть. Следующий день — по календарю, а не +24 часа:
+ *  в сутках перевода часов их 23 или 25. */
+export function parseLocalEnd(s: string, tz: string = DEFAULT_TZ): Date {
+  if (!DATE_ONLY_RE.test(s)) return localToInstant(s, tz);
+  const [y, m, d] = s.split('-').map(Number);
+  return localToInstant(`${new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10)}T00:00:00`, tz);
 }
 
-/** Pure overlap check: does a proposed event (naive local + duration) intersect an existing CalEvent? */
-export function overlaps(p: ProposedEvent, existing: CalEvent, durationMin = 60): boolean {
-  const ps = new Date(`${p.datetime}${OFFSET}`).getTime();
+/** Pure overlap check: does a proposed event (местное время + duration) intersect an existing CalEvent? */
+export function overlaps(p: ProposedEvent, existing: CalEvent, durationMin = 60, tz: string = DEFAULT_TZ): boolean {
+  const ps = localToInstant(p.datetime, tz).getTime();
   const pe = ps + (p.durationMin ?? durationMin) * 60_000;
   const es = new Date(existing.at).getTime();
   const ee = existing.end ? new Date(existing.end).getTime() : es + 60 * 60_000;
@@ -91,7 +89,14 @@ export class CalendarService {
     private readonly talerIdConnector: TalerIdCalendarConnector,
     private readonly linkeonTasks: LinkeonTasksService,
     @Optional() private readonly claudeCli?: ClaudeCliService,
+    // Последним и @Optional: спеки собирают сервис позиционно. Без него — DEFAULT_TZ.
+    @Optional() private readonly timezones?: TimezoneService,
   ) {}
+
+  /** Пояс человека: в нём он называет время, в нём же записываем и показываем. */
+  private async tz(userId: string): Promise<string> {
+    return (await this.timezones?.forUser(userId))?.tz ?? DEFAULT_TZ;
+  }
 
   /**
    * Строгая проверка живости аккаунта (Task 9, удаление аккаунтов): один
@@ -172,12 +177,13 @@ export class CalendarService {
     // Показываем только предложения на БУДУЩЕЕ: предложение «поставить встречу вчера» для уже
     // сделанного дела висело и путало owner'а. Прошедший datetime → предложение неактуально.
     const now = Date.now();
+    const tz = r.rows.length ? await this.tz(userId) : DEFAULT_TZ;
     return r.rows
       .map((row) => ({ id: row.id, event: row.event as ProposedEvent, kind: row.kind }))
       .filter((p) => {
         const dt = p.event?.datetime;
         if (!dt) return true; // без времени (напр. dates-серия) — не отбрасываем
-        const t = new Date(`${dt}${dt.includes('+') || dt.endsWith('Z') ? '' : OFFSET}`).getTime();
+        const t = localToInstant(dt, tz).getTime();
         return Number.isNaN(t) || t >= now - 60 * 60_000; // грейс час: «идёт сейчас» ещё показываем
       });
   }
@@ -272,6 +278,7 @@ export class CalendarService {
       appPassword: decryptSecret(row.secret_enc),
       collectionUrl: row.collection_url || undefined,
       taskCollectionUrl: row.todo_collection_url || undefined,
+      tz: await this.tz(userId),
     };
   }
 
@@ -481,12 +488,13 @@ export class CalendarService {
   /**
    * Assistant-facing read over a LOCAL date/datetime range (read_calendar tool). Accepts ISO-local
    * strings without timezone — a date "2026-08-10" or a datetime "2026-08-10T09:00:00" — interpreted
-   * in the product TZ (OFFSET). A date-only `to` is INCLUSIVE of that whole day. Returns the same
+   * in the person's timezone. A date-only `to` is INCLUSIVE of that whole day. Returns the same
    * union as listEvents. Throws on an invalid/backwards range; the window is capped at 366 days.
    */
   async listEventsLocalRange(userId: string, fromLocal: string, toLocal: string): Promise<CalEvent[]> {
-    const start = parseLocalStart(fromLocal);
-    const end = parseLocalEnd(toLocal);
+    const tz = await this.tz(userId);
+    const start = parseLocalStart(fromLocal, tz);
+    const end = parseLocalEnd(toLocal, tz);
     if (isNaN(start.getTime()) || isNaN(end.getTime())) throw new Error('некорректные даты периода');
     if (end.getTime() <= start.getTime()) throw new Error('конец периода должен быть позже начала');
     if (end.getTime() - start.getTime() > 366 * 86_400_000) throw new Error('период слишком большой (максимум 366 дней)');
@@ -504,7 +512,8 @@ export class CalendarService {
     const occ = expandOccurrences(event);
     if (occ.length === 0) return [];
     const durationMin = event.durationMin ?? 60;
-    const occInstants = occ.map((o) => new Date(`${o}${OFFSET}`).getTime());
+    const tz = await this.tz(userId);
+    const occInstants = occ.map((o) => localToInstant(o, tz).getTime());
     const start = new Date(Math.min(...occInstants) - 3 * 60 * 60_000);
     const end = new Date(Math.max(...occInstants) + durationMin * 60_000 + 3 * 60 * 60_000);
     const events = await this.listEvents(userId, start, end);
@@ -514,7 +523,7 @@ export class CalendarService {
     for (const o of occ) {
       const proposedOcc: ProposedEvent = { ...event, datetime: o, recurrence: undefined, dates: undefined };
       for (const e of events) {
-        if (!overlaps(proposedOcc, e)) continue;
+        if (!overlaps(proposedOcc, e, durationMin, tz)) continue;
         const key = e.uid ?? `${e.title}|${e.at}`;
         if (seen.has(key)) continue;
         seen.add(key);
@@ -538,7 +547,7 @@ export class CalendarService {
     if (!(await this.assertActive(userId))) return { ok: false, error: 'Календарь не подключён' };
     if (await this.talerIdConnected(userId)) {
       try {
-        const { created, failed, ids } = await this.talerIdConnector.createEvent(userId, event);
+        const { created, failed, ids } = await this.talerIdConnector.createEvent(userId, event, await this.tz(userId));
         if (created > 0) this.onWrite?.(userId); // optimistic: refresh co-pilot surface now
         // Mirror the Yandex shape: on total failure give the card UI something to show.
         return { ok: created > 0, created, failed, uids: ids, error: created > 0 ? undefined : 'Не удалось записать событие' };
@@ -601,12 +610,13 @@ export class CalendarService {
     const phrase = (text || '').trim();
     if (!phrase) return { status: 'error', error: 'Пустой запрос' };
 
-    // Текущее локальное время (Екатеринбург, без DST) + СПРАВОЧНИК ДАТ на неделю вперёд. LLM плохо
+    // Текущее местное время человека + СПРАВОЧНИК ДАТ на неделю вперёд. LLM плохо
     // считает «какое число будет в воскресенье» (путал день ±1) → даём таблицу дней недели с датами,
     // модель берёт date ОТТУДА, а не вычисляет.
     const now = new Date();
-    const localNow = new Date(now.getTime() + 5 * 3600_000);
-    const nowLocalIso = localNow.toISOString().replace('Z', OFFSET);
+    const tz = await this.tz(userId);
+    const localNow = wallClock(now, tz);
+    const nowLocalIso = offsetIso(localNow.toISOString().slice(0, 19), tz);
     const dateRef = CalendarService.dateReference(localNow);
     // Многоходовость: исходная фраза + уже полученные уточнения. Сервер БЕЗ сессии — каждый ход
     // модель заново собирает слоты из всего накопленного (см. дизайн 2026-08-21-voice-clarify-dialog).
@@ -616,7 +626,7 @@ export class CalendarService {
       : '';
     const prompt =
       `Ты парсер команд добавления в календарь/дела. Текущее локальное время пользователя: ` +
-      `${nowLocalIso} (Asia/Yekaterinburg).\n` +
+      `${nowLocalIso} (${tz}).\n` +
       `Справочник дат (бери date ОТСЮДА для относительных дней, НЕ вычисляй сам):\n${dateRef}\n` +
       `Верни СТРОГО JSON без пояснений:\n` +
       `{"intent":"add"|"chat","kind":"event"|"task","title":"...",` +
@@ -649,7 +659,7 @@ export class CalendarService {
       return { status: 'error', error: 'Не удалось разобрать фразу' };
     }
 
-    const decision = CalendarService.decideQuickAdd(parsed);
+    const decision = CalendarService.decideQuickAdd(parsed, tz);
     if (decision.kind === 'chat') return { status: 'chat' };
     if (decision.kind === 'clarify') return { status: 'clarify', question: decision.question };
 
@@ -664,8 +674,8 @@ export class CalendarService {
       // якоре `due`. Пока здесь стоял `undefined`, разобранный час молча пропадал —
       // см. {@link routineDue}.
       const due = recurrence
-        ? CalendarService.routineDue(date, time, localNow)
-        : `${date}T${time || DEFAULT_TASK_TIME}:00${OFFSET}`;
+        ? CalendarService.routineDue(date, time, localNow, tz)
+        : offsetIso(`${date}T${time || DEFAULT_TASK_TIME}:00`, tz);
       const okc = await this.createTaskRouted(userId, { title, due, deadline, recurrence, note: parsed?.note });
       if (!okc) return { status: 'error', ok: false, error: 'Не удалось создать дело' };
       if (this.onWrite) this.onWrite(userId);
@@ -673,7 +683,7 @@ export class CalendarService {
       // подтверждал время по памяти о реплике человека, а не по ответу ручки.
       const whenText = recurrence
         ? CalendarService.routineWhenText(recurrence, due!)
-        : time ? this.humanWhen(`${date}T${time}:00`) : this.humanDay(date!);
+        : time ? this.humanWhen(`${date}T${time}:00`, tz) : this.humanDay(date!, tz);
       return { status: 'created', ok: true, title, kind: 'task', whenText, datetime: due };
     }
     // событие: день + время + длительность гарантированы decideQuickAdd
@@ -681,7 +691,7 @@ export class CalendarService {
     const event: ProposedEvent = { title, datetime, durationMin, note: parsed?.note };
     const res = await this.createEvent(userId, event);
     if (!res.ok) return { status: 'error', ok: false, error: res.error || 'Не удалось добавить событие' };
-    return { status: 'created', ok: true, title, kind: 'event', datetime, whenText: this.eventWhenText(datetime, durationMin) };
+    return { status: 'created', ok: true, title, kind: 'event', datetime, whenText: this.eventWhenText(datetime, durationMin, tz) };
   }
 
   /**
@@ -690,7 +700,7 @@ export class CalendarService {
    * СОБЫТИЕ = день+время+длительность; ДЕЛО = как минимум день (иначе невидимо в лаунчере);
    * РУТИНА (recurrence) = день не требуется. Переспрашиваем ТОЛЬКО недостающее (owner 2026-08-21).
    */
-  static decideQuickAdd(parsed: any):
+  static decideQuickAdd(parsed: any, tz: string = DEFAULT_TZ):
     | { kind: 'chat' }
     | { kind: 'clarify'; question: string }
     | {
@@ -718,7 +728,7 @@ export class CalendarService {
     const date = /^\d{4}-\d{2}-\d{2}$/.test(String(parsed?.date)) ? String(parsed.date) : undefined;
     const time = CalendarService.normalizeTime(parsed?.time);
     const durationMin = Number.isFinite(parsed?.durationMin) && Number(parsed.durationMin) > 0 ? Number(parsed.durationMin) : undefined;
-    const deadline = typeof parsed?.deadline === 'string' && parsed.deadline ? `${parsed.deadline}${OFFSET}` : undefined;
+    const deadline = typeof parsed?.deadline === 'string' && parsed.deadline ? offsetIso(parsed.deadline, tz) : undefined;
 
     // Рутина: день не нужен (повторяется). Создаём сразу.
     if (recurrence) return { kind: 'create', itemKind: 'task', title, time, durationMin, recurrence, deadline };
@@ -763,13 +773,13 @@ export class CalendarService {
    * Строго в будущем: якорь, совпавший с текущей минутой, означал бы вхождение
    * «прямо сейчас», которого человек не просил.
    *
-   * [localNow] уже сдвинут в местное время (+05:00) — части читаются через
+   * [localNow] уже сдвинут в местное время (wallClock) — части читаются через
    * getUTC*, ровно как в {@link dateReference}.
    */
-  static routineDue(date: string | undefined, time: string | undefined, localNow: Date): string {
+  static routineDue(date: string | undefined, time: string | undefined, localNow: Date, tz: string = DEFAULT_TZ): string {
     const hhmm = CalendarService.normalizeTime(time) || DEFAULT_TASK_TIME;
     const day = date && DATE_ONLY_RE.test(date) ? date : CalendarService.nearestDay(hhmm, localNow);
-    return `${day}T${hhmm}:00${OFFSET}`;
+    return offsetIso(`${day}T${hhmm}:00`, tz);
   }
 
   /** День ближайшего будущего вхождения: сегодня, если час ещё впереди, иначе завтра. */
@@ -831,7 +841,7 @@ export class CalendarService {
   }
 
   /** Справочник «дата → день недели» на 8 дней от сегодня — чтобы LLM брал дату относительного дня
-   *  по таблице, а не вычислял (путал ±1). [localNow] уже сдвинут в местное время (+05:00). */
+   *  по таблице, а не вычислял (путал ±1). [localNow] уже сдвинут в местное время (wallClock). */
   static dateReference(localNow: Date): string {
     const wd = ['воскресенье', 'понедельник', 'вторник', 'среда', 'четверг', 'пятница', 'суббота'];
     const lines: string[] = [];
@@ -876,42 +886,36 @@ export class CalendarService {
     return this.claudeCli ? await this.claudeCli.text(prompt, { model: 'claude-haiku-4-5' }) : null;
   }
 
+  /** «сегодня» / «завтра» / «26.08» — день [day] (местные часы, wallClock) относительно сегодня в поясе tz. */
+  private relativeDay(day: Date, tz: string): string {
+    const today = wallClock(new Date(), tz);
+    const utcDay = (d: Date) => Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+    const diff = Math.round((utcDay(day) - utcDay(today)) / 86400_000);
+    if (diff === 0) return 'сегодня';
+    if (diff === 1) return 'завтра';
+    return `${String(day.getUTCDate()).padStart(2, '0')}.${String(day.getUTCMonth() + 1).padStart(2, '0')}`;
+  }
+
   /** «сегодня 11:00» / «завтра 15:30» / «29.07 11:00» — для inline-подтверждения в виджете. */
-  private humanWhen(datetimeLocal: string): string {
-    const t = new Date(`${datetimeLocal}${datetimeLocal.includes('+') || datetimeLocal.endsWith('Z') ? '' : OFFSET}`);
+  private humanWhen(datetimeLocal: string, tz: string): string {
+    const t = localToInstant(datetimeLocal, tz);
     if (Number.isNaN(t.getTime())) return datetimeLocal;
-    const nowY = new Date(Date.now() + 5 * 3600_000);
-    const evY = new Date(t.getTime() + 5 * 3600_000);
-    const hh = String(evY.getUTCHours()).padStart(2, '0');
-    const mm = String(evY.getUTCMinutes()).padStart(2, '0');
-    const dayDiff = Math.floor((Date.UTC(evY.getUTCFullYear(), evY.getUTCMonth(), evY.getUTCDate()) -
-      Date.UTC(nowY.getUTCFullYear(), nowY.getUTCMonth(), nowY.getUTCDate())) / 86400_000);
-    const when = dayDiff === 0 ? 'сегодня' : dayDiff === 1 ? 'завтра'
-      : `${String(evY.getUTCDate()).padStart(2, '0')}.${String(evY.getUTCMonth() + 1).padStart(2, '0')}`;
-    return `${when} ${hh}:${mm}`;
+    const local = wallClock(t, tz);
+    return `${this.relativeDay(local, tz)} ${local.toISOString().slice(11, 16)}`;
   }
 
   /** «сегодня» / «завтра» / «26.08» — для дела без конкретного времени (день есть, часа нет). */
-  private humanDay(dateStr: string): string {
-    const t = new Date(`${dateStr}T12:00:00${OFFSET}`);
-    if (Number.isNaN(t.getTime())) return dateStr;
-    const nowY = new Date(Date.now() + 5 * 3600_000);
-    const evY = new Date(t.getTime() + 5 * 3600_000);
-    const dayDiff = Math.floor((Date.UTC(evY.getUTCFullYear(), evY.getUTCMonth(), evY.getUTCDate()) -
-      Date.UTC(nowY.getUTCFullYear(), nowY.getUTCMonth(), nowY.getUTCDate())) / 86400_000);
-    return dayDiff === 0 ? 'сегодня' : dayDiff === 1 ? 'завтра'
-      : `${String(evY.getUTCDate()).padStart(2, '0')}.${String(evY.getUTCMonth() + 1).padStart(2, '0')}`;
+  private humanDay(dateStr: string, tz: string): string {
+    const day = new Date(`${dateStr}T00:00:00Z`);
+    return Number.isNaN(day.getTime()) ? dateStr : this.relativeDay(day, tz);
   }
 
   /** «завтра 15:00–16:00» — событие с длительностью показываем ЯВНО (длительность не прячем). */
-  private eventWhenText(datetimeLocal: string, durationMin: number): string {
-    const start = new Date(`${datetimeLocal}${datetimeLocal.includes('+') || datetimeLocal.endsWith('Z') ? '' : OFFSET}`);
-    if (Number.isNaN(start.getTime())) return this.humanWhen(datetimeLocal);
-    const end = new Date(start.getTime() + durationMin * 60_000);
-    const endY = new Date(end.getTime() + 5 * 3600_000);
-    const eh = String(endY.getUTCHours()).padStart(2, '0');
-    const em = String(endY.getUTCMinutes()).padStart(2, '0');
-    return `${this.humanWhen(datetimeLocal)}–${eh}:${em}`;
+  private eventWhenText(datetimeLocal: string, durationMin: number, tz: string): string {
+    const start = localToInstant(datetimeLocal, tz);
+    if (Number.isNaN(start.getTime())) return this.humanWhen(datetimeLocal, tz);
+    const end = wallClock(new Date(start.getTime() + durationMin * 60_000), tz);
+    return `${this.humanWhen(datetimeLocal, tz)}–${end.toISOString().slice(11, 16)}`;
   }
 
   /** Толерантный JSON-парсер (модель иногда оборачивает в markdown/прозу). */
@@ -947,7 +951,8 @@ export class CalendarService {
   ): Promise<boolean> {
     const title = String(event?.title || '').trim();
     if (!title) return false;
-    const anchor = (dt?: string) => (dt ? withOffset(dt) : undefined);
+    const tz = await this.tz(userId);
+    const anchor = (dt?: string) => (dt ? offsetIso(dt, tz) : undefined);
     try {
       if (event.dates && event.dates.length) {
         let ok = true;

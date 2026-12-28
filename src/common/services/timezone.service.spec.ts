@@ -3,7 +3,7 @@ import { TimezoneService } from './timezone.service';
 
 describe('TimezoneService: пояс человека из профиля', () => {
   const make = (row: any) => {
-    const pg = { query: jest.fn(async () => { if (row instanceof Error) throw row; return { rows: row ? [row] : [], rowCount: 1 }; }) };
+    const pg = { query: jest.fn(async (_sql: string, _params?: unknown[]): Promise<any> => { if (row instanceof Error) throw row; return { rows: row ? [row] : [], rowCount: 1 }; }) };
     return { pg, svc: new TimezoneService(pg as any) };
   };
   it('известный пояс — known; пустой, кривой и сбой базы — прежний пояс и known: false', async () => {
