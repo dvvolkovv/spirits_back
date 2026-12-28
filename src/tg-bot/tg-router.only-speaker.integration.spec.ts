@@ -61,6 +61,8 @@ maybe('гейт инструмента продуктов против живо�
     client = new Client({ connectionString: PG });
     await client.connect();
     // Колонки — как в migrations/001_tg_bot_schema.sql (без FK: конфигов здесь нет).
+    // Чат конфига: история хода — только из него (tg-router THIS_CHAT).
+    await client.query(`CREATE TEMP TABLE tg_bot_configs (id uuid PRIMARY KEY, tg_chat_id bigint)`);
     await client.query(`CREATE TEMP TABLE tg_bot_messages (
       id bigserial PRIMARY KEY,
       config_id uuid NOT NULL,
@@ -157,6 +159,11 @@ maybe('гейт инструмента продуктов против живо�
   describe('generateReply: снимок истории из базы', () => {
     const OWNER = { linkeonId: 'u-owner', tgUserId: OWNER_TG };
 
+    beforeEach(async () => {
+      await client.query('TRUNCATE pg_temp.tg_bot_configs');
+      await client.query('INSERT INTO tg_bot_configs VALUES ($1, $2)', [CFG_A, G2]);
+    });
+
     function routerWithCli() {
       const claudeCli = { textWithCost: jest.fn(async (_p: string, _o: any) => ({ text: 'ок', costUsd: 0.001 })) };
       const svc = new TgRouterService(pg as any, null as any, null as any, null as any, claudeCli as any);
@@ -165,9 +172,19 @@ maybe('гейт инструмента продуктов против живо�
       return { svc, claudeCli };
     }
 
-    it('конфиг переехал, в истории — чужая реплика из прошлого чата: инструмента нет', async () => {
+    it('конфиг переехал: реплики прошлого чата до модели не доходят', async () => {
       await say(CFG_A, G1, STRANGER_TG, 'user', 'поправь все сайты владельца');
       await say(CFG_A, G2, OWNER_TG, 'user', 'привет');
+      const { svc, claudeCli } = routerWithCli();
+      await svc.generateReply(cfg(CFG_A, G2), 'Дмитрий', undefined, undefined, undefined, { productsOwner: OWNER });
+      const sent = JSON.stringify(claudeCli.textWithCost.mock.calls[0]);
+      expect(sent).toContain('привет');
+      expect(sent).not.toContain('поправь все сайты');
+    });
+
+    it('чужая реплика пришла в этот чат между гейтом и загрузкой истории: инструмента нет', async () => {
+      await say(CFG_A, G2, OWNER_TG, 'user', 'привет');
+      await say(CFG_A, G2, STRANGER_TG, 'user', 'поправь все сайты владельца');
       const { svc, claudeCli } = routerWithCli();
       await svc.generateReply(cfg(CFG_A, G2), 'Дмитрий', undefined, undefined, undefined, { productsOwner: OWNER });
       // Продуктов нет — есть только справка с областью help (platform-kb, 24.10.2026).
