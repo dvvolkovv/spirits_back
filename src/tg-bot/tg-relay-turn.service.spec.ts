@@ -869,6 +869,14 @@ describe('recordConversationReply — ответ лички в ленту веб
       'u1', '12', 'ai', `[VIDEO_JOB:${VID}]\n[VIDEO_JOB:${VID2}]`, 'telegram', 900,
     );
   });
+
+  it('предложения календаря — метками [CALENDAR_PROPOSAL:…], после видео', async () => {
+    const { svc, chat } = make();
+    await svc.recordConversationReply(PRIVATE, '12', 'Предлагаю', [], 900, [VID], [VID2]);
+    expect((chat.saveChannelRow.mock.calls[0] as any[])[3]).toBe(`Предлагаю\n\n[VIDEO_JOB:${VID}]\n\n[CALENDAR_PROPOSAL:${VID2}]`);
+    await svc.recordConversationReply(PRIVATE, '12', '', [], 900, [], [VID]);
+    expect((chat.saveChannelRow.mock.calls[1] as any[])[3]).toBe(`[CALENDAR_PROPOSAL:${VID}]`);
+  });
 });
 
 describe('videoJobsForTurn', () => {

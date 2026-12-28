@@ -113,3 +113,35 @@ describe('TgRelaySettings', () => {
     expect(String(pg.query.mock.calls[0][0])).toMatch(/ON CONFLICT \(key\) DO NOTHING RETURNING key/);
   });
 });
+
+describe('calendarMode — карточки и напоминания в Telegram', () => {
+  afterEach(() => jest.restoreAllMocks());
+  const make = (rows: any[]) => {
+    const pg = { query: jest.fn(async (_sql: string, _p?: any[]) => ({ rows })) };
+    const s = new TgRelaySettings(pg as any);
+    (s as any).logger = { warn: jest.fn() };
+    return { s, pg };
+  };
+
+  it('on — только явным значением; нет строки или незнакомое — off', async () => {
+    expect(await make([{ value: 'on' }]).s.calendarMode()).toBe('on');
+    expect(await make([]).s.calendarMode()).toBe('off');
+    expect(await make([{ value: 'owner' }]).s.calendarMode()).toBe('off');
+    expect(await make([{ value: true }]).s.calendarMode()).toBe('off');
+  });
+
+  it('свой кеш: режим релея и режим календаря друг друга не подменяют', async () => {
+    const pg = { query: jest.fn(async (sql: string, p?: any[]) => ({
+      rows: [{ value: `${sql} ${p ?? ''}`.includes('tg_calendar_mode') ? 'on' : 'owner' }],
+    })) };
+    const s = new TgRelaySettings(pg as any);
+    expect([await s.mode(), await s.calendarMode(), await s.mode(), await s.calendarMode()]).toEqual(['owner', 'on', 'owner', 'on']);
+    expect(pg.query).toHaveBeenCalledTimes(2);
+  });
+
+  it('сбой базы без удачного чтения — off', async () => {
+    const s = new TgRelaySettings({ query: jest.fn().mockRejectedValue(new Error('нет связи')) } as any);
+    (s as any).logger = { warn: jest.fn() };
+    expect(await s.calendarMode()).toBe('off');
+  });
+});

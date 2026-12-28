@@ -117,6 +117,23 @@ describe('роутинг блога в живом обработчике', () =>
     expect(identity.getLinkeonIdByTgUserId).not.toHaveBeenCalled();
   });
 
+  it('кнопка карточки календаря — в её обработчик до проверки привязки; без сервиса спиннер гасится', async () => {
+    const calendarCards = { handleCallback: jest.fn() };
+    const build = (cards?: any) => new TgBotService(
+      pg as any, identity as any, {} as any, configs as any, {} as any, {} as any, {} as any,
+      commands as any, {} as any, grammy as any, {} as any, {} as any, blog as any,
+      undefined, undefined, undefined, undefined, undefined, undefined, cards,
+    );
+    identity.getLinkeonIdByTgUserId.mockResolvedValue(null);
+    const cb = { id: 'cb6', data: 'cal:ok:11111111-2222-3333-4444-555555555555', from: { id: 42 }, message: { chat: { id: 42 } } };
+    await (build(calendarCards) as any).handleCallbackQuery(cb);
+    expect(calendarCards.handleCallback).toHaveBeenCalledWith(cb);
+    expect(grammy.answerCallbackQuery).not.toHaveBeenCalledWith('cb6', {});
+    await (build() as any).handleCallbackQuery(cb);
+    expect(grammy.answerCallbackQuery).toHaveBeenCalledWith('cb6', {});
+    expect(identity.getLinkeonIdByTgUserId).not.toHaveBeenCalled();
+  });
+
   // Без TgProductActionsService (сервис @Optional, модуль мог собраться без
   // ProductsModule) кнопка карточки всё равно должна погасить спиннер у
   // нажавшего — иначе он крутится вечно (item 6 ревью задачи 12).

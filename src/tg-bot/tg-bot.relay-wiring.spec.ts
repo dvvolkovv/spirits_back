@@ -47,6 +47,8 @@ interface MakeOpts {
   generate?: (i: any) => Promise<any>;
   videoJobs?: string[];
   withProductCards?: boolean;
+  /** Предложения календаря этого хода; undefined — сервиса карточек нет. */
+  proposals?: string[];
 }
 
 function make(o: MakeOpts = {}) {
@@ -101,6 +103,10 @@ function make(o: MakeOpts = {}) {
   };
   const misc = { generateImage: jest.fn(async () => ({ images: [{ url: 'https://s3/cat.png' }] })) };
   const productActionsTg = o.withProductCards ? { sendForTurn: jest.fn(async (..._a: any[]) => {}) } : undefined;
+  const calendarCards = o.proposals === undefined ? undefined : {
+    idsForTurn: jest.fn(async (_u: string, _t: string) => o.proposals!),
+    sendForTurn: jest.fn(async (..._a: any[]) => { order.push('calendar_cards'); }),
+  };
   const relayTurn = o.route === undefined ? undefined : {
     routeFor: jest.fn(async (_personal: boolean) => {
       if (o.route instanceof Error) throw o.route;
@@ -114,11 +120,11 @@ function make(o: MakeOpts = {}) {
   const svc = new TgBotService(
     pg as any, identity as any, null as any, null as any, router as any,
     null as any, billing as any, commands as any, meetings as any, grammy as any, misc as any, null as any,
-    null as any, undefined, undefined, undefined, productActionsTg as any, undefined, relayTurn as any,
+    null as any, undefined, undefined, undefined, productActionsTg as any, undefined, relayTurn as any, calendarCards as any,
   );
   (svc as any).logger = { error: jest.fn(), warn: jest.fn(), log: jest.fn(), debug: jest.fn() };
   const photo = jest.spyOn(svc as any, 'sendPhotoFromUrl').mockImplementation(async (..._a: any[]) => { order.push('photo'); });
-  return { svc, order, pg, router, billing, grammy, misc, relayTurn: relayTurn!, productActionsTg: productActionsTg!, photo };
+  return { svc, order, pg, router, billing, grammy, misc, relayTurn: relayTurn!, productActionsTg: productActionsTg!, calendarCards: calendarCards!, photo };
 }
 
 const genInput = (relayTurn: { generate: jest.Mock }) => relayTurn.generate.mock.calls[0][0];
@@ -238,7 +244,7 @@ describe('ход через релей', () => {
     );
     // В ленту веба — ответ как есть: веб рисует разметку сам.
     expect(relayTurn.recordConversationReply).toHaveBeenCalledWith(
-      PRIVATE_CFG, '12', relayOut().text, relayOut().files, 900, [],
+      PRIVATE_CFG, '12', relayOut().text, relayOut().files, 900, [], [],
     );
     expect(relayTurn.clearTailMark).not.toHaveBeenCalled();
     expect(router.persistTurnFailure).not.toHaveBeenCalled();
@@ -294,7 +300,7 @@ describe('ход через релей', () => {
     const { svc, relayTurn } = make({ route: { mode: 'on', route: 'relay' }, out: relayOut({ videoJobIds: ['v1'] }) });
     await (svc as any).handleChatMessage(privateMsg(), PRIVATE_CFG);
     expect(relayTurn.recordConversationReply).toHaveBeenCalledWith(
-      PRIVATE_CFG, '12', relayOut().text, relayOut().files, 900, ['v1'],
+      PRIVATE_CFG, '12', relayOut().text, relayOut().files, 900, ['v1'], [],
     );
   });
 
@@ -551,5 +557,69 @@ describe('сбои хода через релей', () => {
     await expect((svc as any).handleChatMessage(privateMsg(), PRIVATE_CFG)).rejects.toThrow('stream aborted');
     expect(order).not.toContain('video_row');
     expect(order.some((x) => x.startsWith(`edit:${FAILED}`))).toBe(true);
+  });
+});
+
+// Карточки календаря (спека 2026-12-28-tg-bot-calendar-reminders, раздел 3).
+describe('ход через релей: предложения календаря', () => {
+  const route = { mode: 'on', route: 'relay' } as const;
+
+  it('карточки уходят после ответа, по метке этого хода, владельцу', async () => {
+    const { svc, order, relayTurn, calendarCards } = make({ route, proposals: ['p1'] });
+    await (svc as any).handleChatMessage(privateMsg(), PRIVATE_CFG);
+    expect(calendarCards.sendForTurn).toHaveBeenCalledTimes(1);
+    expect(calendarCards.sendForTurn).toHaveBeenCalledWith({
+      userId: 'u-owner', turn: genInput(relayTurn).turn, sourceChatId: 111, lang: expect.any(String),
+    });
+    expect(order.indexOf('send:Готово. Таблица ниже.')).toBeLessThan(order.indexOf('calendar_cards'));
+  });
+
+  it('личка: метки предложений — в ленту веба, там та же карточка', async () => {
+    const { svc, relayTurn } = make({ route, proposals: ['p1', 'p2'] });
+    await (svc as any).handleChatMessage(privateMsg(), PRIVATE_CFG);
+    expect(relayTurn.recordConversationReply).toHaveBeenCalledWith(
+      PRIVATE_CFG, '12', relayOut().text, relayOut().files, 900, [], ['p1', 'p2'],
+    );
+  });
+
+  it('группа владельца: карточку просим отправить, чат-источник — группа', async () => {
+    const { svc, calendarCards } = make({ route, proposals: ['p1'], out: relayOut({ conversation: null }) });
+    await (svc as any).handleChatMessage(groupMsg(111), GROUP_CFG);
+    expect(calendarCards.sendForTurn.mock.calls[0][0].sourceChatId).toBe(-100123);
+  });
+
+  it('ход без личного и старый путь — карточек не ищем', async () => {
+    const guest = make({ route, proposals: ['p1'], out: relayOut({ conversation: null }) });
+    await (guest.svc as any).handleChatMessage(groupMsg(222), GROUP_CFG);
+    expect(guest.calendarCards.sendForTurn).not.toHaveBeenCalled();
+    const legacy = make({ route: { mode: 'off', route: 'legacy' }, proposals: ['p1'] });
+    await (legacy.svc as any).handleChatMessage(privateMsg(), PRIVATE_CFG);
+    expect(legacy.calendarCards.sendForTurn).not.toHaveBeenCalled();
+  });
+
+  it('ход упал после предложения — карточка всё равно приходит, один раз', async () => {
+    const { svc, order, calendarCards } = make({ route, proposals: ['p1'], generate: async () => { throw new Error('stream aborted'); } });
+    await expect((svc as any).handleChatMessage(privateMsg(), PRIVATE_CFG)).rejects.toThrow('stream aborted');
+    expect(calendarCards.sendForTurn).toHaveBeenCalledTimes(1);
+    expect(order.findIndex((x) => x.startsWith(`edit:${FAILED}`))).toBeLessThan(order.indexOf('calendar_cards'));
+  });
+
+  it('ответ не доставлен — карточка всё равно приходит', async () => {
+    const { svc, grammy, calendarCards } = make({ route, proposals: ['p1'] });
+    grammy.sendMessage.mockImplementation(async (_c: number, text: string) => {
+      if (text === 'Готово. Таблица ниже.') throw new Error('400: Bad Request');
+      return { message_id: 55 };
+    });
+    await expect((svc as any).handleChatMessage(privateMsg(), PRIVATE_CFG)).rejects.toThrow('400');
+    expect(calendarCards.sendForTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it('сбой карточек и поиска меток хода не роняет ответ и списание', async () => {
+    const { svc, billing, relayTurn, calendarCards } = make({ route, proposals: ['p1'] });
+    calendarCards.sendForTurn.mockRejectedValue(new Error('нет связи'));
+    calendarCards.idsForTurn.mockRejectedValue(new Error('нет связи'));
+    await (svc as any).handleChatMessage(privateMsg(), PRIVATE_CFG);
+    expect(billing.deduct).toHaveBeenCalledWith('u-owner', 900);
+    expect(relayTurn.recordConversationReply).toHaveBeenCalledTimes(1);
   });
 });

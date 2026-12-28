@@ -415,3 +415,14 @@ describe('CalendarService.connect — whitelist provider (review I-1)', () => {
     expect(pg.query).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO calendar_connections'), expect.anything());
   });
 });
+
+describe('getStatus: Taler ID — тоже подключённый календарь', () => {
+  const make = (conn: any) => new CalendarService(
+    activeRowsPg() as any, { getConnection: jest.fn(async () => conn) } as any, {} as any, {} as any,
+  );
+  it('отдельным полем: connected — по-прежнему про Яндекс', async () => {
+    expect(await make({ status: 'connected' }).getStatus('u1')).toMatchObject({ connected: false, talerid: { connected: true } });
+    expect(await make(null).getStatus('u1')).toMatchObject({ connected: false, talerid: { connected: false } });
+    expect(await make({ status: 'error' }).getStatus('u1')).toMatchObject({ talerid: { connected: false } });
+  });
+});

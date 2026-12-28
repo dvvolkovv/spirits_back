@@ -64,6 +64,17 @@ describe('модуль бота: ход через релей подключён
     expect(find(container, TgBotService).relayTurn.chat).toBe(chat);
   });
 
+  // Оба места — @Optional: без сторожа карточки молча не приходили бы, а инструмент молча отказывал.
+  it('карточки календаря: сервис у бота, переключатель — у точки инструментов Linkeon', () => {
+    const { TgCalendarCardsService } = require('./tg-calendar-cards.service');
+    const { McpController } = require('../mcp/mcp.controller');
+    const { CalendarService } = require('../calendar/calendar.service');
+    const cards = find(container, TgBotService).calendarCards;
+    expect(cards).toBeInstanceOf(TgCalendarCardsService);
+    expect(cards.calendar).toBeInstanceOf(CalendarService);
+    expect(find(container, McpController).settings).toBeInstanceOf(TgRelaySettings);
+  });
+
   it('без ChatModule в imports бота граф ломается — проверка не резиновая', async () => {
     const { AppModule } = require('../app.module');
     const imports = Reflect.getMetadata('imports', TgBotModule);
