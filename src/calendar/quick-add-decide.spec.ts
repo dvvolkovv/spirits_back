@@ -22,6 +22,15 @@ describe('CalendarService.decideQuickAdd', () => {
     expect(d).toMatchObject({ kind: 'create', itemKind: 'event', title: 'встреча', date: '2026-08-23', time: '15:00', durationMin: 60 });
   });
 
+  it('срок «до 18:00» — час названного дня; негодный срок не роняет добавление', () => {
+    const base = { intent: 'add', kind: 'event', title: 'созвон', date: '2026-08-23', time: '17:00' };
+    const at = (deadline: unknown, extra = {}) => (CalendarService.decideQuickAdd({ ...base, deadline, ...extra }, 'Europe/Moscow') as any);
+    expect(at('18:00').deadline).toBe('2026-08-23T18:00:00+03:00');
+    expect(at('2026-08-24T18:00:00').deadline).toBe('2026-08-24T18:00:00+03:00');
+    for (const bad of ['null', 'вечером', '25:70', 5]) expect(at(bad)).toMatchObject({ kind: 'create', deadline: undefined });
+    expect(at('18:00', { kind: 'task', date: null, recurrence: { freq: 'daily' } })).toMatchObject({ kind: 'create', deadline: undefined });
+  });
+
   it('событие без времени (только день) → переспрос времени', () => {
     const d = decide({ intent: 'add', kind: 'event', title: 'рыбалка', date: '2026-08-23' });
     expect(d.kind).toBe('clarify');

@@ -70,6 +70,30 @@ describe('ContextService', () => {
     expect(bad.text).not.toContain('DROP TABLE');
   });
 
+  // Запись голосом идёт в поясе профиля (quickAddFromText). Пока звонок считал
+  // «сейчас» и день по Екатеринбургу, встреча, поставленная москвичом на 15:00,
+  // в ответе на «что у меня завтра?» звучала как 17:00.
+  it('клиент пояса не прислал — берём из профиля; присланный важнее', async () => {
+    const forUser = jest.fn(async () => ({ tz: 'Europe/Moscow', known: true }));
+    const trip = { getState: async () => ({ events: [{ at: '2030-01-10T12:00:00.000Z', title: 'Созвон' }], tasks: [] }) } as any;
+    const svc = new ContextService(pgEmpty(), trip, undefined, undefined, undefined, undefined, { forUser } as any);
+
+    const call = await svc.build('u1', 'voice-launcher');
+    expect(call.text).toContain('(пояс Europe/Moscow)');
+    expect(call.text).toContain('15:00 — Созвон');
+    expect(await svc.scheduleText('u1')).toContain('15:00 — Созвон');
+    expect(forUser).toHaveBeenCalledWith('u1');
+
+    const own = await svc.build('u1', 'voice-launcher', { clientTz: 'Europe/Lisbon' });
+    expect(own.text).toContain('(пояс Europe/Lisbon)');
+  });
+
+  it('пояс из профиля не прочитался — звонок собирается по умолчанию', async () => {
+    const forUser = jest.fn(async () => { throw new Error('база прилегла'); });
+    const svc = new ContextService(pgEmpty(), undefined, undefined, undefined, undefined, undefined, { forUser } as any);
+    expect((await svc.build('u1', 'voice-launcher')).text).toContain('(пояс Asia/Yekaterinburg)');
+  });
+
   it('день собирается из состояния лаунчера и несёт отметку снимка', async () => {
     const trip = {
       getState: jest.fn().mockResolvedValue({

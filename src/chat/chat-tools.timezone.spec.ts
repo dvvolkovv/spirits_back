@@ -39,6 +39,8 @@ describe('инструменты календаря: пояс человека',
     const r: any = await svc.executeTool('u', 'propose_calendar_event', { title: 'X', datetime: at });
     expect(r).toMatchObject({ ok: false, need_timezone: true });
     expect(r.error).toMatch(/город/);
+    // Веб называет пояс в каждом сообщении — тогда спрашивать человека незачем.
+    expect(r.error).toContain('«Время пользователя»');
     expect(calendar.saveProposal).not.toHaveBeenCalled();
   });
 

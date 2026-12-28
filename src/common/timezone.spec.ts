@@ -17,6 +17,17 @@ describe('пояс человека', () => {
   });
   it('несуществующий час перевода — час вперёд, не NaN', () => {
     expect(localToInstant('2026-03-29T02:30:00', 'Europe/Berlin').toISOString()).toBe('2026-03-29T01:30:00.000Z');
+    // Западнее Гринвича первое приближение попадало уже за перевод, и час уезжал назад.
+    expect(localToInstant('2026-03-08T02:30:00', 'America/New_York').toISOString()).toBe('2026-03-08T07:30:00.000Z');
+  });
+  it('offsetIso называет тот же момент, что localToInstant, — и в несуществующий час', () => {
+    for (const [at, tz] of [['2026-03-08T02:30:00', 'America/New_York'], ['2026-03-29T02:30:00', 'Europe/Berlin'],
+      ['2026-10-25T02:30:00', 'Europe/Berlin'], ['2026-11-01T01:30:00', 'America/New_York'], ['2026-07-20T15:00:00', 'Asia/Kolkata']]) {
+      expect(new Date(offsetIso(at, tz)).getTime()).toBe(localToInstant(at, tz).getTime());
+    }
+  });
+  it('неразборчивое время offsetIso отдаёт как есть, а не бросает', () => {
+    for (const bad of ['18:00', 'null', 'завтра']) expect(offsetIso(bad, 'Europe/Moscow')).toBe(bad);
   });
   it('строка со смещением — уже момент, пояс не применяется', () => {
     expect(localToInstant('2026-07-20T15:00:00+03:00', 'Asia/Tokyo').toISOString()).toBe('2026-07-20T12:00:00.000Z');
