@@ -52,6 +52,12 @@ describe('acceptProposal / dismissProposal', () => {
     expect(bad.setProposalStatus).toHaveBeenCalledWith('u', 'p', 'accepted', {});
   });
 
+  it('у дела стёрли время — null доходит до базы, у события без времени — отказ', async () => {
+    const c = cal({ proposal: { kind: 'task', event: { title: 'X', datetime: null }, status: 'accepted' } });
+    expect(await accept(c, { datetime: null, kind: 'task' })).toMatchObject({ outcome: 'accepted' });
+    expect(c.setProposalStatus).toHaveBeenCalledWith('u', 'p', 'accepted', { datetime: null, kind: 'task' });
+  });
+
   it('событие без времени (дело переключили в событие) — не записываем', async () => {
     const c = cal({ proposal: { kind: 'event', event: { title: 'X' }, status: 'accepted' } });
     expect(await accept(c)).toEqual({ outcome: 'failed', error: 'Укажите дату и время события' });
