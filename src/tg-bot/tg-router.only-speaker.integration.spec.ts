@@ -61,7 +61,7 @@ maybe('гейт инструмента продуктов против живо�
     client = new Client({ connectionString: PG });
     await client.connect();
     // Колонки — как в migrations/001_tg_bot_schema.sql (без FK: конфигов здесь нет).
-    // Чат конфига: история хода — только из него (tg-router THIS_CHAT).
+    // Чат конфига: история хода — только из него (tg-router thisChat).
     await client.query(`CREATE TEMP TABLE tg_bot_configs (id uuid PRIMARY KEY, tg_chat_id bigint)`);
     await client.query(`CREATE TEMP TABLE tg_bot_messages (
       id bigserial PRIMARY KEY,

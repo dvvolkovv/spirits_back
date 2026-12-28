@@ -156,6 +156,47 @@ describe('бота переподключили к другой группе: ф
   });
 });
 
+describe('чистка рабочих папок обходит и запасной корень', () => {
+  const DAY = 86_400_000;
+  const saved = { main: process.env.TG_WORKSPACE_ROOT, spare: process.env.TG_WORKSPACE_FALLBACK_ROOT };
+  let main: string;
+  let spare: string;
+
+  /** Папка чата, где последний раз что-то меняли days дней назад. */
+  const chatDir = (root: string, name: string, days: number) => {
+    fs.mkdirSync(path.join(root, name));
+    const f = path.join(root, name, 'a.txt');
+    fs.writeFileSync(f, 'x');
+    const at = new Date(Date.now() - days * DAY);
+    fs.utimesSync(f, at, at);
+  };
+
+  beforeEach(() => {
+    main = tmpRoot(); spare = tmpRoot();
+    process.env.TG_WORKSPACE_ROOT = main;
+    process.env.TG_WORKSPACE_FALLBACK_ROOT = spare;
+  });
+  afterEach(() => {
+    for (const [key, value] of [['TG_WORKSPACE_ROOT', saved.main], ['TG_WORKSPACE_FALLBACK_ROOT', saved.spare]] as const) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  });
+
+  it('старые папки уходят из обоих корней, свежие остаются', async () => {
+    for (const root of [main, spare]) { chatDir(root, 'old', 8); chatDir(root, 'fresh', 1); }
+    await (makeBotService({}) as any).pruneWorkspaces();
+    expect(fs.readdirSync(main)).toEqual(['fresh']);
+    expect(fs.readdirSync(spare)).toEqual(['fresh']);
+  });
+
+  it('запасного корня нет — основной чистится как раньше', async () => {
+    process.env.TG_WORKSPACE_FALLBACK_ROOT = path.join(spare, 'нет-такого');
+    chatDir(main, 'old', 8);
+    await (makeBotService({}) as any).pruneWorkspaces();
+    expect(fs.readdirSync(main)).toEqual([]);
+  });
+});
+
 describe('исходящие артефакты: только то, что сделано в этом ходе', () => {
   let dir: string;
 
