@@ -166,22 +166,30 @@ export class PaymentsService implements OnModuleInit {
     return { status: resp.data.status, yoo_status: resp.data.status, db_status: dbStatus, tokens };
   }
 
-  async processSucceededPayment(paymentId: string, userId: string) {
-    const existing = await this.pg.query(
-      `SELECT status FROM payments WHERE payment_id = $1`,
-      [paymentId],
-    );
-    if (existing.rows[0]?.status === 'succeeded') return; // already processed
-
+  /**
+   * Зачислить оплаченный платёж. true — зачислил этот вызов, false — уже было
+   * зачислено или платежа у нас нет.
+   *
+   * Зовут отсюда уведомление провайдера, его повтор, опрос статуса и сверка —
+   * в том числе одновременно. Поэтому решает не проверка статуса ниже (она
+   * только экономит запросы), а захват в самом операторе начисления.
+   */
+  async processSucceededPayment(paymentId: string, userId: string): Promise<boolean> {
     const paymentRow = await this.pg.query(
-      'SELECT tokens, user_id, amount, package_id, provider, currency FROM payments WHERE payment_id = $1',
+      'SELECT status, tokens, user_id, amount, package_id, provider, currency FROM payments WHERE payment_id = $1',
       [paymentId],
     );
-    const tokensToAdd = Number(paymentRow.rows[0]?.tokens || 0);
+    const payRow = paymentRow.rows[0];
+    if (!payRow) {
+      this.logger.warn(`платежа ${paymentId} у нас нет — зачислять нечего`);
+      return false;
+    }
+    if (payRow.status === 'succeeded') return false; // already processed
+    const tokensToAdd = Number(payRow.tokens || 0);
 
     // Оффер вовлечённому неплатящему: +50% к ПЕРВОЙ оплате. Считаем ДО пометки
     // succeeded, чтобы prior-count был корректен. Бонус строго server-side —
-    // от клиента не зависит (накрутки нет). Идемпотентность — гардом выше.
+    // от клиента не зависит (накрутки нет). Идемпотентность — захватом ниже.
     const priorPaid = await this.pg.query(
       `SELECT count(*)::int AS n FROM payments WHERE user_id = $1 AND status = 'succeeded'`,
       [userId],
@@ -195,18 +203,25 @@ export class PaymentsService implements OnModuleInit {
     const engaged = (msgCnt.rows[0]?.n ?? 0) >= OFFER_MSG_THRESHOLD;
     const credit = creditWithBonus(tokensToAdd, firstPayment, engaged);
 
-    await this.pg.query(
-      'UPDATE payments SET status = $1, completed_at = now(), updated_at = now() WHERE payment_id = $2',
-      ['succeeded', paymentId],
-    );
+    // Пометка «оплачен» и начисление — ОДИН оператор. Встречный вызов ждёт на
+    // замке строки, видит 'succeeded' и не получает ничего; а если начисление
+    // упало, вместе с ним откатывается и пометка, и повтор его доведёт. Двумя
+    // запросами не работает ни то, ни другое.
+    //
     // Через add_user_tokens, а не прямым UPDATE: процедура заодно пишет строку
     // в token_transactions с balance_after. Без неё пополнений в истории не было
     // вовсе — на 2026-08-08 в таблице 29 840 списаний и НОЛЬ покупок, то есть
     // пользователь видел, как токены тают, но не видел, откуда они взялись.
-    const payRow = paymentRow.rows[0] || {};
-    await this.pg.query(
-      `SELECT add_user_tokens($1, $2, 'purchase', $3, $4::jsonb)`,
+    const claimed = await this.pg.query(
+      `WITH claimed AS (
+         UPDATE payments SET status = 'succeeded', completed_at = now(), updated_at = now()
+          WHERE payment_id = $1 AND status <> 'succeeded'
+         RETURNING 1
+       )
+       SELECT add_user_tokens($2, $3, 'purchase', $4, $5::jsonb)
+        WHERE EXISTS (SELECT 1 FROM claimed)`,
       [
+        paymentId,
         userId,
         credit,
         `Пополнение: ${payRow.package_id || 'пакет'}`,
@@ -220,6 +235,7 @@ export class PaymentsService implements OnModuleInit {
         }),
       ],
     );
+    if (!claimed.rows.length) return false; // зачислил встречный вызов
     // ПРОБУЖДЕНИЕ СПЯЩИХ ПРОДУКТОВ ЗДЕСЬ НЕ ЗОВЁТСЯ — И ЭТО НЕ ЗАБЫТО.
     // Продукт, которому не хватило токенов на аренду, засыпает и просыпается
     // сам: `RentService.wakeTick` (src/products/rent.service.ts) раз в минуту
@@ -242,7 +258,7 @@ export class PaymentsService implements OnModuleInit {
 
     // Process referral commission
     if (this.referralService) {
-      const amount = Number(paymentRow.rows[0]?.amount || 0);
+      const amount = Number(payRow.amount || 0);
       if (amount > 0) {
         try {
           await this.referralService.processPaymentCommission(userId, paymentId, amount);
@@ -256,10 +272,11 @@ export class PaymentsService implements OnModuleInit {
       userId,
       props: {
         payment_id: paymentId,
-        amount: Number(paymentRow.rows[0]?.amount || 0),
+        amount: Number(payRow.amount || 0),
         tokens: tokensToAdd,
       },
     });
+    return true;
   }
 
   // Реконсиляция «зависших» pending-платежей (safety-net к вебхуку). Раз в 30 мин
@@ -296,7 +313,7 @@ export class PaymentsService implements OnModuleInit {
         const st = resp.data?.status;
         if (st === 'succeeded') {
           const uid = resp.data?.metadata?.userId || p.user_id;
-          await this.processSucceededPayment(p.payment_id, uid); // идемпотентно
+          if (!(await this.processSucceededPayment(p.payment_id, uid))) continue; // успел встречный вызов
           credited++;
           this.logger.warn(`reconcile: payment ${p.payment_id} PAID but was stuck pending — credited user ${uid}`);
           await sendTelegramAlert(

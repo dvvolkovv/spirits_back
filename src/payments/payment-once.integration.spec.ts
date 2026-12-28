@@ -14,9 +14,10 @@ import { TokensSchemaService } from '../tokens/tokens-schema.service';
  * Встреча не на паузах: каждый вызов перед первой записью ждёт, пока до своей
  * первой записи дойдут остальные. То есть все уже прочитали «не оплачен».
  *
- * КАК ГОНЯТЬ. База нужна одноразовая и пустая:
+ * КАК ГОНЯТЬ. База нужна новая на каждый прогон: снимок схемы второй раз в
+ * ту же базу не ляжет.
  *
- *   createdb pay_once
+ *   dropdb --if-exists pay_once && createdb pay_once
  *   PAYMENTS_PG_URL=postgresql://.../pay_once npx jest src/payments/payment-once
  */
 const PG = process.env.PAYMENTS_PG_URL;
