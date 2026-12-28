@@ -264,6 +264,20 @@ describe('TalerIdCalendarConnector', () => {
       }
     });
 
+    it('ключ записи: у каждого вхождения свой и тот же при повторе', async () => {
+      const connector = new TalerIdCalendarConnector(makeOauth());
+      const callTool = jest.spyOn(connector as any, 'callTool').mockResolvedValue({ id: 'x' });
+      const e = { title: 'X', datetime: '', dates: ['2026-08-17T09:00:00', '2026-08-18T09:00:00'] };
+      await connector.createEvent('user-1', e, 'Europe/Moscow', 'p1');
+      await connector.createEvent('user-1', e, 'Europe/Moscow', 'p1');
+      const keys = (callTool.mock.calls as any[]).map((c) => c[2].idempotency_key);
+      expect(keys.slice(0, 2)).toEqual(['lk-p1-2026-08-17T09:00:00', 'lk-p1-2026-08-18T09:00:00']);
+      expect(keys.slice(2)).toEqual(keys.slice(0, 2));
+      callTool.mockClear();
+      await connector.createEvent('user-1', e);
+      expect((callTool.mock.calls as any[])[0][2]).not.toHaveProperty('idempotency_key');
+    });
+
     it('пояс человека: начало и конец — с его смещением на дату события', async () => {
       const connector = new TalerIdCalendarConnector(makeOauth());
       const callTool = jest.spyOn(connector as any, 'callTool').mockResolvedValue({ id: 'x' });

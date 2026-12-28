@@ -19,14 +19,12 @@ describe('propose_calendar_event tool', () => {
     expect(r.itemKind).toBe('event');
     expect(saveProposalFn).toHaveBeenCalledWith('u1', expect.objectContaining({ title: 'Синк' }), true, r.conflicts, 'event');
   });
-  it('not connected: returns proposal with connected:false, no calendar read', async () => {
-    const findConflictsFn = jest.fn(async () => []);
-    const { svc: service, saveProposalFn } = svc({ connected: false }, [], findConflictsFn);
+  it('not connected: пересечения — со встречами, которые хранит Linkeon', async () => {
+    const own = { title: 'Приём', at: '2026-07-20T10:00:00Z' };
+    const { svc: service, saveProposalFn } = svc({ connected: false }, [{ ...own, source: 'linkeon', uid: 'x' }]);
     const r: any = await service.executeTool('u1', 'propose_calendar_event', { title: 'Синк', datetime: '2026-07-20T15:00:00' });
-    expect(r).toMatchObject({ ok: true, kind: 'calendar_proposal', connected: false, proposalId: 'test-id' });
-    expect(r.conflicts).toEqual([]);
-    expect(findConflictsFn).not.toHaveBeenCalled();
-    expect(saveProposalFn).toHaveBeenCalledWith('u1', expect.objectContaining({ title: 'Синк' }), false, [], 'event');
+    expect(r).toMatchObject({ ok: true, kind: 'calendar_proposal', connected: false, proposalId: 'test-id', conflicts: [own] });
+    expect(saveProposalFn).toHaveBeenCalledWith('u1', expect.objectContaining({ title: 'Синк' }), false, [own], 'event');
   });
   it('kind=task, connected: returns proposal with itemKind task, no conflict check (no datetime)', async () => {
     const findConflictsFn = jest.fn(async () => []);

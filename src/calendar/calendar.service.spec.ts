@@ -177,7 +177,7 @@ describe('createTaskFromProposal — task proposals route to the cloud task home
       title: 'Уход утро', datetime: '2026-08-30T07:30:00',
       recurrence: { freq: 'daily', until: '2026-11-24' } as any,
     });
-    expect(ok).toBe(true);
+    expect(ok).toHaveLength(1);
     expect(create).toHaveBeenCalledTimes(1);
     const arg = create.mock.calls[0][1];
     expect(arg.title).toBe('Уход утро');
@@ -187,7 +187,7 @@ describe('createTaskFromProposal — task proposals route to the cloud task home
   it('dates set → one task per date', async () => {
     const { service, create } = mk();
     const ok = await service.createTaskFromProposal('u', { title: 'x', dates: ['2026-09-01T09:00:00', '2026-09-03T09:00:00'] });
-    expect(ok).toBe(true);
+    expect(ok).toHaveLength(2);
     expect(create).toHaveBeenCalledTimes(2);
   });
   it('plain task with time → single row, due set, no recurrence', async () => {
@@ -199,7 +199,7 @@ describe('createTaskFromProposal — task proposals route to the cloud task home
   });
   it('empty title → false, no create', async () => {
     const { service, create } = mk();
-    expect(await service.createTaskFromProposal('u', { title: '  ' } as any)).toBe(false);
+    expect(await service.createTaskFromProposal('u', { title: '  ' } as any)).toBeNull();
     expect(create).not.toHaveBeenCalled();
   });
 });
@@ -219,7 +219,7 @@ describe('createTaskRouted — TalerID-connected users write tasks to TalerID (o
       title: 'Уход утро', datetime: '2026-08-30T07:30:00',
       recurrence: { freq: 'daily', until: '2026-11-24' } as any,
     });
-    expect(ok).toBe(true);
+    expect(ok).toHaveLength(1);
     expect(createTask).toHaveBeenCalledTimes(1);
     const arg = createTask.mock.calls[0][1];
     expect(arg.due).toBe('2026-08-30T07:30:00+05:00');
@@ -227,14 +227,14 @@ describe('createTaskRouted — TalerID-connected users write tasks to TalerID (o
     expect(typeof arg.idempotencyKey).toBe('string');
     expect(linkeonCreate).not.toHaveBeenCalled();
   });
-  it('TalerID createTask fails → createTaskFromProposal returns false (proposal reverts)', async () => {
+  it('TalerID createTask fails → createTaskFromProposal returns null (proposal reverts)', async () => {
     const svc = new CalendarService(
       activeRowsPg() as any,
       { getConnection: jest.fn().mockResolvedValue({ status: 'connected' }) } as any,
       { createTask: jest.fn().mockResolvedValue({ ok: false }) } as any,
       { create: jest.fn() } as any,
     );
-    expect(await svc.createTaskFromProposal('u', { title: 'x', datetime: '2026-09-01T09:00:00' })).toBe(false);
+    expect(await svc.createTaskFromProposal('u', { title: 'x', datetime: '2026-09-01T09:00:00' })).toBeNull();
   });
 });
 

@@ -50,6 +50,27 @@ const HOME_URL = `${YANDEX_CALDAV_BASE}/calendars/u%40yandex.ru/`;
 const COLLECTION_URL = `${YANDEX_CALDAV_BASE}/calendars/u%40yandex.ru/events-19201090/`;
 const creds = { baseUrl: YANDEX_CALDAV_BASE, username: 'u@yandex.ru', appPassword: 'app-pass', collectionUrl: COLLECTION_URL };
 
+describe('CalDAV: uid записи из предложения', () => {
+  afterEach(() => jest.restoreAllMocks());
+  it('повтор пишет в тот же ресурс; у набора дат ресурсы разные', async () => {
+    const put = jest.spyOn(global, 'fetch' as any).mockResolvedValue({ status: 201 } as any);
+    const c = new YandexCalDavConnector();
+    const urls = () => put.mock.calls.splice(0).map((x: any[]) => x[0]);
+    const one = { title: 'X', datetime: '2026-07-20T15:00:00' };
+    await c.createEvent(creds, one, 'p-1');
+    expect(urls()).toEqual([`${COLLECTION_URL}p-1.ics`]);
+    const many = { ...one, dates: ['2026-07-20T15:00:00', '2026-07-21T15:00:00'] };
+    await c.createEvent(creds, many, 'p-1');
+    const first = urls();
+    await c.createEvent(creds, many, 'p-1');
+    expect(new Set(first).size).toBe(2);
+    expect(urls()).toEqual(first);
+    await c.createEvent(creds, one);
+    await c.createEvent(creds, one);
+    expect(new Set(urls()).size).toBe(2);
+  });
+});
+
 describe('CalDAV: пояс человека', () => {
   it('buildVEvent: TZID и конец события — в поясе человека, конец переходит через полночь', () => {
     const v = buildVEvent({ title: 'X', datetime: '2026-07-20T23:30:00', durationMin: 60 }, 'u', 'Europe/Moscow');

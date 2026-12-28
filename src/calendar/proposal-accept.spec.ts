@@ -8,14 +8,14 @@ describe('acceptProposal / dismissProposal', () => {
     getProposal: jest.fn(async (): Promise<any> => ('proposal' in o ? o.proposal : { kind: 'event', event: EVENT, status: 'accepted' })),
     revertProposalToPending: jest.fn(async () => {}),
     createEvent: jest.fn(async (): Promise<any> => o.created ?? { ok: true, created: 1, failed: 0 }),
-    createTaskFromProposal: jest.fn(async () => true),
+    createTaskFromProposal: jest.fn(async (): Promise<any> => [{ source: 'linkeon_task', uid: 't', event: EVENT }]),
   });
   const accept = (c: any, edits?: any) => acceptProposal(c, 'u', 'p', edits);
 
   it('первый записывает; второй узнаёт итог и ничего не создаёт', async () => {
     const first = cal();
     expect(await accept(first)).toEqual({ outcome: 'accepted', created: 1, failed: 0 });
-    expect(first.createEvent).toHaveBeenCalledWith('u', EVENT);
+    expect(first.createEvent).toHaveBeenCalledWith('u', EVENT, 'p');
     const second = cal({ flipped: false, proposal: { kind: 'event', event: EVENT, status: 'accepted' } });
     // Вместе с тем, что записано на самом деле: у второго в полях могло стоять другое время.
     expect(await accept(second, { datetime: '2026-07-20T18:00:00' })).toEqual({ outcome: 'already_accepted', kind: 'event', event: EVENT });
