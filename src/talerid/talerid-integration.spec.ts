@@ -118,7 +118,7 @@ describe('CalendarService — TalerID aggregation + write routing', () => {
 
       const result = await service.createEvent('user-1', proposed);
 
-      expect(talerConnector.createEvent).toHaveBeenCalledWith('user-1', proposed);
+      expect(talerConnector.createEvent).toHaveBeenCalledWith('user-1', proposed, 'Asia/Yekaterinburg');
       expect(yandexCreateSpy).not.toHaveBeenCalled();
       expect(result).toEqual({ ok: true, created: 1, failed: 0, uids: ['tid-1'] });
     });

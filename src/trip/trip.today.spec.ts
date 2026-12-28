@@ -108,4 +108,17 @@ describe('computeCopilotState — модель «твой сегодня»', () 
     const evTrig = s.timeTriggers.find((t) => t.id.startsWith('event-'))!;
     expect(new Date(evTrig.at).getTime()).toBe(new Date('2026-08-01T10:50:00+05:00').getTime()); // лид-тайм 10 мин
   });
+
+  it('пояс человека: «сегодня + завтра» и время строк — в нём', () => {
+    // 20:30Z — в Москве ещё 20-е (23:30), в Екатеринбурге уже 21-е (01:30).
+    const now = new Date('2026-07-20T20:30:00Z');
+    const events = [
+      { at: '2026-07-21T20:30:00Z', title: 'Завтра поздно', source: 'x' },     // Москва: 21-е 23:30
+      { at: '2026-07-22T06:00:00Z', title: 'Послезавтра', source: 'x' },       // Москва: 22-е 09:00
+    ];
+    const msk = computeCopilotState({ tasks: [], events, now, tz: 'Europe/Moscow' });
+    expect(msk.events?.map((e) => e.title)).toEqual(['Завтра поздно']);
+    expect(msk.contextLines?.[0].text).toContain('23:30');
+    expect(computeCopilotState({ tasks: [], events, now }).events?.map((e) => e.title)).toEqual(['Завтра поздно', 'Послезавтра']);
+  });
 });

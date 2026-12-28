@@ -87,4 +87,11 @@ describe('framingPrompt', () => {
     expect(p).toMatch(/только из этих фактов|не выдумывай/i);
     expect(p).toContain(JSON.stringify(f)); // факты переданы дословно
   });
+
+  it('пояс человека: дело на 23:30 по Москве — сегодняшнее, а не завтрашнее', () => {
+    const now = new Date('2026-07-20T09:00:00Z');
+    const tasks = [{ title: 'Позвонить', due: '2026-07-20T20:30:00Z', status: 'pending' }] as any;
+    expect(buildEveningFacts({ now, events: [], tasks, tz: 'Europe/Moscow' }).unfinishedCount).toBe(1);
+    expect(buildEveningFacts({ now, events: [], tasks }).unfinishedCount).toBe(0);
+  });
 });
