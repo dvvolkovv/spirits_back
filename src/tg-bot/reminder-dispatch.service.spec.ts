@@ -19,7 +19,7 @@ describe('ReminderDispatchService', () => {
       releaseStuck: jest.fn(async () => 0),
       claimDue: jest.fn(async () => { const b = batch ?? []; batch = null; return b; }),
       advance: jest.fn(async (..._a: any[]) => {}), retry: jest.fn(async (..._a: any[]) => {}), postpone: jest.fn(async (..._a: any[]) => {}),
-      cancelByRef: jest.fn(async (..._a: any[]) => {}), snooze: jest.fn(async (..._a: any[]) => min(60)),
+      cancelByRef: jest.fn(async (..._a: any[]) => {}), cancel: jest.fn(async (..._a: any[]) => null), snooze: jest.fn(async (..._a: any[]) => min(60)),
       get: jest.fn(async (id: string) => (id === ID ? (o.rows ?? [row()])[0] : null)),
     };
     const target = {
@@ -224,6 +224,28 @@ describe('ReminderDispatchService', () => {
       expect(m.reminders.snooze).toHaveBeenCalledWith(expect.objectContaining({ id: ID }), '2027-01-14', 60);
       expect(m.grammy.editMessageText.mock.calls[0][2]).toBe('⏰ Позвонить\nНапомню в 10:00.');
       expect(m.target.done).not.toHaveBeenCalled();
+    });
+
+    it('повтор — ещё и «Больше не напоминать», у встречи тоже; у разового и отложенного её нет', async () => {
+      const daily = { recurrence: { freq: 'daily' } };
+      const shown = async (o: any) => {
+        const m = make({ rows: [row(o)] });
+        await m.svc.tick();
+        return buttons(m.grammy.sendMessage.mock.calls[0]).map((b: string) => b.split(':')[1]);
+      };
+      expect(await shown(daily)).toEqual(['done', 'hour', 'stop']);
+      expect(await shown({ ...daily, source: 'linkeon_event' })).toEqual(['stop']);
+      expect(await shown({})).toEqual(['done', 'hour']);
+    });
+
+    it('«Больше не напоминать» снимает серию; дело не отмечается сделанным', async () => {
+      const m = make({ rows: [row({ recurrence: { freq: 'daily' } })] });
+      await press(m, `rem:stop:${ID}:20270114`);
+      expect(m.reminders.cancel).toHaveBeenCalledWith('u', ID);
+      expect(m.target.done).not.toHaveBeenCalled();
+      const [, , text, opts] = m.grammy.editMessageText.mock.calls[0];
+      expect(text).toBe('Больше не напомню: Позвонить');
+      expect(opts.reply_markup.inline_keyboard).toEqual([]);
     });
 
     it('не получилось — кнопки остаются', async () => {

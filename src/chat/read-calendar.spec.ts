@@ -52,6 +52,12 @@ describe('read_calendar tool', () => {
     expect(r.connected).toBe(true);
   });
 
+  it('подключён один Taler ID — подключить календарь не предлагаем', async () => {
+    const { svc: service } = svc([], { connected: false, talerid: { connected: true } });
+    const r: any = await service.executeTool('u1', 'read_calendar', { from: '2026-08-10', to: '2026-08-11' });
+    expect(r.connected).toBe(true);
+  });
+
   it('range error from service → ok:false with message', async () => {
     const listImpl = jest.fn(async () => {
       throw new Error('период слишком большой (максимум 366 дней)');

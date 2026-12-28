@@ -204,6 +204,30 @@ maybe('RemindersService против живого Postgres', () => {
     });
   });
 
+  describe('больше не напоминать', () => {
+    it('список — только то, что ещё придёт, ближайшие сверху, своё', async () => {
+      const [soon, later, sent, foreign] = ['1', '2', '3', '4'].map((n) => P.replace(/^1/, n));
+      await pool.query(`INSERT INTO user_id VALUES ('чужой','active')`);
+      await plan(task({ title: 'Позже', datetime: '2027-01-16T09:00:00' }), { proposal: later });
+      await plan(task({ title: 'Скоро', datetime: '2027-01-15T09:00:00' }), { proposal: soon });
+      await plan(task({ title: 'Чужое', datetime: '2027-01-15T09:00:00' }), { proposal: foreign, user: 'чужой' });
+      await plan(task({ title: 'Пришло', datetime: '2027-01-14T09:30:00' }), { proposal: sent });
+      const [r] = await claimAt('2027-01-14T06:30:00Z');
+      await svc.advance(r, { now: at('2027-01-14T06:30:00Z'), sent: true });
+      expect((await svc.listPending('u')).map((x) => x.title)).toEqual(['Скоро', 'Позже']);
+    });
+
+    it('снимается вся серия; чужое, пришедшее и мусор — нет', async () => {
+      await plan(task({ datetime: '2027-01-15T09:00:00', recurrence: { freq: 'daily' } }));
+      const id = (await rows())[0].id;
+      expect(await svc.cancel('чужой', id)).toBeNull();
+      expect(await svc.cancel('u', 'мусор')).toBeNull();
+      expect(await svc.cancel('u', id)).toMatchObject({ id, title: 'Позвонить', source: 'linkeon_task' });
+      expect(await claimAt('2027-01-20T06:00:00Z')).toEqual([]);
+      expect(await svc.cancel('u', id)).toBeNull();
+    });
+  });
+
   it('hasChannel: пуш или включённый Telegram; узнать не удалось — считаем, что есть', async () => {
     expect(await svc.hasChannel('u')).toBe(true); // таблиц нет
     await pool.query(`CREATE TABLE push_subscriptions (user_id text)`);

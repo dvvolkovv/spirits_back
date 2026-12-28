@@ -136,4 +136,11 @@ describe('propose_calendar_event: куда попадает дело', () => {
     expect(d).toMatch(/задачи Taler ID/);
     expect(d).toMatch(/в веб-кабинете этого списка нет/);
   });
+
+  it('календарь — не условие: встречу без него хранит Linkeon и напоминает', () => {
+    const d = description().replace(/\s+/g, ' ');
+    expect(d).toMatch(/без календаря встречу хранит Linkeon и напоминает за 30 минут/);
+    expect(d).toMatch(/Делу со временем Linkeon напомнит в этот час/);
+    expect(d).toMatch(/no_channel=true — напомнить некуда/);
+  });
 });

@@ -30,6 +30,7 @@ describe('CalendarService: запись принятого предложени�
     };
     const reminders = {
       scheduleStored: jest.fn(async (..._a: any[]) => 1), cancelByRef: jest.fn(async () => {}), moved: jest.fn(async (..._a: any[]) => {}),
+      listPending: jest.fn(async (): Promise<any[]> => []), cancel: jest.fn(async (..._a: any[]): Promise<any> => null),
     };
     const svc = new CalendarService(pg as any, store as any, taler as any, tasks as any, undefined,
       { forUser: async () => ({ tz: 'Europe/Moscow', known: true }) } as any, events as any, reminders as any);
@@ -100,6 +101,33 @@ describe('CalendarService: запись принятого предложени�
     await expect(svc.remindAbout('u', P, undefined)).resolves.toBeUndefined();
     reminders.scheduleStored.mockRejectedValue(new Error('база'));
     await expect(svc.remindAbout('u', P, stored)).resolves.toBe(false);
+  });
+
+  it('список напоминаний для ассистента: местное время, дело или встреча, повтор', async () => {
+    const { svc, reminders } = make();
+    const row = { userId: 'u', tz: 'Europe/Moscow', recurrence: null, occurrence: '2027-01-14T15:00:00' };
+    reminders.listPending.mockResolvedValue([
+      { ...row, id: 'a', title: 'Созвон', source: 'linkeon_event', dueAt: new Date('2027-01-14T11:30:00Z') },
+      { ...row, id: 'b', title: 'Таблетка', source: 'talerid_task', dueAt: new Date('2027-01-14T12:00:00Z'), recurrence: { freq: 'daily' } },
+    ]);
+    await expect(svc.listReminders('u')).resolves.toEqual([
+      { id: 'a', title: 'Созвон', kind: 'meeting', at: '2027-01-14T14:30:00', starts: '2027-01-14T15:00:00' },
+      { id: 'b', title: 'Таблетка', kind: 'task', at: '2027-01-14T15:00:00', repeat: { freq: 'daily' } },
+    ]);
+  });
+
+  it('снять напоминание: встреча остаётся, пока не просят удалить и её; дело не удаляем никогда', async () => {
+    const { svc, reminders, events } = make();
+    reminders.cancel.mockResolvedValue({ title: 'Созвон', source: 'linkeon_event', refUid: 'e' });
+    await expect(svc.cancelReminder('u', 'a')).resolves.toEqual({ title: 'Созвон', meetingDeleted: false });
+    expect(events.remove).not.toHaveBeenCalled();
+    await expect(svc.cancelReminder('u', 'a', true)).resolves.toEqual({ title: 'Созвон', meetingDeleted: true });
+    expect(events.remove).toHaveBeenCalledWith('u', 'e');
+    reminders.cancel.mockResolvedValue({ title: 'Таблетка', source: 'linkeon_task', refUid: 't' });
+    await expect(svc.cancelReminder('u', 'b', true)).resolves.toEqual({ title: 'Таблетка', meetingDeleted: false });
+    expect(events.remove).toHaveBeenCalledTimes(1);
+    reminders.cancel.mockResolvedValue(null);
+    await expect(svc.cancelReminder('u', 'c')).resolves.toBeNull();
   });
 
   it('дело перенесли — напоминание следом; местное время читается в поясе человека; сбой не мешает переносу', async () => {
