@@ -175,11 +175,11 @@ describe('TgRouterService.loadHistory: снимок несёт автора ре
       })),
     };
     const svc = new TgRouterService(pg as any, null as any, null as any, null as any, null as any);
-    const h = await (svc as any).loadHistory('cfg-g');
+    const h = await (svc as any).loadHistory({ id: 'cfg-g', tg_chat_id: '-100500' });
     const [sql, params] = pg.query.mock.calls[0];
     expect(sql).toMatch(/tg_user_id/);
     expect(sql).toMatch(/config_id = \$1/);
-    expect(params).toEqual(['cfg-g']);
+    expect(params).toEqual(['cfg-g', '-100500']);
     expect(h).toEqual([
       { role: 'user', content: '[Дмитрий]: привет', tgUserId: '111' },
       { role: 'assistant', content: 'Привет!', tgUserId: null },

@@ -175,17 +175,29 @@ maybe('хвост хода через релей против живого Postg
     });
   });
 
-  it('строки прежнего чата конфига не видны ни хвосту, ни истории, ни блоку пропущенного', async () => {
-    // reissueClaim переподключает тот же конфиг к другой группе с тем же id.
-    await client.query('UPDATE tg_bot_configs SET tg_chat_id = -9009 WHERE id = $1', [CFG]);
-    try {
-      await expect(router().pendingTail(cfg, { names: true, afterId: a })).resolves.toEqual({ text: '', lastId: null });
-      await expect(router().relayColdHistory(cfg, { upToId: c })).resolves.toBe('');
-      await expect(router().relayMissed(cfg, { afterId: a, upToId: c })).resolves.toEqual({ text: '', lastId: null });
-      // Старый путь (loadHistory) — тоже.
-      await expect((router() as any).loadHistory(CFG)).resolves.toEqual([]);
-    } finally {
+  describe('чат конфига сменился', () => {
+    afterEach(async () => {
       await client.query('UPDATE tg_bot_configs SET tg_chat_id = -1003 WHERE id = $1', [CFG]);
-    }
+    });
+
+    it('другая группа (reissueClaim): строки прежней не видны ни хвосту, ни истории, ни блоку пропущенного', async () => {
+      await client.query('UPDATE tg_bot_configs SET tg_chat_id = -9009 WHERE id = $1', [CFG]);
+      const moved = { ...cfg, tg_chat_id: '-9009' };
+      await expect(router().pendingTail(moved, { names: true, afterId: a })).resolves.toEqual({ text: '', lastId: null });
+      await expect(router().relayColdHistory(moved, { upToId: c })).resolves.toBe('');
+      await expect(router().relayMissed(moved, { afterId: a, upToId: c })).resolves.toEqual({ text: '', lastId: null });
+      // Старый путь (loadHistory) — тоже.
+      await expect((router() as any).loadHistory(moved)).resolves.toEqual([]);
+    });
+
+    it('супергруппа (moveToChat) опередила запись реплики: ход находит её под своим прежним чатом', async () => {
+      // Вебхуки идут параллельно: пока ход распознавал голос, группа переехала.
+      await client.query('UPDATE tg_bot_configs SET tg_chat_id = -1007 WHERE id = $1', [CFG]);
+      await client.query('UPDATE tg_bot_messages SET tg_chat_id = -1007 WHERE config_id = $1', [CFG]);
+      const d = await say('user', 'Вася', 'голосовое');
+      await expect(router().pendingTail(cfg, { names: true, afterId: c })).resolves.toEqual({ text: '[Вася]: голосовое', lastId: d });
+      const old = await (router() as any).loadHistory(cfg);
+      expect(old.map((m: any) => m.content)).toEqual(expect.arrayContaining(['[Петя]: спасибо', '[Вася]: голосовое']));
+    });
   });
 });

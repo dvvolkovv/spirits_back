@@ -95,6 +95,59 @@ describe('рабочая папка чата переживает ход', () =>
   });
 });
 
+describe('бота переподключили к другой группе: файлы прежней ей не достаются', () => {
+  let root: string;
+  let prevRoot: string | undefined;
+
+  beforeEach(() => {
+    root = tmpRoot();
+    prevRoot = process.env.TG_WORKSPACE_ROOT;
+    process.env.TG_WORKSPACE_ROOT = root;
+    fs.mkdirSync(path.join(root, cfgId));
+    fs.writeFileSync(path.join(root, cfgId, 'договор.docx'), 'секрет группы А');
+    fs.mkdirSync(path.join(root, 'other-config'));
+  });
+
+  afterEach(() => {
+    if (prevRoot === undefined) delete process.env.TG_WORKSPACE_ROOT;
+    else process.env.TG_WORKSPACE_ROOT = prevRoot;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  /** wasElsewhere — есть ли у конфига переписка в другом чате; бросок — база недоступна. */
+  async function claimInto(wasElsewhere: () => Promise<any>) {
+    const query = jest.fn(async (_sql: string, _p?: any[]) => wasElsewhere());
+    const claim = { claim: jest.fn(async () => ({ ownerUserId: 'u1', configId: cfgId, displayName: 'Рома' })) };
+    const grammy = { sendMessage: jest.fn(async () => ({ message_id: 1 })) };
+    const svc = new TgBotService(
+      { query } as any, {} as any, claim as any, {} as any, {} as any,
+      {} as any, {} as any, {} as any, {} as any, grammy as any, {} as any, {} as any,
+    );
+    jest.spyOn(svc as any, 'langFor').mockResolvedValue('ru');
+    await (svc as any).handleGroupClaim({ from: { id: 1 }, chat: { id: -2002, title: 'Б' } }, 'token');
+    return { query, grammy };
+  }
+  const left = () => fs.readdirSync(root).sort();
+
+  it('другая группа — папка конфига очищена, чужие папки целы, бот поздоровался', async () => {
+    const { query, grammy } = await claimInto(async () => ({ rows: [{ x: 1 }] }));
+    expect(left()).toEqual(['other-config']);
+    expect(query.mock.calls[0][1]).toEqual([cfgId, -2002]);
+    expect(grammy.sendMessage).toHaveBeenCalled();
+  });
+
+  it('вернули в ту же группу — файлы на месте', async () => {
+    await claimInto(async () => ({ rows: [] }));
+    expect(left()).toEqual([cfgId, 'other-config'].sort());
+  });
+
+  it('проверить не удалось — очищаем: лишняя просьба прислать файл лучше чужого файла', async () => {
+    const { grammy } = await claimInto(async () => { throw new Error('db down'); });
+    expect(left()).toEqual(['other-config']);
+    expect(grammy.sendMessage).toHaveBeenCalled();
+  });
+});
+
 describe('исходящие артефакты: только то, что сделано в этом ходе', () => {
   let dir: string;
 
