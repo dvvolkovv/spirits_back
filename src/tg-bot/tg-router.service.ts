@@ -30,6 +30,14 @@ const CUSTOM_AGENT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9
 
 const PG_BIGINT_MAX = BigInt('9223372036854775807');
 
+/**
+ * Только текущий чат конфига ($1 — id конфига). reissueClaim переподключает тот
+ * же конфиг к другой группе, и без этого новая группа увидела бы переписку
+ * прежней. Чат — из таблицы, а не из cfg хода: при переезде в супергруппу
+ * moveToChat меняет его вместе со строками переписки посреди хода.
+ */
+const THIS_CHAT = `tg_chat_id = (SELECT c.tg_chat_id FROM tg_bot_configs c WHERE c.id = $1)`;
+
 /** Сколько реплик в хвосте хода через релей и предел его длины в знаках. */
 const TAIL_ROWS = 20;
 const TAIL_MAX_CHARS = 12_000;
@@ -609,14 +617,14 @@ ${recent}
     const r = afterId
       ? await this.pg.query(
           `SELECT id, tg_user_name, content FROM tg_bot_messages
-            WHERE config_id = $1 AND role = 'user' AND id > $2::bigint
+            WHERE config_id = $1 AND ${THIS_CHAT} AND role = 'user' AND id > $2::bigint
             ORDER BY created_at DESC, id DESC
             LIMIT ${TAIL_ROWS + 1}`,
           [cfg.id, afterId],
         )
       : await this.pg.query(
           `SELECT id, tg_user_name, content FROM tg_bot_messages
-            WHERE config_id = $1 AND role = 'user'
+            WHERE config_id = $1 AND ${THIS_CHAT} AND role = 'user'
               AND created_at > COALESCE(
                 (SELECT max(created_at) FROM tg_bot_messages WHERE config_id = $1 AND role = 'assistant'),
                 '-infinity'::timestamptz)
@@ -691,7 +699,7 @@ ${recent}
     const upToId = this.tailMark(opts.upToId, cfg, 'upToId');
     const r = await this.pg.query(
       `SELECT id, role, tg_user_name, content FROM tg_bot_messages
-        WHERE config_id = $1 AND role IN ('user','assistant') AND id > $2::bigint
+        WHERE config_id = $1 AND ${THIS_CHAT} AND role IN ('user','assistant') AND id > $2::bigint
           AND (role = 'assistant' OR ${
             upToId
               ? 'id <= $3::bigint'
@@ -819,7 +827,7 @@ ${recent}
       ? await this.pg.query(
           `SELECT role, tg_user_id, tg_user_name, content
              FROM tg_bot_messages
-            WHERE config_id = $1 AND role IN ('user','assistant')
+            WHERE config_id = $1 AND ${THIS_CHAT} AND role IN ('user','assistant')
               AND (id <= $2::bigint OR role = 'assistant')
             ORDER BY created_at DESC, id DESC
             LIMIT 20`,
@@ -828,7 +836,7 @@ ${recent}
       : await this.pg.query(
           `SELECT role, tg_user_id, tg_user_name, content
              FROM tg_bot_messages
-            WHERE config_id = $1 AND role IN ('user','assistant')
+            WHERE config_id = $1 AND ${THIS_CHAT} AND role IN ('user','assistant')
             ORDER BY created_at DESC
             LIMIT 20`,
           [configId],

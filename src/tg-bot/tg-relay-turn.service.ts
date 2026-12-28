@@ -298,7 +298,7 @@ export class TgRelayTurnService {
     const owner = i.cfg.owner_user_id;
     const persona = await this.router.relayPersona(i.cfg);
     // Ключ — и папка хода (fs_key в linkeonRelayFields ниже) — от прав хода.
-    const relaySid = groupRelaySessionKey(String(i.cfg.id), persona.ref, lang, i.personal);
+    const relaySid = groupRelaySessionKey(String(i.cfg.id), String(i.cfg.tg_chat_id), persona.ref, lang, i.personal);
     const mark = await this.readTailMark(i.cfg);
     const [profile, tail, history] = await Promise.all([
       this.router.ownerProfileForTurn(i.cfg),
@@ -357,7 +357,8 @@ export class TgRelayTurnService {
 
   /**
    * Что прошло мимо сессии relaySid с её прошлого хода. Отметки нет — первый ход
-   * сессии, всё прошлое в history; отметка равна отметке хвоста — последней
+   * сессии, всё прошлое в history (групповых сессий старше отметки нет: она
+   * появилась вместе с нынешним ключом сессии); отметка равна отметке хвоста — последней
    * отвечала она же. Сбой чтения — null: ход идёт без блока.
    */
   private async readMissed(
