@@ -395,4 +395,44 @@ describe('TalerIdCalendarConnector', () => {
       expect(err.lastGood).toBeUndefined();
     });
   });
+
+  describe('taskState — что с делом сейчас', () => {
+    const rows = [
+      { uid: 'a', title: 'Позвонить', due: '2027-01-14T06:00:00Z', status: 'pending' },
+      { uid: 'b', title: 'Паспорт', status: 'done' },
+      { uid: 'c', title: 'Уход', due: '2027-01-01T06:00:00Z', status: 'pending', recurrence: { freq: 'daily' }, occurrences: [
+        { occurrenceDate: '2027-01-14', status: 'done' },
+        { occurrenceDate: '2027-01-15', status: 'pending', dueOverride: '2027-01-15T12:00:00Z' },
+        { occurrenceDate: '2027-01-16', status: 'skipped' },
+      ] },
+      { uid: 'd', title: 'Бег', status: 'dropped', recurrence: { freq: 'daily' }, occurrences: [] },
+    ];
+    const make = (answer: any) => {
+      const connector = new TalerIdCalendarConnector(makeOauth());
+      const callTool = jest.spyOn(connector as any, 'callTool');
+      if (answer instanceof Error) callTool.mockRejectedValue(answer); else callTool.mockResolvedValue(answer);
+      return { connector, callTool };
+    };
+
+    it('разовое и рутина за день', async () => {
+      const { connector, callTool } = make(rows);
+      expect(await connector.taskState('u', 'a')).toEqual({ state: 'open', title: 'Позвонить', due: new Date('2027-01-14T06:00:00Z') });
+      expect(await connector.taskState('u', 'b')).toEqual({ state: 'gone' });
+      expect(await connector.taskState('u', 'нет такого')).toEqual({ state: 'gone' });
+      expect(await connector.taskState('u', 'c', '2027-01-14')).toEqual({ state: 'closed' });
+      expect(await connector.taskState('u', 'c', '2027-01-16')).toEqual({ state: 'closed' });
+      expect(await connector.taskState('u', 'c', '2027-01-15')).toEqual({ state: 'open', title: 'Уход', due: new Date('2027-01-15T12:00:00Z') });
+      expect(await connector.taskState('u', 'd', '2027-01-15')).toEqual({ state: 'gone' });
+      // Окно нужно только рутине: разовые list_tasks отдаёт все.
+      expect(callTool).toHaveBeenLastCalledWith('u', 'list_tasks', { from: '2027-01-15', to: '2027-01-16', includeDone: true });
+    });
+
+    it('сбой, не подключён, непонятный ответ — null: «не узнали» нельзя принять за «удалено»', async () => {
+      for (const answer of [new Error('HTTP 429'), { error: 'x' }, null]) {
+        expect(await make(answer).connector.taskState('u', 'a')).toBeNull();
+      }
+      const off = new TalerIdCalendarConnector(makeOauth({ getBackendAccessToken: jest.fn().mockResolvedValue(null) }));
+      expect(await off.taskState('u', 'a')).toBeNull();
+    });
+  });
 });

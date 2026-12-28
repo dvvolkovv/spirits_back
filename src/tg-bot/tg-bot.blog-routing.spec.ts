@@ -134,6 +134,22 @@ describe('роутинг блога в живом обработчике', () =>
     expect(identity.getLinkeonIdByTgUserId).not.toHaveBeenCalled();
   });
 
+  it('кнопка напоминания — в отправщик напоминаний, тоже до проверки привязки; без сервиса спиннер гасится', async () => {
+    const dispatch = { handleCallback: jest.fn() };
+    const build = (d?: any) => new TgBotService(
+      pg as any, identity as any, {} as any, configs as any, {} as any, {} as any, {} as any,
+      commands as any, {} as any, grammy as any, {} as any, {} as any, blog as any,
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined, d,
+    );
+    identity.getLinkeonIdByTgUserId.mockResolvedValue(null);
+    const cb = { id: 'cb7', data: 'rem:done:11111111-2222-3333-4444-555555555555:20270114', from: { id: 42 }, message: { chat: { id: 42 } } };
+    await (build(dispatch) as any).handleCallbackQuery(cb);
+    expect(dispatch.handleCallback).toHaveBeenCalledWith(cb);
+    await (build() as any).handleCallbackQuery(cb);
+    expect(grammy.answerCallbackQuery).toHaveBeenCalledWith('cb7', {});
+    expect(identity.getLinkeonIdByTgUserId).not.toHaveBeenCalled();
+  });
+
   // Без TgProductActionsService (сервис @Optional, модуль мог собраться без
   // ProductsModule) кнопка карточки всё равно должна погасить спиннер у
   // нажавшего — иначе он крутится вечно (item 6 ревью задачи 12).

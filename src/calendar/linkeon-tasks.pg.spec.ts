@@ -42,4 +42,33 @@ maybe('LinkeonTasksService против живого Postgres', () => {
     await expect(svc.create('другой', { title: 'чужое' }, UID)).rejects.toThrow();
     expect((await pool.query('SELECT user_id, title FROM linkeon_tasks')).rows).toEqual([{ user_id: 'u', title: 'моё' }]);
   });
+
+  describe('getState — что с делом сейчас', () => {
+    const DUE = '2027-01-14T09:00:00+03:00';
+    const day = '2027-01-15';
+
+    it('разовое: открыто со сроком и названием; сделано, снято, удалено, чужое — gone', async () => {
+      await svc.create('u', { title: 'X', due: DUE }, UID);
+      expect(await svc.getState('u', UID)).toEqual({ state: 'open', title: 'X', due: new Date(DUE) });
+      expect(await svc.getState('чужой', UID)).toEqual({ state: 'gone' });
+      await svc.setDone('u', UID, true);
+      expect(await svc.getState('u', UID)).toEqual({ state: 'gone' });
+      await svc.setDone('u', UID, false);
+      await svc.drop('u', UID);
+      expect(await svc.getState('u', UID)).toEqual({ state: 'gone' });
+      expect(await svc.getState('u', '00000000-0000-4000-a000-000000000009')).toEqual({ state: 'gone' });
+    });
+
+    it('рутина: закрыт один день — closed только для него; перенос дня виден как срок', async () => {
+      await svc.create('u', { title: 'Y', due: DUE, recurrence: { freq: 'daily' } }, UID);
+      expect(await svc.getState('u', UID, day)).toEqual({ state: 'open', title: 'Y' });
+      await svc.setDone('u', UID, true, day);
+      expect(await svc.getState('u', UID, day)).toEqual({ state: 'closed' });
+      expect(await svc.getState('u', UID, '2027-01-16')).toEqual({ state: 'open', title: 'Y' });
+      await svc.reschedule('u', UID, '2027-01-16T12:00:00Z', '2027-01-16');
+      expect(await svc.getState('u', UID, '2027-01-16')).toEqual({ state: 'open', title: 'Y', due: new Date('2027-01-16T12:00:00Z') });
+      await svc.drop('u', UID);
+      expect(await svc.getState('u', UID, '2027-01-16')).toEqual({ state: 'gone' });
+    });
+  });
 });
