@@ -355,14 +355,51 @@ export class PaymentsService implements OnModuleInit {
     return Math.floor((amount || 0) * 1000);
   }
 
+  /**
+   * Уведомление ЮKassa.
+   *
+   * Ручка открыта: Bearer у внешнего сервиса нет, а подписи у ЮKassa не
+   * бывает. Поэтому тело — только повод спросить саму ЮKassa: статус и
+   * владельца берём из её ответа, из тела — один id.
+   *
+   * ЮKassa не ответила — 503, а не ok: она повторяет уведомление сутки, и ещё
+   * есть reconcilePendingPayments.
+   */
   async handleNotification(body: any) {
-    if (body.event === 'payment.succeeded' && body.object) {
-      const paymentId = body.object.id;
-      const userId = body.object.metadata?.userId;
-      if (paymentId) {
-        await this.processSucceededPayment(paymentId, userId);
-      }
+    if (body?.event !== 'payment.succeeded') return { ok: true };
+    const paymentId = body.object?.id;
+    // Id уходит в путь запроса к ЮKassa — пускаем только их формат.
+    if (typeof paymentId !== 'string' || !/^[0-9a-f-]{36}$/i.test(paymentId)) {
+      this.logger.warn('уведомление ЮKassa: id платежа не в формате ЮKassa — игнорирую');
+      return { ok: true };
     }
+    const own = await this.pg.query('SELECT user_id FROM payments WHERE payment_id = $1', [paymentId]);
+    if (!own.rows[0]) {
+      this.logger.warn(`уведомление ЮKassa: платежа ${paymentId} у нас нет — игнорирую`);
+      return { ok: true };
+    }
+
+    let resp: any;
+    try {
+      resp = await axios.get(`https://api.yookassa.ru/v3/payments/${paymentId}`, {
+        auth: { username: process.env.YOOKASSA_SHOP_ID, password: process.env.YOOKASSA_SECRET_KEY },
+        timeout: 10000,
+        validateStatus: () => true,
+      });
+    } catch (e: any) {
+      this.logger.warn(`уведомление ЮKassa: статус ${paymentId} не получен: ${e?.message}`);
+      throw new ServiceUnavailableException('payment provider is unavailable');
+    }
+    if (resp.status !== 200 && resp.status !== 404) {
+      this.logger.warn(`уведомление ЮKassa: статус ${paymentId} не получен: HTTP ${resp.status}`);
+      throw new ServiceUnavailableException('payment provider is unavailable');
+    }
+    if (resp.status === 404 || resp.data?.status !== 'succeeded') {
+      this.logger.warn(`уведомление ЮKassa: ${paymentId} не оплачен (${resp.data?.status ?? resp.status}) — не зачисляю`);
+      return { ok: true };
+    }
+
+    await this.processSucceededPayment(paymentId, resp.data.metadata?.userId || own.rows[0].user_id);
     return { ok: true };
   }
 

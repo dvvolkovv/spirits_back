@@ -1,4 +1,4 @@
-import { parseMeetingLink } from './meeting-link';
+import { bridgeJoinUrl, parseMeetingLink } from './meeting-link';
 
 describe('parseMeetingLink', () => {
   it('находит код в нашей ссылке', () => {
@@ -407,4 +407,37 @@ describe('parseMeetingLink', () => {
     });
   });
 
+});
+describe('bridgeJoinUrl — адрес, который откроет браузер бота', () => {
+  const TELEMOST = 'https://telemost.yandex.ru/j/00000000000001';
+
+  it('настоящую ссылку площадки приводит к канонической', () => {
+    expect(bridgeJoinUrl('telemost', `${TELEMOST}?utm=1`)).toBe(TELEMOST);
+    expect(bridgeJoinUrl('meet', 'https://meet.google.com/ABC-defg-hij')).toBe('https://meet.google.com/abc-defg-hij');
+    expect(bridgeJoinUrl('zoom', 'https://us04web.zoom.us/j/71077562785?pwd=SECRET.1')).toBe('https://us04web.zoom.us/j/71077562785?pwd=SECRET.1');
+    expect(bridgeJoinUrl('teams', 'https://teams.live.com/meet/0000000000001?p=X')).toBe('https://teams.live.com/meet/0000000000001?p=X');
+  });
+
+  // Ссылка площадки где-то внутри строки ещё не делает адрес ссылкой площадки.
+  it.each([
+    ['страница со скриптом', `data:text/html,<script>1</script>#${TELEMOST}`],
+    ['чужой хост с адресом в параметре', `https://example.com/?x=${TELEMOST}`],
+    ['чужой хост за учётными данными', 'https://telemost.yandex.ru@example.com/j/00000000000001'],
+    ['javascript', `javascript:fetch('/')//${TELEMOST}`],
+    ['файл', `file:///etc/passwd#${TELEMOST}`],
+    ['внутренний адрес', `http://127.0.0.1:8180/#${TELEMOST}`],
+    ['похожий хост', 'https://telemost.yandex.ru.example.com/j/00000000000001'],
+    ['текст вокруг ссылки', `заходи ${TELEMOST}`],
+    ['пусто', ''],
+  ])('не пропускает: %s', (_name, raw) => {
+    expect(bridgeJoinUrl('telemost', raw)).toBeNull();
+  });
+
+  it('площадка не та, что заявлена, — null', () => {
+    expect(bridgeJoinUrl('zoom', TELEMOST)).toBeNull();
+  });
+
+  it('код Meet не уводит на другие страницы Google', () => {
+    expect(bridgeJoinUrl('meet', 'https://meet.google.com/linkredirect?dest=https://example.com')).toBeNull();
+  });
 });
