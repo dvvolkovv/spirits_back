@@ -111,5 +111,5 @@ export const PROFILES: Record<ConsumerProfile, Partial<Record<SectionName, Secti
  */
 export const TOTAL_BUDGET = 7500;
 
-/** Пояс по умолчанию, когда клиент свой не прислал. */
-export const FALLBACK_TZ = 'Asia/Yekaterinburg';
+/** Пояс по умолчанию: клиент свой не прислал и в профиле пусто. */
+export { DEFAULT_TZ as FALLBACK_TZ } from '../common/timezone';

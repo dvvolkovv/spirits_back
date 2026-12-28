@@ -591,7 +591,8 @@ export class ChatToolsService {
     if (!timed || (await this.timezones.forUser(userId)).known) return null;
     return {
       ok: false, need_timezone: true,
-      error: 'Часовой пояс человека неизвестен, а время названо. Спроси, в каком он городе, и повтори этот же вызов с timezone (IANA).',
+      error: 'Часовой пояс человека неизвестен, а время названо. Если пояс указан в блоке «Время пользователя» — возьми его, ' +
+        'иначе спроси, в каком он городе, и повтори этот же вызов с timezone (IANA).',
     } as any;
   }
 

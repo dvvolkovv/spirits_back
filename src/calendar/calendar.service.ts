@@ -751,7 +751,7 @@ export class CalendarService {
     const date = /^\d{4}-\d{2}-\d{2}$/.test(String(parsed?.date)) ? String(parsed.date) : undefined;
     const time = CalendarService.normalizeTime(parsed?.time);
     const durationMin = Number.isFinite(parsed?.durationMin) && Number(parsed.durationMin) > 0 ? Number(parsed.durationMin) : undefined;
-    const deadline = typeof parsed?.deadline === 'string' && parsed.deadline ? offsetIso(parsed.deadline, tz) : undefined;
+    const deadline = CalendarService.quickDeadline(parsed?.deadline, date, tz);
 
     // Рутина: день не нужен (повторяется). Создаём сразу.
     if (recurrence) return { kind: 'create', itemKind: 'task', title, time, durationMin, recurrence, deadline };
@@ -853,6 +853,18 @@ export class CalendarService {
     const min = Number(m[2]);
     if (!Number.isInteger(h) || !Number.isInteger(min) || h > 23 || min > 59) return undefined;
     return `${String(h).padStart(2, '0')}:${m[2]}`;
+  }
+
+  /**
+   * Срок из разобранной фразы. Промпт просит полную дату, но на «до 18:00»
+   * модель отвечает и голым часом — это час названного дня. Негодный срок
+   * отбрасываем: добавление важнее, ронять его из-за необязательного поля нельзя.
+   */
+  private static quickDeadline(raw: unknown, date: string | undefined, tz: string): string | undefined {
+    if (typeof raw !== 'string') return undefined;
+    const time = CalendarService.normalizeTime(raw);
+    const at = time ? (date ? `${date}T${time}:00` : '') : raw.trim();
+    return Number.isNaN(localToInstant(at, tz).getTime()) ? undefined : offsetIso(at, tz);
   }
 
   /** Один совмещённый вопрос по недостающим слотам («Во сколько и на сколько по времени?»). */

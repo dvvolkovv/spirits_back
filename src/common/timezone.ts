@@ -14,12 +14,23 @@ export function isValidTz(v: unknown): v is string {
   try { new Intl.DateTimeFormat('en-US', { timeZone: v }); return true; } catch { return false; }
 }
 
+/** Создание форматтера дорогое (доли миллисекунды), а рутина переводит сотни дат за раз. */
+const formatters = new Map<string, Intl.DateTimeFormat>();
+function formatter(tz: string): Intl.DateTimeFormat {
+  let f = formatters.get(tz);
+  if (!f) {
+    f = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit',
+    });
+    formatters.set(tz, f);
+  }
+  return f;
+}
+
 /** Местные часы как Date: читать через getUTC*. */
 export function wallClock(d: Date, tz: string = DEFAULT_TZ): Date {
-  const p = new Intl.DateTimeFormat('en-US', {
-    timeZone: tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', second: '2-digit',
-  }).formatToParts(d);
+  const p = formatter(tz).formatToParts(d);
   const g = (t: string) => Number(p.find((x) => x.type === t)!.value);
   return new Date(Date.UTC(g('year'), g('month') - 1, g('day'), g('hour'), g('minute'), g('second')));
 }
@@ -35,8 +46,12 @@ export function localToInstant(naive: string, tz: string = DEFAULT_TZ): Date {
   if (Number.isNaN(asUtc)) return new Date(NaN);
   // Два шага: смещение берём в первом приближении, затем уточняем — возле
   // перевода часов смещение «как будто UTC» и настоящее разные.
-  const guess = asUtc - offsetMinutes(asUtc, tz) * 60_000;
-  return new Date(asUtc - offsetMinutes(guess, tz) * 60_000);
+  const first = offsetMinutes(asUtc, tz);
+  const second = offsetMinutes(asUtc - first * 60_000, tz);
+  const at = asUtc - second * 60_000;
+  if (offsetMinutes(at, tz) === second) return new Date(at);
+  // Такого часа нет (часы перевели вперёд) — сдвигаем вперёд: меньшее из смещений.
+  return new Date(asUtc - Math.min(first, second) * 60_000);
 }
 
 /** Момент → «YYYY-MM-DDTHH:MM:SS» в поясе tz. */
@@ -54,10 +69,12 @@ function fmtOffset(min: number, colon: string): string {
   return `${min < 0 ? '-' : '+'}${p(Math.floor(a / 60))}${colon}${p(a % 60)}`;
 }
 
-/** Местное время со смещением пояса: «2026-07-20T15:00:00+03:00». */
+/** Местное время со смещением пояса: «2026-07-20T15:00:00+03:00». Неразборчивое — как есть. */
 export function offsetIso(naive: string, tz: string = DEFAULT_TZ): string {
   if (HAS_OFFSET.test(naive)) return naive;
-  return `${naive}${fmtOffset(offsetMinutes(localToInstant(naive, tz).getTime(), tz), ':')}`;
+  const at = localToInstant(naive, tz).getTime();
+  if (Number.isNaN(at)) return naive;
+  return `${naive}${fmtOffset(Math.round((new Date(`${naive}Z`).getTime() - at) / 60_000), ':')}`;
 }
 
 /**

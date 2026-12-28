@@ -1,5 +1,7 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { PgService } from '../common/services/pg.service';
+import { TimezoneService } from '../common/services/timezone.service';
+import { isValidTz } from '../common/timezone';
 import { TripService } from '../trip/trip.service';
 import { Neo4jService } from '../neo4j/neo4j.service';
 import { BusinessProfileService } from '../business-profile/business-profile.service';
@@ -43,6 +45,8 @@ export class ContextService {
     // и остальное: без неё переписка идёт целиком, как до точки.
     // Тип — класс (сторож design:paramtypes — context.history-reset.spec.ts).
     @Optional() private readonly contextResets?: ChatContextResetService,
+    // Пояс из профиля: звонок своего не присылает, а запись голосом идёт в нём.
+    @Optional() private readonly timezones?: TimezoneService,
   ) {}
 
   async build(
@@ -57,7 +61,7 @@ export class ContextService {
     // Пояс резолвится ОДИН раз на сборку и уходит во все секции сразу. Пока
     // каждая секция решала это сама, «Сейчас» шло по поясу клиента, а день —
     // по UTC, и один контекст нёс два разных времени.
-    const tz = ContextService.safeTz(opts.clientTz);
+    const tz = await this.tzFor(userId, opts.clientTz);
 
     const rendered: { name: SectionName; text: string }[] = [];
     for (const name of names) {
@@ -113,7 +117,7 @@ export class ContextService {
    */
   async scheduleText(userId: string, clientTz?: string): Promise<string> {
     const parts: string[] = [];
-    const tz = ContextService.safeTz(clientTz);
+    const tz = await this.tzFor(userId, clientTz);
     for (const name of ['now', 'today'] as SectionName[]) {
       try {
         const t = (await this.renderSection(name, userId, { tz })) || '';
@@ -193,19 +197,20 @@ export class ContextService {
   }
 
   /**
-   * Пояс собеседника — один на всю сборку.
+   * Пояс собеседника — один на всю сборку: присланный клиентом, иначе из
+   * профиля, иначе прежний пояс продукта.
    *
-   * Проверяется не формой строки, а попыткой отформатировать: `Atlantis/Nowhere`
-   * форму проходит, а Intl на нём кидает. Раньше проверка была по форме, а
-   * падение ловилось ниже и подменяло время молча — в промпт уходило местное
-   * время Екатеринбурга под именем чужого пояса.
+   * Присланный проверяется не формой строки, а попыткой отформатировать
+   * (isValidTz): `Atlantis/Nowhere` форму проходит, а Intl на нём кидает. Раньше
+   * проверка была по форме, а падение ловилось ниже и подменяло время молча — в
+   * промпт уходило местное время Екатеринбурга под именем чужого пояса.
    */
-  private static safeTz(clientTz?: string): string {
-    if (!clientTz || !/^[A-Za-z]+\/[A-Za-z0-9_+\-/]+$/.test(clientTz)) return FALLBACK_TZ;
+  private async tzFor(userId: string, clientTz?: string): Promise<string> {
+    if (isValidTz(clientTz)) return clientTz;
     try {
-      new Intl.DateTimeFormat('ru-RU', { timeZone: clientTz }).format(new Date());
-      return clientTz;
-    } catch {
+      return (await this.timezones?.forUser(userId))?.tz ?? FALLBACK_TZ;
+    } catch (e: any) {
+      this.logger.warn(`пояс для ${userId} не прочитан: ${e?.message}`);
       return FALLBACK_TZ;
     }
   }
