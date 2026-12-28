@@ -40,5 +40,6 @@ describe('manage_routine: напоминания о делах и встреча
     expect(tool.input_schema.properties).toHaveProperty('reminder_id');
     expect(tool.input_schema.properties).toHaveProperty('delete_meeting');
     expect(tool.description).toMatch(/больше не напоминать/);
+    expect(tool.description).toMatch(/удаляется вся серия/);
   });
 });

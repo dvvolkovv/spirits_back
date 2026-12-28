@@ -60,6 +60,12 @@ maybe('LinkeonEventsService против живого Postgres', () => {
     expect((await list('u', '2027-01-14T00:00:00Z', '2027-01-15T00:00:00Z')).map((e) => [e.title, e.at])).toEqual([['X', '2027-01-14T13:00:00.000Z']]);
   });
 
+  it('запись с негодным временем не прячет остальные', async () => {
+    await svc.create('u', { title: 'Битая', datetime: '2027-01-14T9:00:00' }, 'Europe/Moscow', uid(1));
+    await svc.create('u', { title: 'Целая', datetime: '2027-01-14T15:00:00' }, 'Europe/Moscow', uid(2));
+    expect((await list('u', '2027-01-14T00:00:00Z', '2027-01-15T00:00:00Z')).map((e) => e.title)).toEqual(['Целая']);
+  });
+
   it('удаляет только своё', async () => {
     await svc.create('u', { title: 'X', datetime: '2027-01-14T15:00:00' }, 'Europe/Moscow', uid(1));
     expect(await svc.remove('другой', uid(1))).toBe(false);

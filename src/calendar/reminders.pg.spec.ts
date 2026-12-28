@@ -45,6 +45,8 @@ maybe('RemindersService против живого Postgres', () => {
     svc.scheduleStored(o.user ?? 'u', o.proposal ?? P, [rec], o.tz ?? 'Europe/Moscow', o.now ?? NOW);
   const rows = async () => (await pool.query('SELECT * FROM reminders ORDER BY due_at')).rows;
   const claimAt = (s: string) => svc.claimDue(at(s));
+  /** Что ещё придёт: отдельная ли строка, день, момент. */
+  const waiting = async () => (await rows()).filter((r) => r.status === 'pending').map((r) => [r.snoozed, r.occurrence, r.due_at.toISOString()]);
 
   describe('когда напоминаем', () => {
     it('дело — в свой срок, встреча — за 30 минут; пояс человека', async () => {
@@ -60,6 +62,7 @@ maybe('RemindersService против живого Postgres', () => {
       await pool.query('DELETE FROM reminders');
       expect(await plan(task({ datetime: '2027-01-14T08:59:00' }))).toBe(0);
       expect(await plan(task({}))).toBe(0);
+      expect(await plan(task({ datetime: '2027-01-16' }))).toBe(0); // дата без часа — не полночь
       expect(await plan(task({ recurrence: { freq: 'daily' } }))).toBe(0);
       expect(await rows()).toHaveLength(0);
     });
@@ -68,7 +71,8 @@ maybe('RemindersService против живого Postgres', () => {
       await plan(task({ datetime: '2027-01-10T08:00:00', recurrence: { freq: 'daily' } }));
       expect((await rows())[0]).toMatchObject({ occurrence: '2027-01-15T08:00:00', due_at: at('2027-01-15T05:00:00Z') });
       await pool.query('DELETE FROM reminders');
-      expect(await plan(task({ dates: ['2027-01-13T10:00:00', '2027-01-16T10:00:00', '2027-01-20T10:00:00'] }, 'linkeon_event'))).toBe(2);
+      const dates = ['2027-01-13T10:00:00', '2027-01-16T10:00:00', '2027-01-20T10:00:00'].map((datetime) => task({ datetime }, 'linkeon_event'));
+      expect(await svc.scheduleStored('u', P, dates, 'Europe/Moscow', NOW)).toBe(2);
       expect((await rows()).map((r) => r.occurrence)).toEqual(['2027-01-16T10:00:00', '2027-01-20T10:00:00']);
     });
 
@@ -136,6 +140,12 @@ maybe('RemindersService против живого Postgres', () => {
       expect(await claimOne('2027-01-14T12:01:00Z')).toMatchObject({ attempts: 2, dueAt: at('2027-01-14T12:00:00Z') });
     });
 
+    it('до отправки не дошло — попытка не потрачена', async () => {
+      await plan(task({ datetime: '2027-01-14T15:00:00' }));
+      await svc.retry(await claimOne('2027-01-14T12:00:00Z'), at('2027-01-14T12:01:00Z'), false);
+      expect(await claimOne('2027-01-14T12:01:00Z')).toMatchObject({ attempts: 1 });
+    });
+
     it('процесс упал посреди отправки — через 10 минут закрываем, второй раз не шлём', async () => {
       await plan(task({ datetime: '2027-01-14T15:00:00', recurrence: { freq: 'daily' } }));
       await claimOne('2027-01-14T12:00:00Z');
@@ -169,8 +179,10 @@ maybe('RemindersService против живого Postgres', () => {
         [true, at('2027-01-14T13:05:00Z'), '2027-01-14'], [false, at('2027-01-15T12:00:00Z'), '2027-01-15'],
       ]);
       const again = await claimOne('2027-01-14T13:05:00Z');
-      expect(again).toMatchObject({ snoozed: true, refUid: REF, recurrence: null });
+      // Повтор при ней остаётся: без него «Сделано» закрыло бы всю рутину, а не день.
+      expect(again).toMatchObject({ snoozed: true, refUid: REF, recurrence: { freq: 'daily' } });
       await svc.advance(again, { now: at('2027-01-14T13:05:01Z'), sent: true });
+      expect((await rows()).map((x) => [x.snoozed, x.status])).toEqual([[true, 'done'], [false, 'pending']]);
       // Отложенное можно отложить ещё раз.
       expect(await svc.snooze(again, '2027-01-14', 60, at('2027-01-14T13:06:00Z'))).toEqual(at('2027-01-14T14:06:00Z'));
     });
@@ -186,14 +198,81 @@ maybe('RemindersService против живого Postgres', () => {
       expect((await rows())[0].status).toBe('done');
     });
 
-    it('перенесли одно вхождение рутины — сдвигается оно, день остаётся прежним; чужой день не трогаем', async () => {
-      await plan(task({ datetime: '2027-01-14T15:00:00', recurrence: { freq: 'daily' } }));
-      await svc.moved('u', REF, at('2027-01-16T10:00:00Z'), '2027-01-16', NOW);
-      expect((await rows())[0].due_at).toEqual(at('2027-01-14T12:00:00Z'));
-      await svc.moved('u', REF, at('2027-01-14T18:00:00Z'), '2027-01-14', NOW);
-      expect((await rows())[0]).toMatchObject({ due_at: at('2027-01-14T18:00:00Z'), occurrence: '2027-01-14T15:00:00', anchor: '2027-01-14T15:00:00' });
-      await svc.advance(await claimOne('2027-01-14T18:00:00Z'), { now: at('2027-01-14T18:00:01Z'), sent: true });
-      expect((await rows())[0].due_at).toEqual(at('2027-01-15T12:00:00Z'));
+    it('перенесли, пока напоминание уходит, — новый срок не теряется', async () => {
+      await plan(task({ datetime: '2027-01-14T15:00:00' }));
+      const r = await claimOne('2027-01-14T12:00:00Z');
+      await svc.moved('u', REF, at('2027-01-14T15:00:00Z'), undefined, at('2027-01-14T12:00:00Z'));
+      await svc.advance(r, { now: at('2027-01-14T12:00:01Z'), sent: true });
+      await svc.retry(r, at('2027-01-14T12:01:00Z'));
+      expect((await rows())[0]).toMatchObject({ status: 'pending', next_at: at('2027-01-14T15:00:00Z') });
+    });
+
+    it('дело перенесли — прежнее «через час» уже ни к чему', async () => {
+      await plan(task({ datetime: '2027-01-14T15:00:00' }));
+      const r = await claimOne('2027-01-14T12:00:00Z');
+      await svc.advance(r, { now: at('2027-01-14T12:00:01Z'), sent: true });
+      await svc.snooze(r, '2027-01-14', 60, at('2027-01-14T12:05:00Z'));
+      await svc.moved('u', REF, at('2027-01-15T12:00:00Z'), undefined, at('2027-01-14T12:10:00Z'));
+      expect(await waiting()).toEqual([[false, '2027-01-15T15:00:00', '2027-01-15T12:00:00.000Z']]);
+    });
+
+    describe('один день рутины', () => {
+      const DAILY = { datetime: '2027-01-14T15:00:00', recurrence: { freq: 'daily' } };
+
+      it('перенесли — он приходит отдельно, серия идёт своим чередом; второй перенос правит ту же строку', async () => {
+        await plan(task(DAILY));
+        await svc.moved('u', REF, at('2027-01-16T10:00:00Z'), '2027-01-16', NOW); // серия до него ещё не дошла
+        await svc.moved('u', REF, at('2027-01-14T18:00:00Z'), '2027-01-14', NOW); // а на этом дне стоит
+        expect(await waiting()).toEqual([
+          [true, '2027-01-14T15:00:00', '2027-01-14T18:00:00.000Z'],
+          [false, '2027-01-15T15:00:00', '2027-01-15T12:00:00.000Z'],
+          [true, '2027-01-16T15:00:00', '2027-01-16T10:00:00.000Z'],
+        ]);
+        await svc.moved('u', REF, at('2027-01-14T19:00:00Z'), '2027-01-14', NOW);
+        expect((await waiting()).map((x) => x[2].slice(0, 13))).toEqual(['2027-01-14T19', '2027-01-15T12', '2027-01-16T10']);
+        const day = await claimOne('2027-01-14T19:00:00Z');
+        expect(day).toMatchObject({ refUid: REF, recurrence: { freq: 'daily' } });
+        await svc.advance(day, { now: at('2027-01-14T19:00:01Z'), sent: true });
+        expect(await waiting()).toHaveLength(2);
+      });
+
+      it('о дне уже напомнили — напомним ещё раз в новый срок вместо «через час»; серия на месте', async () => {
+        await plan(task(DAILY));
+        const r = await claimOne('2027-01-14T12:00:00Z');
+        await svc.advance(r, { now: at('2027-01-14T12:00:01Z'), sent: true });
+        await svc.snooze(r, '2027-01-14', 60, at('2027-01-14T12:05:00Z'));
+        await svc.moved('u', REF, at('2027-01-14T18:00:00Z'), '2027-01-14', at('2027-01-14T12:10:00Z'));
+        expect(await waiting()).toEqual([
+          [true, '2027-01-14T15:00:00', '2027-01-14T18:00:00.000Z'], [false, '2027-01-15T15:00:00', '2027-01-15T12:00:00.000Z'],
+        ]);
+      });
+
+      it('перенесли в прошлое — об этом дне не напоминаем; от снятой серии ничего не оживает', async () => {
+        await plan(task(DAILY));
+        await svc.moved('u', REF, at('2027-01-14T05:00:00Z'), '2027-01-14', NOW);
+        expect(await waiting()).toEqual([[false, '2027-01-15T15:00:00', '2027-01-15T12:00:00.000Z']]);
+        await svc.cancelByRef('u', REF);
+        await svc.moved('u', REF, at('2027-01-16T10:00:00Z'), '2027-01-16', NOW);
+        expect(await waiting()).toEqual([]);
+      });
+
+      it('перенос узнали только при отправке: день — отдельно, серия дальше; о пришедшем раньше второй раз не говорим', async () => {
+        await plan(task(DAILY));
+        const r = await claimOne('2027-01-14T12:00:00Z');
+        await svc.postpone(r, at('2027-01-14T18:00:00Z'), at('2027-01-14T12:00:00Z'));
+        expect(await waiting()).toEqual([
+          [true, '2027-01-14T15:00:00', '2027-01-14T18:00:00.000Z'], [false, '2027-01-15T15:00:00', '2027-01-15T12:00:00.000Z'],
+        ]);
+        await svc.moved('u', REF, at('2027-01-15T10:00:00Z'), '2027-01-15', NOW);
+        await svc.moved('u', REF, at('2027-01-16T10:00:00Z'), '2027-01-16', NOW);
+        for (const t of ['2027-01-14T18:00:00Z', '2027-01-15T10:00:00Z', '2027-01-16T10:00:00Z']) {
+          await svc.advance(await claimOne(t), { now: at(t), sent: true });
+        }
+        const main = await claimOne('2027-01-16T12:00:00Z');
+        expect(main).toMatchObject({ snoozed: false, occurrence: '2027-01-16T15:00:00' });
+        await svc.postpone(main, at('2027-01-16T10:00:00Z'), at('2027-01-16T12:00:00Z'));
+        expect(await waiting()).toEqual([[false, '2027-01-17T15:00:00', '2027-01-17T12:00:00.000Z']]);
+      });
     });
 
     it('get: по id, не-uuid — null', async () => {
@@ -225,6 +304,19 @@ maybe('RemindersService против живого Postgres', () => {
       expect(await svc.cancel('u', id)).toMatchObject({ id, title: 'Позвонить', source: 'linkeon_task' });
       expect(await claimAt('2027-01-20T06:00:00Z')).toEqual([]);
       expect(await svc.cancel('u', id)).toBeNull();
+    });
+
+    it('вместе с серией снимается и её «через час»; снять одно «через час» — серия остаётся', async () => {
+      await plan(task({ datetime: '2027-01-14T15:00:00', recurrence: { freq: 'daily' } }));
+      const r = await claimOne('2027-01-14T12:00:00Z');
+      await svc.advance(r, { now: at('2027-01-14T12:00:01Z'), sent: true });
+      await svc.snooze(r, '2027-01-14', 60, at('2027-01-14T12:05:00Z'));
+      const hour = (await rows()).find((x) => x.snoozed);
+      expect(await svc.cancel('u', hour.id)).toMatchObject({ id: hour.id });
+      expect(await waiting()).toEqual([[false, '2027-01-15T15:00:00', '2027-01-15T12:00:00.000Z']]);
+      await pool.query(`UPDATE reminders SET status = 'pending' WHERE id = $1`, [hour.id]);
+      expect(await svc.cancel('u', r.id)).toMatchObject({ id: r.id });
+      expect(await waiting()).toEqual([]);
     });
   });
 

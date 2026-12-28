@@ -114,6 +114,29 @@ describe('validateProposedEvent', () => {
     const r = validateProposedEvent({ kind: 'event', dates: [] });
     expect(r.ok).toBe(false);
   });
+
+  // Огромный шаг вешал процесс на расчёте следующего раза, а негодное время роняло чтение всех встреч.
+  describe.each(['task', 'event'] as const)('kind=%s: шаг и время', (kind) => {
+    const check = (o: any) => validateProposedEvent({ kind, ...o }) as any;
+    const at = '2027-01-14T09:00:00';
+
+    it.each([0, -1, 1.5, 367, 1e9, '2'])('шаг %p — отказ', (interval) => {
+      expect(check({ datetime: at, recurrence: { freq: 'daily', count: 3, interval } }).error).toContain('recurrence.interval');
+    });
+
+    it.each([1, 2, 366, null, undefined])('шаг %p годится', (interval) => {
+      expect(check({ datetime: at, recurrence: { freq: 'daily', count: 3, interval } })).toEqual({ ok: true });
+    });
+
+    it.each(['2027-01-14T9:00:00', '2027-01-14 09:00', '2027-01-14T25:00:00', '14.01.2027', 'завтра в 9'])('время «%s» — отказ', (bad) => {
+      expect(check({ datetime: bad }).error).toContain('YYYY-MM-DDTHH:MM:SS');
+      expect(check({ dates: [at, bad] }).error).toContain('YYYY-MM-DDTHH:MM:SS');
+    });
+
+    it.each([at, '2027-01-14T09:00', '2027-01-14T09:00:00+03:00', '2027-01-14T09:00:00Z', '2027-01-14T09:00:00.000Z', '2027-01-14'])('время «%s» годится', (good) => {
+      expect(check({ datetime: good })).toEqual({ ok: true });
+    });
+  });
 });
 
 /**

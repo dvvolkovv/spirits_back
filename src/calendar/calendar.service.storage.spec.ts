@@ -50,6 +50,18 @@ describe('CalendarService: запись принятого предложени�
     expect(onWrite).toHaveBeenCalledWith('u');
   });
 
+  it('набор дат без календаря — своя встреча на каждую: отменить можно одну, не стирая остальные', async () => {
+    const { svc, events } = make();
+    const dates = ['2027-01-14T09:00:00', '2027-01-21T11:00:00'];
+    const r = await svc.createEvent('u', { title: 'Приём', note: 'к.3', dates } as any, P);
+    expect(r).toMatchObject({ ok: true, created: 2, failed: 0 });
+    expect(events.create.mock.calls.map((c) => c[1])).toEqual(dates.map((datetime) => ({ title: 'Приём', note: 'к.3', datetime })));
+    expect(r.stored!.map((s) => [s.uid, s.event.datetime])).toEqual(events.create.mock.calls.map((c, i) => [c[3], dates[i]]));
+    expect(new Set(r.uids).size).toBe(2);
+    await svc.createEvent('u', { title: 'Приём', dates } as any, P);
+    expect(events.create.mock.calls.slice(2).map((c) => c[3])).toEqual(r.uids);
+  });
+
   it('мимо предложения (быстрый ввод лаунчера) — как раньше: календарь не подключён', async () => {
     const { svc, events } = make();
     await expect(svc.createEvent('u', EVENT)).resolves.toEqual({ ok: false, error: 'Календарь не подключён' });
@@ -109,10 +121,12 @@ describe('CalendarService: запись принятого предложени�
     reminders.listPending.mockResolvedValue([
       { ...row, id: 'a', title: 'Созвон', source: 'linkeon_event', dueAt: new Date('2027-01-14T11:30:00Z') },
       { ...row, id: 'b', title: 'Таблетка', source: 'talerid_task', dueAt: new Date('2027-01-14T12:00:00Z'), recurrence: { freq: 'daily' } },
+      { ...row, id: 'c', title: 'Таблетка', source: 'talerid_task', dueAt: new Date('2027-01-14T13:00:00Z'), recurrence: { freq: 'daily' }, snoozed: true },
     ]);
     await expect(svc.listReminders('u')).resolves.toEqual([
       { id: 'a', title: 'Созвон', kind: 'meeting', at: '2027-01-14T14:30:00', starts: '2027-01-14T15:00:00' },
       { id: 'b', title: 'Таблетка', kind: 'task', at: '2027-01-14T15:00:00', repeat: { freq: 'daily' } },
+      { id: 'c', title: 'Таблетка', kind: 'task', at: '2027-01-14T16:00:00' }, // «через час» — один раз
     ]);
   });
 

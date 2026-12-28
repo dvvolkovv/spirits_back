@@ -38,7 +38,7 @@ describe('ReminderDispatchService', () => {
     const relayTurn = { recordReminder: jest.fn(async (..._a: any[]) => {}) };
     const svc = new ReminderDispatchService(reminders as any, target as any, push as any, grammy as any, identity as any, settings as any, pg as any, configs as any, relayTurn as any);
     (svc as any).logger = { warn: jest.fn(), log: jest.fn(), error: jest.fn() };
-    return { svc, reminders, target, push, grammy, settings, configs, relayTurn };
+    return { svc, reminders, target, push, grammy, identity, settings, configs, relayTurn };
   }
   const buttons = (call: any[]) => call[call.length - 1]?.reply_markup?.inline_keyboard?.flat().map((b: any) => b.callback_data) ?? [];
   beforeEach(() => { jest.useFakeTimers({ now: NOW }); });
@@ -131,11 +131,19 @@ describe('ReminderDispatchService', () => {
     it('перенесли позже — ждём нового срока; «через час» за сроком дела не ходит', async () => {
       const m = make({ state: { state: 'open', title: 'Позвонить', due: min(90) } });
       await m.svc.tick();
-      expect(m.reminders.postpone).toHaveBeenCalledWith(expect.objectContaining({ id: ID }), min(90));
+      expect(m.reminders.postpone).toHaveBeenCalledWith(expect.objectContaining({ id: ID }), min(90), NOW);
       expect(m.grammy.sendMessage).not.toHaveBeenCalled();
       const s = make({ rows: [row({ snoozed: true })], state: { state: 'open', title: 'Позвонить', due: min(90) } });
       await s.svc.tick();
       expect(s.grammy.sendMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it('у этого дня рутины свой срок — о нём говорит отдельная строка, даже если срок уже прошёл', async () => {
+      const m = make({ rows: [row({ recurrence: { freq: 'daily' } })], state: { state: 'open', title: 'Позвонить', due: min(-60) } });
+      await m.svc.tick();
+      expect(m.reminders.postpone).toHaveBeenCalledWith(expect.objectContaining({ id: ID }), min(-60), NOW);
+      expect(m.grammy.sendMessage).not.toHaveBeenCalled();
+      expect(m.push.sendPush).not.toHaveBeenCalled();
     });
 
     it('переименовали — новое название', async () => {
@@ -166,6 +174,20 @@ describe('ReminderDispatchService', () => {
       await last.svc.tick();
       expect(last.reminders.retry).not.toHaveBeenCalled();
       expect(last.reminders.advance).toHaveBeenCalledTimes(1);
+    });
+
+    it('сбой до отправки — через минуту заново, попытка не потрачена, пуш ещё не ушёл', async () => {
+      const mode = make();
+      mode.settings.calendarMode.mockRejectedValue(new Error('база'));
+      const owner = make();
+      owner.identity.getIdentityByLinkeonId.mockRejectedValue(new Error('база'));
+      for (const m of [mode, owner]) {
+        await m.svc.tick();
+        expect(m.push.sendPush).not.toHaveBeenCalled();
+        expect(m.grammy.sendMessage).not.toHaveBeenCalled();
+        expect(m.reminders.retry).toHaveBeenCalledWith(expect.objectContaining({ id: ID }), min(1), false);
+        expect(m.reminders.advance).not.toHaveBeenCalled();
+      }
     });
 
     it('429 с ожиданием дольше нашего — ждём, сколько просит Telegram', async () => {
@@ -236,6 +258,7 @@ describe('ReminderDispatchService', () => {
       expect(await shown(daily)).toEqual(['done', 'hour', 'stop']);
       expect(await shown({ ...daily, source: 'linkeon_event' })).toEqual(['stop']);
       expect(await shown({})).toEqual(['done', 'hour']);
+      expect(await shown({ ...daily, snoozed: true })).toEqual(['done', 'hour']);
     });
 
     it('«Больше не напоминать» снимает серию; дело не отмечается сделанным', async () => {

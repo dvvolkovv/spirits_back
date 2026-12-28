@@ -63,6 +63,12 @@ describe('nextOccurrence', () => {
     expect(nextOccurrence(at, { freq: 'daily', until: '2026-08-19' }, '2026-08-18T09:45:00')).toBe('2026-08-19T09:45:00');
     expect(nextOccurrence(at, { freq: 'daily', until: '2026-08-19' }, '2026-08-19T09:45:00')).toBeNull();
   });
+  it('шаг и count приходят от модели: чем бы они ни были, считаем быстро', () => {
+    expect(nextOccurrence(at, { freq: 'daily', interval: 1e6 }, at)).toBe('2027-08-18T09:45:00'); // не больше 366
+    const t = Date.now();
+    expect(nextOccurrence(at, { freq: 'weekly', byDay: ['XX'], count: 1e6 }, at)).toBeNull();
+    expect(Date.now() - t).toBeLessThan(500);
+  });
   it('совпадает с разворотом на каждом шаге — любое правило', () => {
     const rules: Recurrence[] = [
       { freq: 'daily' }, { freq: 'daily', interval: 3, count: 20 }, { freq: 'weekly' }, { freq: 'weekly', interval: 2 },
