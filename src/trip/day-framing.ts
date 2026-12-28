@@ -1,31 +1,29 @@
 // Ф3 day framing — ЧИСТЫЙ модуль (без БД/LLM), детерминированные факты + окно + хеш.
 import { createHash } from 'crypto';
+import { DEFAULT_TZ, localDay as dayOf, wallClock } from '../common/timezone';
 
 export type DayWindow = 'morning' | 'evening' | null;
 type CalEvent = { at: string; title: string; end?: string };
 type Task = { uid?: string; title: string; status?: string; due?: string; done?: boolean; isRoutine?: boolean };
 
-const TZ = 'Asia/Yekaterinburg';
 const parse = (s?: string) => (s ? new Date(s).getTime() : NaN);
-const localHour = (ms: number, tz = TZ) =>
-  Number(new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', hour12: false }).format(new Date(ms)));
-const localDay = (ms: number, tz = TZ) =>
-  new Intl.DateTimeFormat('sv-SE', { timeZone: tz }).format(new Date(ms)); // YYYY-MM-DD
+const localHour = (ms: number, tz: string) => wallClock(new Date(ms), tz).getUTCHours();
+const localDay = (ms: number, tz: string) => dayOf(new Date(ms), tz); // YYYY-MM-DD
 const isDone = (t: Task) => t.done || t.status === 'done';
 const isPending = (t: Task) => !isDone(t) && t.status !== 'dropped' && !!t.title?.trim();
 
 /** Сегодняшние (по локальному дню) события, отсортированы по времени. */
-function todaysEvents(now: Date, events: CalEvent[]): CalEvent[] {
-  const day = localDay(now.getTime());
+function todaysEvents(now: Date, events: CalEvent[], tz: string): CalEvent[] {
+  const day = localDay(now.getTime(), tz);
   return events
-    .filter((e) => e.title?.trim() && !Number.isNaN(parse(e.at)) && localDay(parse(e.at)) === day)
+    .filter((e) => e.title?.trim() && !Number.isNaN(parse(e.at)) && localDay(parse(e.at), tz) === day)
     .sort((a, b) => parse(a.at) - parse(b.at));
 }
 
-export function activeWindow(now: Date, events: CalEvent[], tz = TZ): DayWindow {
+export function activeWindow(now: Date, events: CalEvent[], tz: string = DEFAULT_TZ): DayWindow {
   const h = localHour(now.getTime(), tz);
   if (h < 5) return null; // ещё «ночь»
-  const evs = todaysEvents(now, events);
+  const evs = todaysEvents(now, events, tz);
   const nowMs = now.getTime();
   const firstStart = evs.length ? parse(evs[0].at) : NaN;
   const lastEnd = evs.length ? Math.max(...evs.map((e) => (e.end ? parse(e.end) : parse(e.at) + 3_600_000))) : NaN;
@@ -40,9 +38,9 @@ export function activeWindow(now: Date, events: CalEvent[], tz = TZ): DayWindow 
  *  Будущие (завтра+) и бессрочные «когда-нибудь» (без due) в дневную сводку НЕ берём — иначе весь
  *  бэклог раздувает счётчик (owner 2026-08-05: «осталось одно дело, а не 15»). Синхронно с тем, что
  *  показывает дом/лок: сводка дня = про СЕГОДНЯ, а не про весь список задач. */
-function todaysUnfinished(now: Date, tasks: Task[]): Task[] {
-  const today = localDay(now.getTime());
-  return tasks.filter((t) => isPending(t) && !!t.due && localDay(parse(t.due)) <= today);
+function todaysUnfinished(now: Date, tasks: Task[], tz: string): Task[] {
+  const today = localDay(now.getTime(), tz);
+  return tasks.filter((t) => isPending(t) && !!t.due && localDay(parse(t.due), tz) <= today);
 }
 
 function freeSlots(now: Date, evs: CalEvent[], minMin = 30): { start: string; end: string }[] {
@@ -55,9 +53,10 @@ function freeSlots(now: Date, evs: CalEvent[], minMin = 30): { start: string; en
   return out;
 }
 
-export function buildMorningFacts(input: { now: Date; events: CalEvent[]; tasks: Task[] }) {
-  const evs = todaysEvents(input.now, input.events);
-  const unfinished = todaysUnfinished(input.now, input.tasks).map((t) => ({ title: t.title, due: t.due, routine: !!t.isRoutine }));
+export function buildMorningFacts(input: { now: Date; events: CalEvent[]; tasks: Task[]; tz?: string }) {
+  const tz = input.tz ?? DEFAULT_TZ;
+  const evs = todaysEvents(input.now, input.events, tz);
+  const unfinished = todaysUnfinished(input.now, input.tasks, tz).map((t) => ({ title: t.title, due: t.due, routine: !!t.isRoutine }));
   return {
     kind: 'morning' as const,
     eventCount: evs.length,
@@ -68,13 +67,14 @@ export function buildMorningFacts(input: { now: Date; events: CalEvent[]; tasks:
   };
 }
 
-export function buildEveningFacts(input: { now: Date; events: CalEvent[]; tasks: Task[] }) {
-  const unfinished = todaysUnfinished(input.now, input.tasks).map((t) => ({ title: t.title }));
+export function buildEveningFacts(input: { now: Date; events: CalEvent[]; tasks: Task[]; tz?: string }) {
+  const tz = input.tz ?? DEFAULT_TZ;
+  const unfinished = todaysUnfinished(input.now, input.tasks, tz).map((t) => ({ title: t.title }));
   return {
     kind: 'evening' as const,
     unfinishedCount: unfinished.length,
     unfinished,
-    eventCount: todaysEvents(input.now, input.events).length,
+    eventCount: todaysEvents(input.now, input.events, tz).length,
   };
 }
 

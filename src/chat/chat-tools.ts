@@ -1,5 +1,5 @@
 // src/chat/chat-tools.ts
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { MiscService } from '../misc/misc.service';
 import { PgService } from '../common/services/pg.service';
 import { VideoService, InsufficientTokensError } from '../video/video.service';
@@ -15,6 +15,8 @@ import { IMAGE_TOKENS_HD, imageTokens } from '../misc/image-pricing';
 import { VkAdDraftService, type AdDraft } from '../vk-ads-user/vk-ad-draft.service';
 import { VkAdsAccountService } from '../vk-ads-user/vk-ads-account.service';
 import { isOwnImageUrl } from '../vk-ads-user/vk-ad-creatives';
+import { TimezoneService } from '../common/services/timezone.service';
+import { DEFAULT_TZ, instantToLocal, isValidTz, offsetIso } from '../common/timezone';
 
 /**
  * Подсказка ассистенту к отказу по балансу (бэклог faa0d127, 16.11.2026):
@@ -44,12 +46,19 @@ export function insufficientTokens(balance: number, required: number) {
   };
 }
 
-/** UTC ISO instant → product-local (+05:00) ISO string, for human-readable read_calendar output. */
-function toLocalIso(utcIso: string): string {
-  const t = new Date(utcIso).getTime();
-  if (isNaN(t)) return utcIso;
-  return new Date(t + 5 * 3_600_000).toISOString().replace(/\.\d{3}Z$/, '+05:00');
+/** Момент → местное время человека со смещением: read_calendar отдаёт его модели как есть. */
+function toLocalIso(utcIso: string, tz: string): string {
+  const d = new Date(utcIso);
+  return isNaN(d.getTime()) ? utcIso : offsetIso(instantToLocal(d, tz), tz);
 }
+
+/** Аргумент пояса — один на календарь и регулярные сообщения (needTimezone). */
+const TIMEZONE_ARG = {
+  type: 'string',
+  description:
+    'Часовой пояс человека, IANA (напр. "Europe/Moscow"). Обычно НЕ передавай: пояс известен из профиля. ' +
+    'Передай, если вернулся need_timezone или человек сказал, что он теперь в другом городе.',
+};
 
 export const CHAT_TOOLS = [
   {
@@ -197,6 +206,7 @@ export const CHAT_TOOLS = [
         hour: { type: 'number', minimum: 0, maximum: 23, description: 'Локальный час отправки 0..23 (по умолчанию 8).' },
         days: { type: 'array', items: { type: 'number', minimum: 0, maximum: 6 }, description: 'Дни недели 0=Вс..6=Сб. [1,2,3,4,5]=будни, [0,6]=выходные. Пусто = каждый день.' },
         prompt: { type: 'string', description: 'Что генерировать и присылать (инструкция себе). По умолчанию — энергия дня.' },
+        timezone: TIMEZONE_ARG,
       },
       required: ['action'],
     },
@@ -224,6 +234,7 @@ export const CHAT_TOOLS = [
       type: 'object',
       properties: {
         title: { type: 'string' },
+        timezone: TIMEZONE_ARG,
         kind: {
           type: 'string',
           enum: ['event', 'task'],
@@ -566,7 +577,23 @@ export class ChatToolsService {
     private readonly humanDesign: HumanDesignToolService,
     private readonly adDrafts: VkAdDraftService,
     private readonly vkAccounts: VkAdsAccountService,
+    @Optional() private readonly timezones?: TimezoneService,
   ) {}
+
+  /**
+   * null — можно продолжать; иначе ответ модели: спросить город. Событие «в 15:00» без пояса
+   * записалось бы на чужой час, поэтому лучше один вопрос, чем тихая ошибка. timed — в вызове
+   * названо время (делу «купить хлеб» пояс не нужен).
+   */
+  private async needTimezone(userId: string, arg: unknown, timed: boolean): Promise<ToolResult | null> {
+    if (!this.timezones) return null;
+    if (typeof arg === 'string' && arg.trim() && (await this.timezones.set(userId, arg.trim()))) return null;
+    if (!timed || (await this.timezones.forUser(userId)).known) return null;
+    return {
+      ok: false, need_timezone: true,
+      error: 'Часовой пояс человека неизвестен, а время названо. Спроси, в каком он городе, и повтори этот же вызов с timezone (IANA).',
+    } as any;
+  }
 
   /**
    * Правится только тот черновик, который ещё не ушёл в VK. Запросом, а не
@@ -637,10 +664,17 @@ export class ChatToolsService {
         const prompt = String(input?.prompt ?? '').trim().slice(0, 1000) || existing?.prompt || ENERGY_PROMPT;
         const title = String(input?.title ?? '').trim().slice(0, 80) || existing?.title || (assistantId === '14' ? 'Энергия дня' : 'Напоминание');
         const days = Array.isArray(input?.days) ? input.days : (existing?.days ?? null);
-        const tz = existing?.tz || (await this.routines.knownTz(userId)) || 'Europe/Moscow';
+        // Пояс: названный сейчас → у этой рутины → из профиля → у прежних рутин. Нигде нет — спросить.
+        const earlierTz = existing?.tz || (await this.routines.knownTz(userId));
+        const ask = await this.needTimezone(userId, input?.timezone, !earlierTz);
+        if (ask) return ask;
+        const profile = await this.timezones?.forUser(userId);
+        const tz = isValidTz(input?.timezone)
+          ? input.timezone
+          : existing?.tz || (profile?.known ? profile.tz : earlierTz) || 'Europe/Moscow';
 
         const row = existing
-          ? await this.routines.update(userId, existing.id, { title, prompt, sendHour: hour, days, enabled: true })
+          ? await this.routines.update(userId, existing.id, { title, prompt, sendHour: hour, tz, days, enabled: true })
           : await this.routines.create(userId, { title, assistantId, prompt, sendHour: hour, tz, days, enabled: true });
 
         const subs = await this.pg.query('SELECT 1 FROM push_subscriptions WHERE user_id = $1 LIMIT 1', [userId]);
@@ -815,6 +849,8 @@ export class ChatToolsService {
         if (!event.title) return { ok: false, error: 'title обязателен' };
         const validation = validateProposedEvent({ kind, datetime: event.datetime, recurrence: event.recurrence, dates: event.dates });
         if (validation.ok === false) return { ok: false, error: validation.error };
+        const ask = await this.needTimezone(userId, input?.timezone, !!event.datetime || !!event.dates?.length);
+        if (ask) return ask;
         const occ = expandOccurrences(event);
         const occurrenceCount = occ.length;
         const status = await this.calendar.getStatus(userId);
@@ -847,11 +883,12 @@ export class ChatToolsService {
         // ассистент мог тактично предложить подключение, если календарь пуст И не подключён.
         const status = await this.calendar.getStatus(userId);
         const connected = events.length > 0 || status.connected || !!status.exchange?.connected;
+        const tz = (await this.timezones?.forUser(userId))?.tz ?? DEFAULT_TZ;
         const mapped = events.map((e) => {
           const startMs = new Date(e.at).getTime();
           const endMs = e.end ? new Date(e.end).getTime() : NaN;
           const durationMin = !isNaN(endMs) && endMs > startMs ? Math.round((endMs - startMs) / 60_000) : undefined;
-          return { title: e.title, start: toLocalIso(e.at), end: e.end ? toLocalIso(e.end) : undefined, durationMin, source: e.source, uid: e.uid };
+          return { title: e.title, start: toLocalIso(e.at, tz), end: e.end ? toLocalIso(e.end, tz) : undefined, durationMin, source: e.source, uid: e.uid };
         });
         const totalDurationMin = mapped.reduce((s, e) => s + (e.durationMin || 0), 0);
         return { ok: true, kind: 'calendar_read', from, to, connected, count: mapped.length, totalDurationMin, events: mapped };

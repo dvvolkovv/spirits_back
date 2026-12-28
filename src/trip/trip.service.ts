@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleInit, BadRequestException, ForbiddenException } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, BadRequestException, ForbiddenException, Optional } from '@nestjs/common';
 import { PgService } from '../common/services/pg.service';
 import { CoPilotState } from './trip.types';
 import { CalendarService } from '../calendar/calendar.service';
@@ -9,6 +9,8 @@ import { DayFramingStore } from '../calendar/day-framing.store';
 import { ChatService, RelaySessionBusyError } from '../chat/chat.service';
 import { RelayDrainingError } from '../chat/relay-drain-retry';
 import { activeWindow, buildMorningFacts, buildEveningFacts, framingPrompt, factsHash } from './day-framing';
+import { TimezoneService } from '../common/services/timezone.service';
+import { DEFAULT_TZ, instantToLocal, localDay, localToInstant } from '../common/timezone';
 
 // Ассистент, чьим "голосом" фреймится день [Ф3, 2026-08-05] — тот же RAYA_ID='14', которым
 // routine-push.service.ts доставляет проактивные пуши (см. deliver() там же). Единый персонаж,
@@ -63,8 +65,11 @@ export function computeCopilotState(input: {
   events: CalEvent[];
   now: Date;
   horizonHours?: number;
+  /** Пояс человека: в нём «сегодня», «завтра» и время строк. */
+  tz?: string;
 }): CoPilotState {
   const { events, now } = input;
+  const tz = input.tz ?? DEFAULT_TZ;
   // Финальный дедуп-барьер задач (defense-in-depth, как mergeEvents для событий): один и тот же
   // uid может прийти из нескольких источников/слияний (list_schedule↔list_tasks, linkeon↔talerid,
   // vtodo) — без барьера дубль долетает до виджета (bug «паспорт» 2026-09-20). Ключ включает
@@ -76,15 +81,16 @@ export function computeCopilotState(input: {
     seenTaskKeys.add(key);
     return true;
   });
-  // Горизонт «твой сегодня» = СЕГОДНЯ + ЗАВТРА целиком (календарные дни Asia/Yekaterinburg),
+  // Горизонт «твой сегодня» = СЕГОДНЯ + ЗАВТРА целиком (календарные дни человека),
   // послезавтра НЕ показываем. Явный horizonHours (тесты/спец-режимы) → старое скользящее now+Nч.
-  const localDayStr = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Yekaterinburg' }).format(now);
-  const startOfTodayMs = new Date(`${localDayStr}T00:00:00+05:00`).getTime();
+  // Конец завтра — по календарю, а не +48 часов: в сутках перевода часов их 23 или 25.
+  const [y, m, d] = localDay(now, tz).split('-').map(Number);
+  const dayAfterTomorrow = new Date(Date.UTC(y, m - 1, d + 2)).toISOString().slice(0, 10);
   const horizonEnd = input.horizonHours != null
     ? now.getTime() + input.horizonHours * 3_600_000
-    : startOfTodayMs + 2 * 86_400_000;
+    : localToInstant(`${dayAfterTomorrow}T00:00:00`, tz).getTime();
   const horizonHours = input.horizonHours ?? 48;
-  const parse = (s: string) => new Date(s.includes('+') || s.endsWith('Z') ? s : `${s}+05:00`).getTime();
+  const parse = (s: string) => localToInstant(s, tz).getTime();
 
   // --- «Твой сегодня» [2026-08-01] ---
   // События: в ГОРИЗОНТЕ (показываем по времени) vs ЗА горизонтом (→ «Дальше», не засоряем сегодня).
@@ -99,16 +105,14 @@ export function computeCopilotState(input: {
 
   const isDone = (t: Task) => t.done || t.status === 'done';
   const isDropped = (t: Task) => t.status === 'dropped';
-  const localDay = (ms: number) =>
-    new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Yekaterinburg' }).format(new Date(ms)); // YYYY-MM-DD
-  const today = localDay(now.getTime());
+  const today = localDay(now, tz);
   const doneToday = (t: Task) => {
     if (!isDone(t)) return false;
     // «Сделано» показываем только за СЕГОДНЯШНИЙ ПО РАСПИСАНИЮ день: рутина — вхождение сегодня,
     // разовое — due сегодня; без срока — по факту выполнения (doneAt). Иначе вчерашние дела,
     // закрытые сегодня «в догонку», засоряют «сегодня» стопкой галочек.
     const ref = (t.occurrenceDate ? `${t.occurrenceDate}T00:00:00` : undefined) || t.due || t.doneAt;
-    return ref ? localDay(parse(ref)) === today : false;
+    return ref ? localDay(new Date(parse(ref)), tz) === today : false;
   };
   // Все не-закрытые (для reminders/timeTriggers — обратная совместимость).
   const pending = tasks
@@ -137,7 +141,7 @@ export function computeCopilotState(input: {
     return as < be && bs < ae;
   };
   const fmt = new Intl.DateTimeFormat('ru-RU', {
-    timeZone: 'Asia/Yekaterinburg',
+    timeZone: tz,
     weekday: 'short',
     day: '2-digit',
     month: '2-digit',
@@ -210,11 +214,9 @@ export function computeCopilotState(input: {
 export class TripService implements OnModuleInit {
   private readonly logger = new Logger(TripService.name);
 
-  /** Время данных в часовом поясе владельца — человеку, а не в UTC. */
-  private hhmm(at: Date): string {
-    return new Intl.DateTimeFormat('ru-RU', {
-      timeZone: 'Asia/Yekaterinburg', hour: '2-digit', minute: '2-digit', hour12: false,
-    }).format(at);
+  /** Время данных в поясе человека — ему, а не в UTC. */
+  private hhmm(at: Date, tz: string): string {
+    return instantToLocal(at, tz).slice(11, 16);
   }
 
   constructor(
@@ -228,7 +230,12 @@ export class TripService implements OnModuleInit {
     // оба провайдера всегда приходят.
     private readonly chat?: ChatService,
     private readonly dayFramingStore?: DayFramingStore,
+    @Optional() private readonly timezones?: TimezoneService,
   ) {}
+
+  private async tz(userId: string): Promise<string> {
+    return (await this.timezones?.forUser(userId))?.tz ?? DEFAULT_TZ;
+  }
 
   async onModuleInit() {
     try {
@@ -255,6 +262,7 @@ export class TripService implements OnModuleInit {
    */
   async getState(userId: string): Promise<CoPilotState> {
     const now = new Date();
+    const tz = await this.tz(userId);
     const start = now;
     const end = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
     // ⚠️ allSettled, а НЕ all: источник, который не ответил, обязан быть НАЗВАН, а не
@@ -264,12 +272,12 @@ export class TripService implements OnModuleInit {
     const settled = await Promise.allSettled([
       this.calendar.listTasks(userId, start, end),
       // Дела/рутины Линкеона [«дом дел», 2026-08-01] — облачная правда, наш стор.
-      this.linkeonTasks.list(userId, start, end, now),
+      this.linkeonTasks.list(userId, start, end, now, tz),
       this.calendar.listEvents(userId, start, end),
       // TalerID-календарь — ещё один источник событий [6ad042df].
       this.taleridCalendar.listEvents(userId, start, end),
       // Дела/рутины TalerID [Фаза 2 спеки live 2026-08-02].
-      this.taleridCalendar.listTasks(userId, start, end, now),
+      this.taleridCalendar.listTasks(userId, start, end, now, tz),
     ]);
     const SOURCE_NAMES = ['Календарь', 'Дела Линкеона', 'Календарь', 'TalerID', 'TalerID'];
     const degraded: string[] = [];
@@ -285,7 +293,7 @@ export class TripService implements OnModuleInit {
       // данных: «TalerID (данные от 14:32)». Иначе старое выглядело бы свежим — это та
       // же подмена, что была с пустотой, только незаметнее.
       const kept = (r.reason as any)?.lastGood as { at: Date; items: any[] } | undefined;
-      const label = kept ? `${name} (данные от ${this.hhmm(kept.at)})` : name;
+      const label = kept ? `${name} (данные от ${this.hhmm(kept.at, tz)})` : name;
       if (!degraded.includes(label)) degraded.push(label);
       this.logger.warn(`[trip] источник «${name}» недоступен: ${(r.reason as any)?.message}`
         + (kept ? ` — показываем ответ от ${kept.at.toISOString()}` : ''));
@@ -299,7 +307,7 @@ export class TripService implements OnModuleInit {
     // Дела: линкеоновские (наш стор) + внешние VTODO (Яндекс) + TalerID — источник несёт t.source.
     const tasks = [...linkeonTasks, ...vtodoTasks, ...taleridTasks];
     const events = mergeEvents(icsEvents, taleridEvents);
-    const state = computeCopilotState({ tasks, events, now: new Date() });
+    const state = computeCopilotState({ tasks, events, now: new Date(), tz });
     // Pending-предложения агента [a5131311] — докладываем в стейт (чистая computeCopilotState их не
     // знает, это async из БД). Absent-safe: пустой список → лаунчер ничего не показывает.
     // Названный источник доезжает до экрана: лаунчер показывает «часть данных не получена».
@@ -313,7 +321,7 @@ export class TripService implements OnModuleInit {
     const eventInCalendar = (ev: { title?: string; datetime?: string }): boolean => {
       const t = norm(ev?.title || '');
       if (!t) return false;
-      const pdt = ev?.datetime ? new Date(`${ev.datetime}${ev.datetime.includes('+') || ev.datetime.endsWith('Z') ? '' : '+05:00'}`).getTime() : NaN;
+      const pdt = ev?.datetime ? localToInstant(ev.datetime, tz).getTime() : NaN;
       return events.some((e) => {
         if (norm(e.title) !== t) return false;
         if (Number.isNaN(pdt)) return true; // предложение без времени + совпал title → считаем что уже есть
@@ -337,20 +345,20 @@ export class TripService implements OnModuleInit {
     // dayFraming, ядро состояния возвращается как есть.
     try {
       const dayFramingNow = new Date();
-      const window = activeWindow(dayFramingNow, events);
+      const window = activeWindow(dayFramingNow, events, tz);
       if (window) {
-        const day = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Yekaterinburg' }).format(dayFramingNow);
+        const day = localDay(dayFramingNow, tz);
         const row = await this.dayFramingStore.get(userId, day, window);
         const facts =
           window === 'morning'
-            ? buildMorningFacts({ now: dayFramingNow, events, tasks })
-            : buildEveningFacts({ now: dayFramingNow, events, tasks });
+            ? buildMorningFacts({ now: dayFramingNow, events, tasks, tz })
+            : buildEveningFacts({ now: dayFramingNow, events, tasks, tz });
         const fresh = row && row.factsHash === factsHash(facts);
         if (row && !row.dismissed && fresh) {
           state.dayFraming = { kind: window, text: row.text, ...(row.action ? { action: row.action } : {}) };
         } else if (!row || !fresh) {
           // ленивая async-генерация; появится на следующем фетче. НЕ ждём.
-          void this.generateFramingAsync(userId, window, events, tasks, dayFramingNow);
+          void this.generateFramingAsync(userId, window, events, tasks, dayFramingNow, tz);
         }
       }
     } catch (e: any) {
@@ -380,14 +388,15 @@ export class TripService implements OnModuleInit {
     events: CalEvent[],
     tasks: Task[],
     now: Date,
+    tz: string = DEFAULT_TZ,
   ): Promise<void> {
     try {
       const facts =
         window === 'morning'
-          ? buildMorningFacts({ now, events, tasks })
-          : buildEveningFacts({ now, events, tasks });
+          ? buildMorningFacts({ now, events, tasks, tz })
+          : buildEveningFacts({ now, events, tasks, tz });
       const hash = factsHash(facts);
-      const day = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Yekaterinburg' }).format(now);
+      const day = localDay(now, tz);
       const existing = await this.dayFramingStore?.get(userId, day, window);
       if (existing && existing.factsHash === hash) return; // факты не изменились — уже есть свежая строка
       // «Путь» — путь, где ассистент реально может позвать инструмент Linkeon:
@@ -512,7 +521,7 @@ export class TripService implements OnModuleInit {
       // Карточка «day framing» (Ф3, Task 6) отпущена из лаунчера — [Понятно]. payload {kind: 'morning'|'evening'}.
       const k = payload?.kind;
       if (k !== 'morning' && k !== 'evening') throw new BadRequestException('day_framing_dismiss requires kind');
-      const day = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Yekaterinburg' }).format(new Date());
+      const day = localDay(new Date(), await this.tz(userId));
       await this.dayFramingStore.markDismissed(userId, day, k);
     } else if (kind === 'event_delete') {
       // Удаление события из календаря из виджета [удаление 2026-07-29]. payload {uid, source}.
