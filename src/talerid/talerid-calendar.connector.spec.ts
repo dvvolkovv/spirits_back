@@ -249,6 +249,21 @@ describe('TalerIdCalendarConnector', () => {
       expect(result).toEqual({ created: 1, failed: 0, ids: ['created-1'] });
     });
 
+    // Taler ID напоминает, только если попросили, и просроченное шлёт сразу — даже о прошедшем.
+    it('напоминание: за 30 минут; скоро — за минуту; о прошедшем не просим', async () => {
+      const now = jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-08-17T09:00:00+05:00'));
+      try {
+        const connector = new TalerIdCalendarConnector(makeOauth());
+        const callTool = jest.spyOn(connector as any, 'callTool').mockResolvedValue({ id: 'x' });
+        for (const t of ['09:31', '09:30', '09:01', '09:00', '08:00']) {
+          await connector.createEvent('user-1', { title: 'X', datetime: `2026-08-17T${t}:00` });
+        }
+        expect((callTool.mock.calls as any[]).map((c) => c[2].reminder_minutes_before)).toEqual([30, 1, 1, undefined, undefined]);
+      } finally {
+        now.mockRestore();
+      }
+    });
+
     it('пояс человека: начало и конец — с его смещением на дату события', async () => {
       const connector = new TalerIdCalendarConnector(makeOauth());
       const callTool = jest.spyOn(connector as any, 'callTool').mockResolvedValue({ id: 'x' });

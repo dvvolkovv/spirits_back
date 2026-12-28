@@ -37,6 +37,13 @@ describe('buildVEvent', () => {
     const ics = buildVEvent({ title: 'X', datetime: '2026-07-20T15:00:00' }, 'u1');
     expect(ics).toContain('DTEND;TZID=Asia/Yekaterinburg:20260720T160000');
   });
+
+  // Без VALARM Яндекс о записанной нами встрече не напоминал вовсе.
+  it('просит календарь напомнить за 30 минут; у дела напоминания нет', () => {
+    const ics = buildVEvent({ title: 'Созвон, срочно', datetime: '2026-07-20T15:00:00' }, 'u1');
+    expect(ics).toContain('BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Созвон\\, срочно\r\nTRIGGER:-PT30M\r\nEND:VALARM\r\nEND:VEVENT');
+    expect(buildVTodo({ title: 'X', datetime: '2026-07-20T15:00:00' }, 'u2', false)).not.toContain('VALARM');
+  });
 });
 
 const HOME_URL = `${YANDEX_CALDAV_BASE}/calendars/u%40yandex.ru/`;
