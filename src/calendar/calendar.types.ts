@@ -28,10 +28,9 @@ export interface ProposedEvent {
 export interface StoredRecord {
   source: 'linkeon_task' | 'talerid_task' | 'linkeon_event';
   uid?: string;
-  event: Pick<ProposedEvent, 'title' | 'recurrence' | 'dates'> & { datetime?: string };
+  event: Pick<ProposedEvent, 'title' | 'recurrence'> & { datetime?: string };
 }
 
-/** Дело перед напоминанием. gone — закрыто или удалено целиком, closed — закрыт один день рутины. */
 /** Ближайшее напоминание — как его видит ассистент (manage_routine, action=list). */
 export interface PendingReminder {
   id: string;
@@ -44,6 +43,7 @@ export interface PendingReminder {
   repeat?: Recurrence;
 }
 
+/** Дело перед напоминанием. gone — закрыто или удалено целиком, closed — закрыт один день рутины. */
 export type TaskState = { state: 'open'; title: string; due?: Date } | { state: 'closed' } | { state: 'gone' };
 
 export interface Task {

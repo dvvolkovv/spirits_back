@@ -5,6 +5,9 @@ import { instantToLocal } from '../common/timezone';
 import { SECTION_PATHS } from '../platform-kb/section-links';
 import { tgLocale, tgText } from './tg-i18n';
 
+/** Начало строки system с напоминанием в tg_bot_messages — в отличие от «ход упал: …». */
+export const REMINDER_PREFIX = 'напоминание: ';
+
 const CABINET = (process.env.BACKEND_URL || 'https://my.linkeon.io').replace(/\/$/, '');
 const DAYS = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'];
 /** Понедельник: от него берутся названия дней недели. */

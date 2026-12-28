@@ -7,6 +7,7 @@ import { ClaudeCliService, ClaudeCliProgressEvent } from '../common/services/cla
 import { CHAT_MODEL } from '../common/chat-model';
 import { AgentsService } from '../agents/agents.service';
 import { TgGrammyClient } from './tg-grammy.client';
+import { REMINDER_PREFIX } from './tg-calendar-text';
 import { TgConfigService, TgBotConfigRow } from './tg-config.service';
 import { isPrivateConfig } from './tg-chat-kind';
 import { helpCliMcp, LINKEON_HELP_CLI_TOOL_NAME, productsCliMcp, REPORT_PROBLEM_CLI_TOOL_NAME } from '../products/products-cli-tool';
@@ -29,9 +30,6 @@ const DEFAULT_AGENT_ID = '12';
 const CUSTOM_AGENT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const PG_BIGINT_MAX = BigInt('9223372036854775807');
-
-/** Строка system с напоминанием — в отличие от «ход упал: …». */
-const REMINDER_PREFIX = 'напоминание: ';
 
 /**
  * Только чат, где идёт ход ($1 — id конфига, $chat — tg_chat_id из cfg хода).

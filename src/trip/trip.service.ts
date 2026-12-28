@@ -185,7 +185,8 @@ export function computeCopilotState(input: {
   // ДЕДЛАЙН дела. Анти-нудж: только критичное.
   const LEAD_MIN = 10;
   const eventTriggers = horizonEvents.map((e) => ({
-    id: `event-${e.uid || e.at}`,
+    // У вхождений серии uid общий: без времени напоминание пришло бы только о первом.
+    id: `event-${e.uid ? `${e.uid}-` : ''}${e.at}`,
     at: new Date(parse(e.at) - LEAD_MIN * 60_000).toISOString(),
     title: 'Скоро событие',
     body: e.title,

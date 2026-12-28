@@ -8,6 +8,12 @@ export interface Recurrence {
 
 const DOW = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA']; // Date#getDay() index -> RRULE day code
 const MAX_ITERATIONS = 366;
+/** Больше шага не бывает: interval приходит от модели, а перебор дней растёт вместе с ним. */
+export const MAX_INTERVAL = 366;
+
+function stepOf(r: Recurrence): number {
+  return Math.min(MAX_INTERVAL, Math.max(1, Math.trunc(Number(r.interval)) || 1));
+}
 
 function timePart(naive: string): string {
   const m = /T(\d{2}:\d{2})(:\d{2})?/.exec(naive);
@@ -39,7 +45,7 @@ function dowOf(dateStr: string): number {
 
 /** Входит ли день (смещение от дня якоря) в повтор — одна проверка на разворот и на следующий срок. */
 function matchesDay(r: Recurrence, startDate: string, dayOffset: number): boolean {
-  const step = r.interval && r.interval > 1 ? r.interval : 1;
+  const step = stepOf(r);
   if (r.freq === 'daily') return dayOffset % step === 0;
   const startDow = dowOf(startDate);
   const curDow = dowOf(addDays(startDate, dayOffset));
@@ -59,11 +65,11 @@ function matchesDay(r: Recurrence, startDate: string, dayOffset: number): boolea
 export function nextOccurrence(anchor: string, r: Recurrence, after: string): string | null {
   const startDate = datePart(anchor);
   const time = timePart(anchor);
-  const span = (r.freq === 'daily' ? 1 : 7) * (r.interval && r.interval > 1 ? r.interval : 1);
+  const span = (r.freq === 'daily' ? 1 : 7) * stepOf(r);
   const passed = Math.round((Date.parse(`${datePart(after)}T00:00:00Z`) - Date.parse(`${startDate}T00:00:00Z`)) / 86_400_000);
-  // С count считаем с начала, без него — сразу от нужного дня: полный шаг правила плюс неделя.
+  // С count считаем с начала, без него — сразу от нужного дня. Дальше полного шага и недели искать нечего.
   const first = r.count ? 0 : Math.max(0, passed);
-  const last = r.count ? r.count * span + 7 : first + span + 7;
+  const last = Math.max(0, passed) + span + 7;
   let seen = 0;
   for (let k = first; k <= last; k++) {
     if (!matchesDay(r, startDate, k)) continue;

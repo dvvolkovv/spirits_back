@@ -7,7 +7,7 @@ import { CreateVideoJobDto } from '../video/video.dto';
 import { RoutineStore, ENERGY_PROMPT } from '../routine-push/routine-store.service';
 import { CalendarService } from '../calendar/calendar.service';
 import { CalEvent, EVENT_REMINDER_MIN, PendingReminder } from '../calendar/calendar.types';
-import { Recurrence, expandOccurrences } from '../calendar/recurrence';
+import { MAX_INTERVAL, Recurrence, expandOccurrences } from '../calendar/recurrence';
 import { SpeechService } from '../speech/speech.service';
 import { TOP_UP_URL } from '../tokens/balance-context.service';
 import { HumanDesignToolService, type HdToolResult } from '../human-design/hd-tool.service';
@@ -193,7 +193,8 @@ export const CHAT_TOOLS = [
       'ВАЖНО: не говори «настроил/буду присылать», ПОКА не вызвал инструмент и не получил ok:true. Не выдумывай эту возможность без вызова.\n' +
       '• action="enable" — создать/обновить рутину; "disable" — выключить твою рутину у этого пользователя; "list" — показать все его рутины и ближайшие напоминания о делах и встречах (reminders: id, title, at).\n' +
       '• action="cancel_reminder" с reminder_id из list — больше не напоминать о деле или встрече (у повтора — ни разу больше). ' +
-      'Встречу kind="meeting" отменили — добавь delete_meeting=true, она удалится и сама; перенесли — то же и предложи новую карточкой (propose_calendar_event). Сначала list, id не выдумывай.\n' +
+      'Встречу kind="meeting" отменили — добавь delete_meeting=true, она удалится и сама; перенесли — то же и предложи новую карточкой (propose_calendar_event). ' +
+      'У встречи с repeat удаляется вся серия: отменить один её день нельзя, так и скажи. Сначала list, id не выдумывай.\n' +
       '• assistant — ТВОЁ имя как ассистента (например "Райя", "Михаил"): рутина идёт от тебя. Обязательно для enable/disable.\n' +
       '• title — короткое имя рутины для пользователя (например "Энергия дня", "Сводка по бизнесу", "Зарядка"). \n' +
       '• hour — локальный час отправки, 0..23 (по умолчанию 8). Если пользователь назвал время — передай его час.\n' +
@@ -489,13 +490,16 @@ export type ToolResult =
     }
   | { ok: false; error: string; [k: string]: any };
 
+/** Местное время, момент со смещением или дата без времени. */
+const ISO_TIME_RE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+
 /**
  * Pure validation for propose_calendar_event's time-spec (Task 3 of the recurring-calendar plan).
- * `kind==='task'` is unconstrained (datetime optional, recurrence/dates ignored — unchanged pre-existing
- * behaviour). `kind==='event'` must pick EXACTLY ONE way to say "when": a plain `datetime`, a `recurrence`
+ * `kind==='task'` may omit the time or combine specs freely. `kind==='event'` must pick EXACTLY ONE way to say "when": a plain `datetime`, a `recurrence`
  * (which itself requires `datetime` as the series' first occurrence — that pairing counts as ONE choice,
  * not two), or a `dates` list. `recurrence` additionally requires exactly one of `count`/`until`, with
  * `count` (when given) an integer 1..100. `dates` (when given) must be non-empty and ≤100 entries.
+ * For both kinds every time must be readable and `recurrence.interval` sane: we count reminders from them.
  */
 export function validateProposedEvent(input: {
   kind: 'event' | 'task';
@@ -504,6 +508,15 @@ export function validateProposedEvent(input: {
   dates?: string[];
 }): { ok: true } | { ok: false; error: string } {
   const { kind, datetime, recurrence, dates } = input;
+
+  const interval = recurrence?.interval ?? 1;
+  if (!Number.isInteger(interval) || interval < 1 || interval > MAX_INTERVAL) {
+    return { ok: false, error: `recurrence.interval должен быть целым числом от 1 до ${MAX_INTERVAL}` };
+  }
+  const times = [...(datetime ? [datetime] : []), ...(Array.isArray(dates) ? dates : [])];
+  const bad = times.find((t) => !ISO_TIME_RE.test(t) || Number.isNaN(Date.parse(t)));
+  if (bad !== undefined) return { ok: false, error: `Укажи дату и время в виде YYYY-MM-DDTHH:MM:SS, а не «${bad.slice(0, 40)}»` };
+
   if (kind === 'task') return { ok: true };
 
   const hasRecurrence = recurrence !== undefined && recurrence !== null;

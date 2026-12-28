@@ -50,7 +50,8 @@ export class LinkeonEventsService {
       const ms = (event.durationMin ?? 60) * 60_000;
       for (const at of startsIn(event, tz, new Date(from.getTime() - ms), to)) {
         const start = localToInstant(at, tz);
-        if (start >= to || start.getTime() + ms <= from.getTime()) continue;
+        // Негодное время (NaN) — тоже мимо: одна битая запись не должна прятать остальные.
+        if (!(start < to && start.getTime() + ms > from.getTime())) continue;
         out.push({
           at: start.toISOString(), end: new Date(start.getTime() + ms).toISOString(), title: event.title, source: 'linkeon', uid,
           ...(event.note ? { description: event.note } : {}),

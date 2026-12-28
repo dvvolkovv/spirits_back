@@ -24,7 +24,10 @@ export interface Reminder {
   /** Когда должно прийти. Повторные попытки двигают next_at, а не его. */
   dueAt: Date;
   attempts: number;
-  /** «Через час»: разовое, срок дела не меняет. */
+  /**
+   * Отдельная строка на один день: «Через час» или перенос дня рутины. Приходит один раз, даже
+   * если дело повторяется: recurrence при ней говорит, что отмечать надо день, а не всё дело.
+   */
   snoozed: boolean;
 }
 
@@ -99,41 +102,39 @@ export class RemindersService {
   }
 
   /**
-   * Завести напоминания по записанному предложению; ответ — сколько заведено. Без времени и о
+   * Завести напоминания по записанному предложению; ответ — сколько заведено. Без часа и о
    * прошедшем не напоминаем. id выводится из предложения: повтор после сбоя правит ту же строку.
    */
   async scheduleStored(userId: string, proposalId: string, stored: StoredRecord[], tz: string, now: Date = new Date()): Promise<number> {
     let n = 0;
     for (const rec of stored) {
-      const { title, datetime, dates } = rec.event;
-      const recurrence = dates?.length ? undefined : rec.event.recurrence;
+      const { title, datetime: anchor, recurrence } = rec.event;
+      if (!anchor?.includes('T')) continue;
       const leadMin = rec.source === 'linkeon_event' ? EVENT_REMINDER_MIN : 0;
-      for (const anchor of dates?.length ? dates.slice(0, 100) : datetime ? [datetime] : []) {
-        const next = recurrence
-          ? upcoming(anchor, recurrence, instantToLocal(now, tz), tz, leadMin, now)
-          : { occurrence: anchor, due: fireAt(anchor, tz, leadMin, now) };
-        if (!next?.due) continue;
-        // Ключ — дата только там, где записей несколько: у одиночной время могли поправить.
-        const key = dates?.length || stored.length > 1 ? anchor : '';
-        await this.insert({
-          id: stableUuid(proposalId, 'reminder', key), userId, title, source: rec.source, refUid: rec.uid ?? null,
-          anchor, recurrence: recurrence ?? null, tz, leadMin, occurrence: next.occurrence, dueAt: next.due, snoozed: false,
-        });
-        n++;
-      }
+      const next = recurrence
+        ? upcoming(anchor, recurrence, instantToLocal(now, tz), tz, leadMin, now)
+        : { occurrence: anchor, due: fireAt(anchor, tz, leadMin, now) };
+      if (!next?.due) continue;
+      // Ключ — дата только там, где записей несколько: у одиночной время могли поправить.
+      const key = stored.length > 1 ? anchor : '';
+      await this.insert({
+        id: stableUuid(proposalId, 'reminder', key), userId, title, source: rec.source, refUid: rec.uid ?? null,
+        anchor, recurrence: recurrence ?? null, tz, leadMin, occurrence: next.occurrence, dueAt: next.due, snoozed: false,
+      });
+      n++;
     }
     return n;
   }
 
-  private async insert(r: Omit<Reminder, 'attempts'>, onConflict: 'update' | 'keep' = 'update'): Promise<void> {
+  private async insert(r: Omit<Reminder, 'attempts'>, onConflict: 'update' | 'keep' = 'update', status: 'pending' | 'done' = 'pending'): Promise<void> {
     await this.pg.query(
-      `INSERT INTO reminders (id, user_id, title, source, ref_uid, anchor, recurrence, tz, lead_min, occurrence, due_at, next_at, snoozed)
-       VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$11,$12)
+      `INSERT INTO reminders (id, user_id, title, source, ref_uid, anchor, recurrence, tz, lead_min, occurrence, due_at, next_at, snoozed, status)
+       VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$11,$12,$13)
        ON CONFLICT (id) DO ${onConflict === 'keep' ? 'NOTHING' : `UPDATE SET title=EXCLUDED.title, source=EXCLUDED.source,
               ref_uid=EXCLUDED.ref_uid, anchor=EXCLUDED.anchor, recurrence=EXCLUDED.recurrence, tz=EXCLUDED.tz, lead_min=EXCLUDED.lead_min,
-              occurrence=EXCLUDED.occurrence, due_at=EXCLUDED.due_at, next_at=EXCLUDED.next_at, status='pending', attempts=0
+              occurrence=EXCLUDED.occurrence, due_at=EXCLUDED.due_at, next_at=EXCLUDED.next_at, status=EXCLUDED.status, attempts=0
         WHERE reminders.user_id = EXCLUDED.user_id`}`,
-      [r.id, r.userId, r.title, r.source, r.refUid, r.anchor, r.recurrence ? JSON.stringify(r.recurrence) : null, r.tz, r.leadMin, r.occurrence, r.dueAt, r.snoozed],
+      [r.id, r.userId, r.title, r.source, r.refUid, r.anchor, r.recurrence ? JSON.stringify(r.recurrence) : null, r.tz, r.leadMin, r.occurrence, r.dueAt, r.snoozed, status],
     );
   }
 
@@ -152,34 +153,58 @@ export class RemindersService {
     return r.rows.map(toReminder);
   }
 
-  /** С вхождением покончено (ушло, не нужно или исход неизвестен): дальше — следующее либо конец. */
-  async advance(r: Reminder, o: { now?: Date; sent?: boolean; chatId?: number; messageId?: number } = {}): Promise<void> {
+  /**
+   * С вхождением покончено (ушло, не нужно или исход неизвестен): дальше — следующее либо конец.
+   * waiting — оно ещё не наступило, а уже не нужно.
+   */
+  async advance(r: Reminder, o: { now?: Date; sent?: boolean; chatId?: number; messageId?: number; waiting?: boolean } = {}): Promise<void> {
     const now = o.now ?? new Date();
     const local = instantToLocal(now, r.tz);
-    const next = r.recurrence && upcoming(r.anchor, r.recurrence, local > r.occurrence ? local : r.occurrence, r.tz, r.leadMin, now);
+    const next = r.recurrence && !r.snoozed
+      ? upcoming(r.anchor, r.recurrence, local > r.occurrence ? local : r.occurrence, r.tz, r.leadMin, now)
+      : null;
     await this.pg.query(
       `UPDATE reminders
           SET status = $2, occurrence = COALESCE($3, occurrence), due_at = COALESCE($4, due_at), next_at = COALESCE($4, next_at),
               attempts = 0, sent_at = COALESCE($5, sent_at), tg_chat_id = COALESCE($6, tg_chat_id), tg_message_id = COALESCE($7, tg_message_id)
-        WHERE id = $1 AND status = 'sending'`,
-      [r.id, next ? 'pending' : 'done', next?.occurrence ?? null, next?.due ?? null, o.sent ? now : null, o.chatId ?? null, o.messageId ?? null],
+        WHERE id = $1 AND occurrence = $8 AND status = ANY($9)`,
+      [
+        r.id, next ? 'pending' : 'done', next?.occurrence ?? null, next?.due ?? null, o.sent ? now : null, o.chatId ?? null, o.messageId ?? null,
+        r.occurrence, o.waiting ? ['pending', 'sending'] : ['sending'],
+      ],
     );
   }
 
-  /** Telegram точно не принял — попробуем позже; назначенный момент прежний. */
-  async retry(r: Reminder, at: Date): Promise<void> {
-    await this.pg.query(`UPDATE reminders SET status = 'pending', next_at = $2 WHERE id = $1 AND status = 'sending'`, [r.id, at]);
+  /** Telegram точно не принял — попробуем позже; назначенный момент прежний. spent=false — до отправки не дошло. */
+  async retry(r: Reminder, at: Date, spent = true): Promise<void> {
+    await this.pg.query(
+      `UPDATE reminders SET status = 'pending', next_at = $2, attempts = attempts - $3::int WHERE id = $1 AND status = 'sending'`,
+      [r.id, at, spent ? 0 : 1],
+    );
   }
 
-  /** Срок дела позже, чем мы думали: ждём его. */
-  async postpone(r: Reminder, due: Date): Promise<void> {
+  /** При отправке узнали, что срок другой: разовое ждёт его, день рутины уходит в отдельную строку. */
+  async postpone(r: Reminder, due: Date, now: Date = new Date()): Promise<void> {
+    if (r.recurrence) {
+      // О переносе знали — строка уже есть, а то и пришла: 'keep' второй раз о том же не скажет.
+      await this.insertDay(r, r.occurrence.slice(0, 10), 'moved', due, 'keep');
+      return this.advance(r, { now });
+    }
     await this.pg.query(
-      `UPDATE reminders SET status = 'pending', attempts = 0, due_at = $2, next_at = $2,
-              occurrence = CASE WHEN recurrence IS NULL THEN $3 ELSE occurrence END,
-              anchor = CASE WHEN recurrence IS NULL THEN $3 ELSE anchor END
+      `UPDATE reminders SET status = 'pending', attempts = 0, due_at = $2, next_at = $2, occurrence = $3, anchor = $3
         WHERE id = $1 AND status = 'sending'`,
       [r.id, due, instantToLocal(due, r.tz)],
     );
+  }
+
+  /** Отдельная строка на один день: серию она не сдвигает. */
+  private async insertDay(
+    r: Reminder, day: string, why: 'snooze' | 'moved', dueAt: Date, onConflict: 'update' | 'keep', status?: 'pending' | 'done',
+  ): Promise<string> {
+    const id = stableUuid(r.id, why, day);
+    const occurrence = `${day}T${r.occurrence.slice(11)}`;
+    await this.insert({ ...r, id, anchor: occurrence, leadMin: 0, occurrence, dueAt, snoozed: true }, onConflict, status);
+    return id;
   }
 
   /** Процесс упал посреди отправки: ушло ли — неизвестно, а два одинаковых хуже одного пропущенного. */
@@ -195,35 +220,39 @@ export class RemindersService {
 
   /** «Через час»: отдельная строка. Два нажатия — одна; ответ — когда придёт. */
   async snooze(r: Reminder, day: string, minutes: number, now: Date = new Date()): Promise<Date> {
-    const id = stableUuid(r.id, 'snooze', day);
-    const occurrence = `${day}T${r.occurrence.slice(11)}`;
-    await this.insert({
-      ...r, id, anchor: occurrence, recurrence: null, leadMin: 0, occurrence, dueAt: new Date(now.getTime() + minutes * 60_000), snoozed: true,
-    }, 'keep');
+    const id = await this.insertDay(r, day, 'snooze', new Date(now.getTime() + minutes * 60_000), 'keep');
     const row = await this.pg.query(`SELECT due_at FROM reminders WHERE id = $1`, [id]);
     return row.rows[0].due_at;
   }
 
-  /** Дело перенесли в кабинете. occurrenceDate — перенесли один день рутины. */
+  /**
+   * Дело перенесли в кабинете; occurrenceDate — один день рутины. Берём и строку, которая сейчас
+   * уходит: advance и retry её после этого не тронут — они ждут 'sending'.
+   */
   async moved(userId: string, refUid: string, due: Date, occurrenceDate?: string, now: Date = new Date()): Promise<void> {
     if (Number.isNaN(due.getTime())) return;
-    if (occurrenceDate) {
-      await this.pg.query(
-        `UPDATE reminders SET due_at = $3, next_at = $3, attempts = 0
-          WHERE user_id = $1 AND ref_uid = $2 AND NOT snoozed AND status = 'pending' AND left(occurrence, 10) = $4 AND $3::timestamptz > $5`,
-        [userId, refUid, due, occurrenceDate, now],
-      );
-      return;
-    }
+    const status = due > now ? 'pending' : 'done';
+    // «Через час» отсчитывалось от прежнего срока.
+    await this.pg.query(
+      `UPDATE reminders SET status = 'cancelled'
+        WHERE user_id = $1 AND ref_uid = $2 AND snoozed AND status = 'pending' AND ($3::text IS NULL OR left(occurrence, 10) = $3)`,
+      [userId, refUid, occurrenceDate ?? null],
+    );
     const rows = await this.pg.query(
-      `SELECT id, tz FROM reminders WHERE user_id = $1 AND ref_uid = $2 AND NOT snoozed AND recurrence IS NULL AND status IN ('pending','done')`,
-      [userId, refUid],
+      `SELECT * FROM reminders
+        WHERE user_id = $1 AND ref_uid = $2 AND NOT snoozed AND status <> 'cancelled' AND (recurrence IS NOT NULL) = $3`,
+      [userId, refUid, !!occurrenceDate],
     );
     for (const row of rows.rows) {
-      const local = instantToLocal(due, row.tz);
+      const r = toReminder(row);
+      if (occurrenceDate) {
+        await this.insertDay(r, occurrenceDate, 'moved', due, 'update', status);
+        if (r.occurrence.slice(0, 10) === occurrenceDate) await this.advance(r, { now, waiting: true });
+        continue;
+      }
       await this.pg.query(
-        `UPDATE reminders SET anchor = $2, occurrence = $2, due_at = $3, next_at = $3, attempts = 0, status = $4 WHERE id = $1 AND status IN ('pending','done')`,
-        [row.id, local, due, due > now ? 'pending' : 'done'],
+        `UPDATE reminders SET anchor = $2, occurrence = $2, due_at = $3, next_at = $3, attempts = 0, status = $4 WHERE id = $1 AND status <> 'cancelled'`,
+        [r.id, instantToLocal(due, r.tz), due, status],
       );
     }
   }
@@ -241,14 +270,21 @@ export class RemindersService {
     return r.rows.map(toReminder);
   }
 
-  /** Больше не напоминать — у повтора обо всех следующих разах. null — снимать нечего. */
+  /**
+   * Больше не напоминать — у повтора обо всех следующих разах, вместе с его «через час» и
+   * перенесёнными днями. null — снимать нечего.
+   */
   async cancel(userId: string, id: string): Promise<Reminder | null> {
     if (!UUID.test(id)) return null;
     const r = await this.pg.query(
-      `UPDATE reminders SET status = 'cancelled' WHERE user_id = $1 AND id = $2 AND status IN ('pending','sending') RETURNING *`,
+      `UPDATE reminders SET status = 'cancelled'
+        WHERE user_id = $1 AND status IN ('pending','sending')
+          AND (id = $2 OR snoozed AND ref_uid = (SELECT ref_uid FROM reminders WHERE user_id = $1 AND id = $2 AND NOT snoozed))
+        RETURNING *`,
       [userId, id],
     );
-    return r.rows[0] ? toReminder(r.rows[0]) : null;
+    const row = r.rows.find((x: any) => x.id === id) ?? r.rows[0];
+    return row ? toReminder(row) : null;
   }
 
   async get(id: string): Promise<Reminder | null> {

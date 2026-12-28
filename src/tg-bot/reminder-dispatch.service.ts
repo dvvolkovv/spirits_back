@@ -69,25 +69,18 @@ export class ReminderDispatchService {
 
   private async deliver(r: Reminder): Promise<void> {
     const now = new Date();
-    const lateMs = now.getTime() - r.dueAt.getTime();
-    if (lateMs > TOO_LATE_MS) {
-      this.logger.warn(`напоминание ${r.id} опоздало на ${Math.round(lateMs / MIN)} мин — не шлём`);
-      return this.reminders.advance(r, { now });
+    let ready: Awaited<ReturnType<ReminderDispatchService['prepare']>>;
+    try {
+      ready = await this.prepare(r, now);
+    } catch (e: any) {
+      // Ещё ничего не ушло: брошенная здесь строка молча закрылась бы через десять минут.
+      this.logger.warn(`напоминание ${r.id}: до отправки не дошло, через минуту заново: ${e?.message}`);
+      return this.reminders.retry(r, new Date(now.getTime() + MIN), false);
     }
-    const state = await this.target.state(r).catch((e: any): TaskState | null => {
-      this.logger.warn(`напоминание ${r.id}: дело не сверено, шлём как есть: ${e?.message}`);
-      return null;
-    });
-    if (state?.state === 'gone') return this.reminders.cancelByRef(r.userId, r.refUid!);
-    if (state?.state === 'closed') return this.reminders.advance(r, { now });
-    if (state?.due && !r.snoozed && state.due > now) return this.reminders.postpone(r, state.due);
-
-    const lang = await ownerTgLanguage(this.pg, r.userId);
-    const late = lateMs > LATE_NOTE_MS ? instantToLocal(r.dueAt, r.tz).slice(11, 16) : undefined;
-    const text = reminderText(lang, { ...r, title: state?.title ?? r.title }, late);
+    if (!ready) return;
+    const { lang, text, owner } = ready;
 
     const pushed = r.attempts === 1 && (await this.sendPush(r, lang, text));
-    const owner = (await this.settings.calendarMode()) === 'on' ? await this.identity.getIdentityByLinkeonId(r.userId) : null;
     if (!owner) return this.reminders.advance(r, { now, sent: pushed });
     let sent: any;
     try {
@@ -102,6 +95,39 @@ export class ReminderDispatchService {
     await this.reminders.advance(r, { now, sent: true, chatId: owner.tgUserId, messageId: sent?.message_id });
     await this.remember(r, owner.tgUserId, text)
       .catch((e: any) => this.logger.warn(`напоминание ${r.id} не записано в разговор: ${e?.message}`));
+  }
+
+  /** Что и куда слать; null — слать не надо, со строкой уже решено. Наружу здесь ничего не уходит. */
+  private async prepare(r: Reminder, now: Date) {
+    const lateMs = now.getTime() - r.dueAt.getTime();
+    if (lateMs > TOO_LATE_MS) {
+      this.logger.warn(`напоминание ${r.id} опоздало на ${Math.round(lateMs / MIN)} мин — не шлём`);
+      await this.reminders.advance(r, { now });
+      return null;
+    }
+    const state = await this.target.state(r).catch((e: any): TaskState | null => {
+      this.logger.warn(`напоминание ${r.id}: дело не сверено, шлём как есть: ${e?.message}`);
+      return null;
+    });
+    if (state?.state === 'gone') {
+      await this.reminders.cancelByRef(r.userId, r.refUid!);
+      return null;
+    }
+    if (state?.state === 'closed') {
+      await this.reminders.advance(r, { now });
+      return null;
+    }
+    // Срок у дня рутины есть, только если этот день перенесли: о нём — своя строка, даже если он уже прошёл.
+    if (state?.due && !r.snoozed && (r.recurrence || state.due > now)) {
+      await this.reminders.postpone(r, state.due, now);
+      return null;
+    }
+
+    const lang = await ownerTgLanguage(this.pg, r.userId);
+    const late = lateMs > LATE_NOTE_MS ? instantToLocal(r.dueAt, r.tz).slice(11, 16) : undefined;
+    const text = reminderText(lang, { ...r, title: state?.title ?? r.title }, late);
+    const owner = (await this.settings.calendarMode()) === 'on' ? await this.identity.getIdentityByLinkeonId(r.userId) : null;
+    return { lang, text, owner };
   }
 
   /** Чтобы на «сделал» ассистент понял, о чём речь. */
@@ -149,13 +175,13 @@ export class ReminderDispatchService {
     await this.edit(cb, `⏰ ${r.title}\n${tgText(lang, 'rem_failed')}`, this.keyboard(lang, r, day));
   }
 
-  /** Встречу нельзя «сделать», а через час она уже идёт. От повтора — и дела, и встречи — можно отказаться. */
+  /** Встречу нельзя «сделать», а через час она уже идёт. От повтора (не от «через час») можно отказаться. */
   private keyboard(lang: string, r: Reminder, day: string): any {
     const tail = `${r.id}:${day.replace(/-/g, '')}`;
     const button = (verb: 'done' | 'hour' | 'stop') => ({ text: tgText(lang, `rem_${verb}_btn` as const), callback_data: `rem:${verb}:${tail}` });
     const rows = [
       ...(r.source === 'linkeon_event' ? [] : [[button('done'), button('hour')]]),
-      ...(r.recurrence ? [[button('stop')]] : []),
+      ...(r.recurrence && !r.snoozed ? [[button('stop')]] : []),
     ];
     return rows.length ? { reply_markup: { inline_keyboard: rows } } : {};
   }

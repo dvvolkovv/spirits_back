@@ -60,6 +60,7 @@ const USER_SIDE_PREFIXES = [
   'veo length must be',
   'unsupported video model',
   'recurrence.count должен быть',
+  'recurrence.interval должен быть',
   'dates не должен быть пустым',
   'dates: максимум',
   'некорректные даты периода',
@@ -93,6 +94,7 @@ const USER_SIDE_PREFIXES = [
   'own voice not ready',
   'limit reached: не больше',
   // чужое, несуществующее или не в том состоянии
+  'такого напоминания нет',
   'job not found',
   'not your job',
   'cannot delete active job',

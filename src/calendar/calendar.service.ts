@@ -633,9 +633,17 @@ export class CalendarService {
     const creds = await this.creds(userId);
     if (!creds && uid && this.linkeonEvents) {
       try {
-        await this.linkeonEvents.create(userId, event, await this.tz(userId), uid);
+        const tz = await this.tz(userId);
+        // Набор дат — своя запись на каждую (как в Яндексе): отменяя одну, остальные не стираем.
+        const items = event.dates?.length
+          ? event.dates.slice(0, 100).map((d) => ({ uid: stableUuid(uid, d), event: { ...event, datetime: d, dates: undefined, recurrence: undefined } }))
+          : [{ uid, event }];
+        for (const it of items) await this.linkeonEvents.create(userId, it.event, tz, it.uid);
         this.onWrite?.(userId);
-        return { ok: true, created: event.dates?.length || 1, failed: 0, uids: [uid], stored: [{ source: 'linkeon_event', uid, event }] };
+        return {
+          ok: true, created: items.length, failed: 0, uids: items.map((it) => it.uid),
+          stored: items.map((it) => ({ source: 'linkeon_event' as const, ...it })),
+        };
       } catch (e: any) {
         this.logger.error(`linkeon createEvent failed: ${e.message}`);
         return { ok: false, error: 'Не удалось записать событие' };
@@ -1049,7 +1057,7 @@ export class CalendarService {
    */
   async createTaskFromProposal(
     userId: string,
-    event: StoredRecord['event'] & { note?: string },
+    event: StoredRecord['event'] & Pick<ProposedEvent, 'dates' | 'note'>,
     proposalId?: string,
   ): Promise<StoredRecord[] | null> {
     const title = String(event?.title || '').trim();
@@ -1094,7 +1102,7 @@ export class CalendarService {
       id: r.id, title: r.title, kind: r.source === 'linkeon_event' ? 'meeting' as const : 'task' as const,
       at: instantToLocal(r.dueAt, r.tz),
       ...(r.source === 'linkeon_event' ? { starts: r.occurrence } : {}),
-      ...(r.recurrence ? { repeat: r.recurrence } : {}),
+      ...(r.recurrence && !r.snoozed ? { repeat: r.recurrence } : {}),
     }));
   }
 
