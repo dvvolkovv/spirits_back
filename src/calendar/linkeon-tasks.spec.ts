@@ -69,4 +69,25 @@ describe('LinkeonTasksService.list — дела/рутины за окно', () 
     const out2 = await skipSvc.list('u1', now, to, now);
     expect(out2.find((t) => t.occurrenceDate === '2026-08-01')).toBeUndefined();
   });
+
+  it('пояс человека: рутина 09:00 по Москве стоит на своём моменте, «сегодня» — московское', async () => {
+    // 21:30Z 19-го — в Москве уже 20-е 00:30, в Екатеринбурге 02:30.
+    const at = new Date('2026-07-19T21:30:00Z');
+    const out = await new LinkeonTasksService(
+      makePg([
+        { uid: 'r', title: 'Зарядка', due: '2026-07-01T06:00:00Z', recurrence: { freq: 'daily' }, status: 'pending' },
+        { uid: 'd', title: 'Сделано до полуночи', status: 'done', done_at: '2026-07-19T20:30:00Z', recurrence: null },
+      ]),
+    ).list('u', at, new Date('2026-07-20T20:00:00Z'), at, 'Europe/Moscow');
+    expect(out).toEqual([expect.objectContaining({ uid: 'r', due: '2026-07-20T06:00:00.000Z', occurrenceDate: '2026-07-20' })]);
+  });
+
+  it('летнее время: местный час рутины не уезжает после перевода часов', async () => {
+    // 09:00 по Берлину летом — 07:00Z, зимой — 08:00Z.
+    const at = new Date('2026-12-01T00:00:00Z');
+    const out = await new LinkeonTasksService(
+      makePg([{ uid: 'r', title: 'Зарядка', due: '2026-09-01T07:00:00Z', recurrence: { freq: 'daily' }, status: 'pending' }]),
+    ).list('u', at, new Date('2026-12-01T20:00:00Z'), at, 'Europe/Berlin');
+    expect(out.map((t) => t.due)).toEqual(['2026-12-01T08:00:00.000Z']);
+  });
 });

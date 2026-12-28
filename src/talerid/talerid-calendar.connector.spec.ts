@@ -24,6 +24,16 @@ describe('TalerIdCalendarConnector', () => {
     const to = new Date('2026-09-02T00:00:00Z');
     const now = new Date('2026-08-30T05:00:00Z'); // 10:00 Asia/Yekaterinburg
 
+    it('пояс человека: время рутины и «сегодня» — в нём', async () => {
+      const connector = new TalerIdCalendarConnector(makeOauth());
+      mockTasks(connector, [{
+        uid: 'r', title: 'Уход', due: '2026-08-01T18:00:00Z', recurrence: { freq: 'daily' },   // 21:00 по Москве
+        occurrences: [{ occurrenceDate: '2026-08-30', status: 'pending' }],
+      }]);
+      const out = await connector.listTasks('user-1', from, to, now, 'Europe/Moscow');
+      expect(out.map((t) => t.due)).toEqual(['2026-08-30T18:00:00.000Z']);
+    });
+
     it('вечерняя рутина берёт время-суток из t.due (16:00Z=21:00), а не 09:00 (bug 2026-08-30)', async () => {
       const connector = new TalerIdCalendarConnector(makeOauth());
       mockTasks(connector, [
@@ -237,6 +247,18 @@ describe('TalerIdCalendarConnector', () => {
       expect(args.description).toBe('важная встреча');
 
       expect(result).toEqual({ created: 1, failed: 0, ids: ['created-1'] });
+    });
+
+    it('пояс человека: начало и конец — с его смещением на дату события', async () => {
+      const connector = new TalerIdCalendarConnector(makeOauth());
+      const callTool = jest.spyOn(connector as any, 'callTool').mockResolvedValue({ id: 'x' });
+      const e = { title: 'X', datetime: '2026-12-01T23:45:00', durationMin: 30 };
+      await connector.createEvent('user-1', e, 'Europe/Berlin');
+      await connector.createEvent('user-1', { ...e, datetime: '2026-07-01T09:00:00' }, 'Europe/Berlin');
+      expect((callTool.mock.calls as any[]).map((c) => [c[2].startAt, c[2].endAt])).toEqual([
+        ['2026-12-01T23:45:00+01:00', '2026-12-02T00:15:00+01:00'],
+        ['2026-07-01T09:00:00+02:00', '2026-07-01T09:30:00+02:00'],
+      ]);
     });
 
     it('recurrence weekly byDay MO-FR count:3 -> 3 create_calendar_event calls', async () => {

@@ -43,6 +43,18 @@ const HOME_URL = `${YANDEX_CALDAV_BASE}/calendars/u%40yandex.ru/`;
 const COLLECTION_URL = `${YANDEX_CALDAV_BASE}/calendars/u%40yandex.ru/events-19201090/`;
 const creds = { baseUrl: YANDEX_CALDAV_BASE, username: 'u@yandex.ru', appPassword: 'app-pass', collectionUrl: COLLECTION_URL };
 
+describe('CalDAV: пояс человека', () => {
+  it('buildVEvent: TZID и конец события — в поясе человека, конец переходит через полночь', () => {
+    const v = buildVEvent({ title: 'X', datetime: '2026-07-20T23:30:00', durationMin: 60 }, 'u', 'Europe/Moscow');
+    expect(v).toContain('DTSTART;TZID=Europe/Moscow:20260720T233000');
+    expect(v).toContain('DTEND;TZID=Europe/Moscow:20260721T003000');
+  });
+  it('buildVTodo: срок — с TZID человека; без пояса — прежний Екатеринбург', () => {
+    expect(buildVTodo({ title: 'X', datetime: '2026-07-20T09:00:00' }, 'u', false, 'Europe/Moscow')).toContain('DUE;TZID=Europe/Moscow:20260720T090000');
+    expect(buildVTodo({ title: 'X', datetime: '2026-07-20T09:00:00' }, 'u', false)).toContain('DUE;TZID=Asia/Yekaterinburg:20260720T090000');
+  });
+});
+
 describe('YandexCalDavConnector', () => {
   let calls: any[];
   beforeEach(() => {
@@ -255,6 +267,25 @@ describe('YandexCalDavConnector tasks', () => {
     // unconverted — assert it's a real ISO instant: 09:00 Yekaterinburg (+05:00) == 04:00 UTC.
     expect(t1?.due).toBe('2026-07-20T04:00:00.000Z');
     expect(new Date(t1!.due!).getTime()).not.toBeNaN();
+  });
+
+  it('пояс из creds: событие уходит с VTIMEZONE и TZID человека', async () => {
+    await new YandexCalDavConnector().createEvent(
+      { ...credsWithTasks, collectionUrl: 'https://caldav.yandex.ru/c/', tz: 'Europe/Berlin' },
+      { title: 'X', datetime: '2026-12-01T09:00:00' },
+    );
+    const body = calls.find((c) => c.method === 'PUT').body;
+    expect(body).toContain('BEGIN:VTIMEZONE\r\nTZID:Europe/Berlin');
+    expect(body).toContain('DTSTART;TZID=Europe/Berlin:20261201T090000');
+    expect(body).not.toContain('Yekaterinburg');
+  });
+
+  it('дело, записанное раньше в Екатеринбурге, читается и пишется обратно в Екатеринбурге — даже у москвича', async () => {
+    const creds = { ...credsWithTasks, tz: 'Europe/Moscow' };
+    const tasks = await new YandexCalDavConnector().listTasks(creds, new Date('2026-07-18Z'), new Date('2026-07-24Z'));
+    expect(tasks.find((t) => t.uid === 't1')?.due).toBe('2026-07-20T04:00:00.000Z');
+    await new YandexCalDavConnector().setTaskDone(creds, 't1', true);
+    expect(calls.find((c) => c.method === 'PUT').body).toContain('DUE;TZID=Asia/Yekaterinburg:20260720T090000');
   });
 
   it('listTasks() resolves to [] when fetch rejects', async () => {

@@ -30,6 +30,10 @@ describe('expandOccurrences', () => {
     expect(occ).toContain('2026-08-31T10:00:00'); // Mon, week 2 — emitted
     expect(occ).toContain('2026-09-02T10:00:00'); // Wed, week 2
   });
+  it('until включает последний день; переход месяца и года — по календарю', () => {
+    expect(expandOccurrences({ datetime: '2026-12-30T23:30:00', recurrence: { freq: 'daily', until: '2027-01-01' } }))
+      .toEqual(['2026-12-30T23:30:00', '2026-12-31T23:30:00', '2027-01-01T23:30:00']);
+  });
   it('explicit dates sorted', () => {
     expect(expandOccurrences({ dates: ['2026-08-19T09:00:00','2026-08-17T09:00:00'] }))
       .toEqual(['2026-08-17T09:00:00','2026-08-19T09:00:00']);
