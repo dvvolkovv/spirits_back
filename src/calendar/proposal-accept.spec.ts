@@ -48,6 +48,9 @@ describe('acceptProposal / dismissProposal', () => {
     const c = cal();
     await accept(c, { datetime: '2026-07-21T10:00', durationMin: 30, kind: 'task', title: 'подмена' });
     expect(c.setProposalStatus).toHaveBeenCalledWith('u', 'p', 'accepted', { datetime: '2026-07-21T10:00:00', durationMin: 30, kind: 'task' });
+    const long = cal();
+    await accept(long, { durationMin: 2880 });
+    expect(long.setProposalStatus).toHaveBeenCalledWith('u', 'p', 'accepted', { durationMin: 2880 });
     const bad = cal();
     await accept(bad, { datetime: 'завтра', durationMin: -5, kind: 'x' });
     expect(bad.setProposalStatus).toHaveBeenCalledWith('u', 'p', 'accepted', {});

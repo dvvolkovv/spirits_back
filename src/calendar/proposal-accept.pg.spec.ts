@@ -51,6 +51,13 @@ maybe('предложение календаря против живого Postg
       const p = await svc.getProposal('u5', id);
       expect(p).toMatchObject({ occurrenceCount: 1, firstAt: '2026-07-22T10:00:00' });
     }
+    // Дело «пить воду каждый день» без времени: карточка шлёт null — повтор обязан остаться.
+    const daily = { freq: 'daily' as const, interval: 1 };
+    for (const datetime of [null, '2026-07-22T10:00:00']) {
+      const id = await svc.saveProposal('u5', { title: `Вода ${datetime}`, recurrence: daily } as any, true, [], 'task');
+      await svc.setProposalStatus('u5', id, 'accepted', { datetime });
+      expect((await svc.getProposal('u5', id))!.event).toMatchObject({ recurrence: daily, datetime });
+    }
     // Дату не трогали (серия) — набор на месте.
     const id = await svc.saveProposal('u5', { ...EVENT, dates: [...dates, '2026-07-21T15:00:00'] }, true, []);
     await svc.setProposalStatus('u5', id, 'accepted', { kind: 'event' });
