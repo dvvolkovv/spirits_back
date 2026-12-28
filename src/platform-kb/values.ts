@@ -6,6 +6,7 @@ import { FREE_MONTH_PRODUCTS, RENT_TOKENS } from '../products/rent.service';
 import { DEFAULT_MAX_PRODUCTS } from '../products/limits.service';
 import { DELETE_GRACE_DAYS } from '../products/product-actions.service';
 import { MAX_ROUTINES_PER_USER } from '../routine-push/routine-store.service';
+import { EVENT_REMINDER_MIN } from '../calendar/calendar.types';
 import { PACKAGES } from '../payments/packages';
 import { PRIEM_PACKAGES } from '../payments/priem.service';
 import { OFFER_BONUS_PCT, OFFER_MSG_THRESHOLD } from '../offer/offer-bonus';
@@ -86,6 +87,7 @@ export const V = {
   deleteGraceDays: String(DELETE_GRACE_DAYS),
   accountDeletionDays: String(ACCOUNT_DELETION_RETENTION_DAYS),
   maxRoutines: String(MAX_ROUTINES_PER_USER),
+  eventReminderMin: String(EVENT_REMINDER_MIN),
   lowBalance: fmt(LOW_BALANCE_THRESHOLD),
   lowBalanceEveryHours: String(Math.round(WARN_COOLDOWN_MS / 3_600_000)),
   rubPackages: PACKAGES.map((p) => `  - ${fmt(p.tokens)} токенов — ${fmt(p.priceRub)} ₽`).join('\n'),

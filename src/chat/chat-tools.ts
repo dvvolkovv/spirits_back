@@ -6,7 +6,7 @@ import { VideoService, InsufficientTokensError } from '../video/video.service';
 import { CreateVideoJobDto } from '../video/video.dto';
 import { RoutineStore, ENERGY_PROMPT } from '../routine-push/routine-store.service';
 import { CalendarService } from '../calendar/calendar.service';
-import { CalEvent, PendingReminder } from '../calendar/calendar.types';
+import { CalEvent, EVENT_REMINDER_MIN, PendingReminder } from '../calendar/calendar.types';
 import { Recurrence, expandOccurrences } from '../calendar/recurrence';
 import { SpeechService } from '../speech/speech.service';
 import { TOP_UP_URL } from '../tokens/balance-context.service';
@@ -222,7 +222,8 @@ export const CHAT_TOOLS = [
       '(ты НЕ пишешь сам — только предлагаешь карточкой, пользователь подтверждает). ' +
       'Вызывай, когда просят о чём-то напомнить или в разговоре появляется конкретное дело с датой/временем (встреча, выезд, дедлайн, дело из плана) — ИЛИ дело без фиксированного времени, которое стоит просто держать в списке. ' +
       'Чат идёт как обычно — это ДОБАВОЧНОЕ предложение. НЕ говори «добавил/внёс в календарь», пока пользователь не подтвердил и не пришёл ok. ' +
-      'Календарь — не условие: без календаря встречу хранит Linkeon и напоминает за 30 минут до начала. При connected=false можно одной фразой предложить подключить календарь, но не вместо карточки.\n' +
+      `Календарь — не условие: без календаря встречу хранит Linkeon и напоминает за ${EVENT_REMINDER_MIN} минут до начала. ` +
+      'При connected=false можно одной фразой предложить подключить календарь, но не вместо карточки.\n' +
       'Делу со временем Linkeon напомнит в этот час, у повтора — каждый раз; «напомни завтра в 9» — это task с datetime. В результате no_channel=true — напомнить некуда: скажи об этом сразу и не обещай.\n' +
       '• title — краткое название.\n' +
       '• kind — ГЛАВНОЕ различие:\n' +
