@@ -20,10 +20,10 @@ async function stablePrefix(storeBuild: boolean, agentId = '12'): Promise<string
 const count = (hay: string, needle: string) => hay.split(needle).length - 1;
 
 describe('DIALOG_RULES — правила разговора', () => {
-  it('четыре правила под своим заголовком', () => {
+  it('восемь правил под своим заголовком', () => {
     expect(DIALOG_RULES.startsWith('--- Как вести разговор ---\n')).toBe(true);
-    for (const n of ['1. ', '2. ', '3. ', '4. ']) expect(DIALOG_RULES).toContain(`\n${n}`);
-    expect(DIALOG_RULES).not.toContain('\n5. ');
+    for (const n of ['1. ', '2. ', '3. ', '4. ', '5. ', '6. ', '7. ', '8. ']) expect(DIALOG_RULES).toContain(`\n${n}`);
+    expect(DIALOG_RULES).not.toContain('\n9. ');
   });
 
   it('следующий шаг: без меню, короткий шаг — сразу, иначе один шаг или один вопрос, только выполнимое', () => {
@@ -72,13 +72,54 @@ describe('DIALOG_RULES — правила разговора', () => {
     expect(DIALOG_RULES).not.toMatch(/не (решай|пиши) (за|учебн)/);
   });
 
+  it('прежняя работа: последняя подходящая с файлом, сверка сроков, прошедшее не доделывать, а делать новое по образцу', () => {
+    // Бэклог 112ed628: на «помнишь справку-маршрут делали?» — карточка из двух
+    // справок к уже прошедшим поездкам, без файлов; человек ушёл молча.
+    expect(DIALOG_RULES).toContain('«помнишь, делали…»');
+    expect(DIALOG_RULES).toContain('сразу дай её файл');
+    expect(DIALOG_RULES).toContain('сверь её сроки с сегодняшней датой');
+    expect(DIALOG_RULES).toContain('Срок прошёл — доделывать не предлагай');
+    expect(DIALOG_RULES).toContain('сделать новую по этому образцу');
+    expect(DIALOG_RULES).toContain('что для неё прислать');
+    expect(DIALOG_RULES).toContain('карточку «какую из них» не ставь');
+  });
+
+  it('текст от лица человека: его голос, один вопрос до работы, без тем из других работ, тон при правке цел', () => {
+    // Бэклог f12ef9ea: эссе о себе написано без образца и с темами из
+    // прежнего манифеста; образец человек прислал сам, уже после «не нравится».
+    expect(DIALOG_RULES).toContain('Пиши его голосом');
+    expect(DIALOG_RULES).toContain('попроси его прежний текст о себе');
+    expect(DIALOG_RULES).toContain('два-три начала по одной фразе в разном тоне');
+    expect(DIALOG_RULES).toContain('Короткий текст в несколько строк пиши сразу');
+    expect(DIALOG_RULES).toContain('Темы и фразы из других его работ без спроса не переноси');
+    expect(DIALOG_RULES).toContain('Сокращая и правя, тон сохраняй');
+    // Учебные работы ведёт правило 4: «его голосом» не повод маскировать авторство.
+    expect(DIALOG_RULES).toContain('учебные работы — по правилу 4');
+  });
+
+  it('простыми словами: термин с объяснением, сначала вывод и что делать; знатоку — на его уровне', () => {
+    // Бэклог e0382cac: разбор карты одними терминами, ответ — «для меня это на
+    // тарабарском».
+    expect(DIALOG_RULES).toContain('объясняй в той же фразе обычными словами');
+    expect(DIALOG_RULES).toContain('что это значит для человека и что ему делать');
+    expect(DIALOG_RULES).toContain('Тому, кто сам говорит терминами, отвечай на его уровне');
+  });
+
+  it('основа названа: имя файла и примета, источник цифр; неясно какой файл — спросить до работы', () => {
+    // Бэклог e0382cac, вторая половина: макет собран по присланной картинке, но
+    // какая взята, в ответе не сказано — человек решил, что взяли не ту.
+    expect(DIALOG_RULES).toContain('имя файла и примету');
+    expect(DIALOG_RULES).toContain('для цифр и фактов — откуда они');
+    expect(DIALOG_RULES).toContain('спроси до работы, а не угадывай');
+  });
+
   it('о деньгах ни слова — правило одно для веба и магазинной сборки (Apple 3.1.1)', () => {
     expect(DIALOG_RULES).not.toMatch(/токен|баланс|пополн|цен[аеуы] хода/i);
     expect(DIALOG_RULES).not.toMatch(/https?:\/\//i);
   });
 
-  it('бюджет блока — 4 КБ', () => {
-    expect(Buffer.byteLength(DIALOG_RULES, 'utf8')).toBeLessThanOrEqual(4096);
+  it('бюджет блока — 6 КБ', () => {
+    expect(Buffer.byteLength(DIALOG_RULES, 'utf8')).toBeLessThanOrEqual(6144);
   });
 });
 
