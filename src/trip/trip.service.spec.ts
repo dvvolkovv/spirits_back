@@ -172,7 +172,7 @@ describe('computeCopilotState', () => {
       const calendar = makeCalendar({ getProposal: jest.fn().mockResolvedValue({ kind: 'event', event }) });
       await svc(calendar).applyAction('u1', 'idem-1', 'proposal_accept', { id: 'p1' });
       expect(calendar.createEvent).toHaveBeenCalledWith('u1', event);
-      expect(calendar.setProposalStatus).toHaveBeenCalledWith('u1', 'p1', 'accepted');
+      expect(calendar.setProposalStatus).toHaveBeenCalledWith('u1', 'p1', 'accepted', {});
     });
 
     it('proposal_dismiss → помечает dismissed, в календарь НЕ пишет', async () => {

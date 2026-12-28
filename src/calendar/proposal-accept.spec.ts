@@ -1,0 +1,68 @@
+import { acceptProposal, dismissProposal } from './proposal-accept';
+
+/** Одно подтверждение предложения для веба, лаунчера и (часть 2) Telegram. */
+describe('acceptProposal / dismissProposal', () => {
+  const EVENT = { title: 'X', datetime: '2026-07-20T15:00:00' };
+  const cal = (o: { flipped?: boolean; proposal?: any; created?: any } = {}) => ({
+    setProposalStatus: jest.fn(async (..._a: any[]) => o.flipped ?? true),
+    getProposal: jest.fn(async (): Promise<any> => ('proposal' in o ? o.proposal : { kind: 'event', event: EVENT, status: 'accepted' })),
+    revertProposalToPending: jest.fn(async () => {}),
+    createEvent: jest.fn(async (): Promise<any> => o.created ?? { ok: true, created: 1, failed: 0 }),
+    createTaskFromProposal: jest.fn(async () => true),
+  });
+  const accept = (c: any, edits?: any) => acceptProposal(c, 'u', 'p', edits);
+
+  it('первый записывает; второй узнаёт итог и ничего не создаёт', async () => {
+    const first = cal();
+    expect(await accept(first)).toEqual({ outcome: 'accepted', created: 1, failed: 0 });
+    expect(first.createEvent).toHaveBeenCalledWith('u', EVENT);
+    const second = cal({ flipped: false, proposal: { kind: 'event', event: EVENT, status: 'accepted' } });
+    expect(await accept(second)).toEqual({ outcome: 'already_accepted' });
+    expect(second.createEvent).not.toHaveBeenCalled();
+  });
+
+  it('дело — в дела, а не в календарь', async () => {
+    const c = cal({ proposal: { kind: 'task', event: { title: 'X', dates: ['2026-07-20T09:00:00', '2026-07-21T09:00:00'] }, status: 'accepted' } });
+    expect(await accept(c)).toEqual({ outcome: 'accepted', created: 2, failed: 0 });
+    expect(c.createEvent).not.toHaveBeenCalled();
+  });
+
+  it('серия: сколько вышло и сколько нет — в ответе', async () => {
+    expect(await accept(cal({ created: { ok: true, created: 3, failed: 2 } }))).toEqual({ outcome: 'accepted', created: 3, failed: 2 });
+  });
+
+  it('запись не удалась — предложение снова ждёт, причина — человеку', async () => {
+    const c = cal({ created: { ok: false, error: 'Календарь не подключён' } });
+    expect(await accept(c)).toEqual({ outcome: 'failed', error: 'Календарь не подключён' });
+    expect(c.revertProposalToPending).toHaveBeenCalledWith('u', 'p');
+  });
+
+  it('бросок при записи — тоже обратно в ожидание, наружу не летит', async () => {
+    const c = cal(); c.createEvent.mockRejectedValue(new Error('сеть'));
+    expect(await accept(c)).toEqual({ outcome: 'failed', error: 'Не удалось записать' });
+    expect(c.revertProposalToPending).toHaveBeenCalledTimes(1);
+  });
+
+  it('правки карточки: время, длительность, тип — и только они', async () => {
+    const c = cal();
+    await accept(c, { datetime: '2026-07-21T10:00', durationMin: 30, kind: 'task', title: 'подмена' });
+    expect(c.setProposalStatus).toHaveBeenCalledWith('u', 'p', 'accepted', { datetime: '2026-07-21T10:00:00', durationMin: 30, kind: 'task' });
+    const bad = cal();
+    await accept(bad, { datetime: 'завтра', durationMin: -5, kind: 'x' });
+    expect(bad.setProposalStatus).toHaveBeenCalledWith('u', 'p', 'accepted', {});
+  });
+
+  it('событие без времени (дело переключили в событие) — не записываем', async () => {
+    const c = cal({ proposal: { kind: 'event', event: { title: 'X' }, status: 'accepted' } });
+    expect(await accept(c)).toEqual({ outcome: 'failed', error: 'Укажите дату и время события' });
+    expect(c.createEvent).not.toHaveBeenCalled();
+    expect(c.revertProposalToPending).toHaveBeenCalled();
+  });
+
+  it('чужое или несуществующее — not_found; закрытое раньше — его настоящий итог', async () => {
+    expect(await accept(cal({ flipped: false, proposal: null }))).toEqual({ outcome: 'not_found' });
+    expect(await accept(cal({ flipped: false, proposal: { status: 'dismissed' } }))).toEqual({ outcome: 'already_dismissed' });
+    expect(await dismissProposal(cal() as any, 'u', 'p')).toEqual({ outcome: 'dismissed' });
+    expect(await dismissProposal(cal({ flipped: false, proposal: { status: 'accepted' } }) as any, 'u', 'p')).toEqual({ outcome: 'already_accepted' });
+  });
+});
