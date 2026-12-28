@@ -1,6 +1,6 @@
 import * as ical from 'node-ical';
 import { randomUUID } from 'crypto';
-import { CalendarConnector, CalendarCreds, CalEvent, ProposedEvent, ProposedTask, Task } from './calendar.types';
+import { CalendarConnector, CalendarCreds, CalEvent, EVENT_REMINDER_MIN, ProposedEvent, ProposedTask, Task } from './calendar.types';
 import { detectMeetingUrl, pickMeetingUrl, normDetail } from './meeting-url';
 import { DEFAULT_TZ, instantToLocal, isValidTz, localToInstant, vtimezone } from '../common/timezone';
 
@@ -73,6 +73,8 @@ export function buildVEvent(e: ProposedEvent, uid: string, tz: string = DEFAULT_
     e.recurrence ? `RRULE:${buildRRule(e.recurrence)}` : '',
     'STATUS:CONFIRMED',
     'SEQUENCE:0',
+    // Без VALARM календарь о событии не напоминает. DESCRIPTION у ACTION:DISPLAY обязателен.
+    'BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${esc(e.title)}`, `TRIGGER:-PT${EVENT_REMINDER_MIN}M`, 'END:VALARM',
     'END:VEVENT',
   ].filter(Boolean).join('\r\n');
 }

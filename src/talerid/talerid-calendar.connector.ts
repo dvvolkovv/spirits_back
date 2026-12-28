@@ -3,7 +3,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { TalerIdOauthService } from './talerid-oauth.service';
 import { expandOccurrences, Recurrence } from '../calendar/recurrence';
-import { CalEvent, ProposedEvent, Task } from '../calendar/calendar.types';
+import { CalEvent, EVENT_REMINDER_MIN, ProposedEvent, Task } from '../calendar/calendar.types';
 import { detectMeetingUrl, pickMeetingUrl, normDetail } from '../calendar/meeting-url';
 import { DEFAULT_TZ, instantToLocal, localDay, localToInstant, offsetIso } from '../common/timezone';
 
@@ -213,6 +213,10 @@ export class TalerIdCalendarConnector {
         endAt: endOffsetIso(startAt, durationMin, tz),
       };
       if (event.note) args.description = event.note;
+      // Просроченное напоминание Taler ID шлёт сразу, поэтому о прошедшем не просим, а о встрече
+      // в ближайшие полчаса — за минуту до начала.
+      const minutesLeft = (Date.parse(startAt) - Date.now()) / 60_000;
+      if (minutesLeft > 0) args.reminder_minutes_before = minutesLeft > EVENT_REMINDER_MIN ? EVENT_REMINDER_MIN : 1;
 
       try {
         const result = await this.callTool(userId, 'create_calendar_event', args);

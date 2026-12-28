@@ -1,5 +1,8 @@
 import { Recurrence } from './recurrence';
 
+/** За сколько минут напоминаем о встрече — и когда просим календарь, и когда напоминаем сами. */
+export const EVENT_REMINDER_MIN = 30;
+
 export interface CalEvent {
   at: string;        // ISO instant (UTC)
   end?: string;
