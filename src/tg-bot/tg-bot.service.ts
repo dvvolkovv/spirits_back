@@ -236,7 +236,10 @@ function workspaceRoot(): string {
 }
 
 /** Где может лежать папка чата: основной корень и запасной (chatWorkspace). */
-const workspaceRoots = (): string[] => [workspaceRoot(), path.join(os.tmpdir(), 'linkeon-tg-workspace')];
+const workspaceRoots = (): string[] => [
+  workspaceRoot(),
+  process.env.TG_WORKSPACE_FALLBACK_ROOT || path.join(os.tmpdir(), 'linkeon-tg-workspace'),
+];
 
 /** Сколько дней простоя переживает рабочая папка чата. */
 const WORKSPACE_TTL_DAYS = Number(process.env.TG_WORKSPACE_TTL_DAYS || 7);
@@ -2026,7 +2029,7 @@ export class TgBotService implements OnModuleInit {
    * Папка — по id конфига, а reissueClaim подключает тот же конфиг к другой
    * группе: её люди получили бы файлы прежней. Папку откладываем под другим
    * именем — ход её не найдёт, а уберёт pruneWorkspaces по обычному сроку.
-   * Вернули в ту же группу — файлы на месте. Проверить не удалось —
+   * Вернули в ту же группу и других не было — файлы на месте. Проверить не удалось —
    * откладываем: попросить файл ещё раз дешевле, чем показать чужой.
    * Привязку не роняет.
    */
@@ -2140,7 +2143,10 @@ export class TgBotService implements OnModuleInit {
    * активный чат, где файлы правятся на месте, снесло бы из-под живого диалога.
    */
   private async pruneWorkspaces(): Promise<void> {
-    const root = workspaceRoot();
+    for (const root of workspaceRoots()) this.pruneWorkspaceRoot(root);
+  }
+
+  private pruneWorkspaceRoot(root: string): void {
     let entries: fs.Dirent[];
     try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch { return; }
 
