@@ -128,10 +128,18 @@ describe('бота переподключили к другой группе: ф
     return { query, grammy };
   }
   const left = () => fs.readdirSync(root).sort();
+  /** Ход новой группы файлов не видит, но сами файлы целы — под отложенным именем. */
+  const expectSetAside = () => {
+    expect(left()).not.toContain(cfgId);
+    expect(left()).toContain('other-config');
+    const aside = left().filter((n) => n.startsWith(`${cfgId}.moved-`));
+    expect(aside).toHaveLength(1);
+    expect(fs.readFileSync(path.join(root, aside[0], 'договор.docx'), 'utf8')).toBe('секрет группы А');
+  };
 
-  it('другая группа — папка конфига очищена, чужие папки целы, бот поздоровался', async () => {
+  it('другая группа — папка конфига отложена, чужие папки целы, бот поздоровался', async () => {
     const { query, grammy } = await claimInto(async () => ({ rows: [{ x: 1 }] }));
-    expect(left()).toEqual(['other-config']);
+    expectSetAside();
     expect(query.mock.calls[0][1]).toEqual([cfgId, -2002]);
     expect(grammy.sendMessage).toHaveBeenCalled();
   });
@@ -141,9 +149,9 @@ describe('бота переподключили к другой группе: ф
     expect(left()).toEqual([cfgId, 'other-config'].sort());
   });
 
-  it('проверить не удалось — очищаем: лишняя просьба прислать файл лучше чужого файла', async () => {
+  it('проверить не удалось — откладываем: лишняя просьба прислать файл лучше чужого файла', async () => {
     const { grammy } = await claimInto(async () => { throw new Error('db down'); });
-    expect(left()).toEqual(['other-config']);
+    expectSetAside();
     expect(grammy.sendMessage).toHaveBeenCalled();
   });
 });

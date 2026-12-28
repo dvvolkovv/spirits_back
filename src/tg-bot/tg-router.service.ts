@@ -31,12 +31,14 @@ const CUSTOM_AGENT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9
 const PG_BIGINT_MAX = BigInt('9223372036854775807');
 
 /**
- * Только текущий чат конфига ($1 — id конфига). reissueClaim переподключает тот
- * же конфиг к другой группе, и без этого новая группа увидела бы переписку
- * прежней. Чат — из таблицы, а не из cfg хода: при переезде в супергруппу
- * moveToChat меняет его вместе со строками переписки посреди хода.
+ * Только чат, где идёт ход ($1 — id конфига, $chat — tg_chat_id из cfg хода).
+ * reissueClaim переподключает тот же конфиг к другой группе, и без этого новая
+ * группа увидела бы переписку прежней. Чатов два, потому что при переезде в
+ * супергруппу moveToChat меняет id посреди хода: перенесённые строки — под id из
+ * таблицы, а реплика, записанная уже после переезда, — под прежним.
  */
-const THIS_CHAT = `tg_chat_id = (SELECT c.tg_chat_id FROM tg_bot_configs c WHERE c.id = $1)`;
+const thisChat = (chat: number) =>
+  `tg_chat_id IN ((SELECT c.tg_chat_id FROM tg_bot_configs c WHERE c.id = $1), $${chat}::bigint)`;
 
 /** Сколько реплик в хвосте хода через релей и предел его длины в знаках. */
 const TAIL_ROWS = 20;
@@ -209,7 +211,7 @@ export class TgRouterService {
    * И конфиг, и чат, за всё время: чат — всё, что здесь писали при прошлых
    * конфигах; конфиг — всё, что писали его боту в прошлых группах (reissueClaim
    * переносит конфиг в другой чат с тем же id). Историю хода прошлый чат уже не
-   * достаёт (THIS_CHAT), но проверка остаётся строже выборки: выдать личное по
+   * достаёт (thisChat), но проверка остаётся строже выборки: выдать личное по
    * ошибке нельзя.
    *
    * Строже isSoloChat в двух местах:
@@ -409,7 +411,7 @@ export class TgRouterService {
       return false;
     }
 
-    const history = await this.loadHistory(cfg.id);
+    const history = await this.loadHistory(cfg);
     const recent = history.slice(-10).map(m => `${m.role}: ${m.content}`).join('\n');
 
     const gatePrompt = `Роль ассистента: ${systemPrompt.substring(0, 500)}...
@@ -617,20 +619,20 @@ ${recent}
     const r = afterId
       ? await this.pg.query(
           `SELECT id, tg_user_name, content FROM tg_bot_messages
-            WHERE config_id = $1 AND ${THIS_CHAT} AND role = 'user' AND id > $2::bigint
+            WHERE config_id = $1 AND ${thisChat(3)} AND role = 'user' AND id > $2::bigint
             ORDER BY created_at DESC, id DESC
             LIMIT ${TAIL_ROWS + 1}`,
-          [cfg.id, afterId],
+          [cfg.id, afterId, cfg.tg_chat_id],
         )
       : await this.pg.query(
           `SELECT id, tg_user_name, content FROM tg_bot_messages
-            WHERE config_id = $1 AND ${THIS_CHAT} AND role = 'user'
+            WHERE config_id = $1 AND ${thisChat(2)} AND role = 'user'
               AND created_at > COALESCE(
                 (SELECT max(created_at) FROM tg_bot_messages WHERE config_id = $1 AND role = 'assistant'),
                 '-infinity'::timestamptz)
             ORDER BY created_at DESC, id DESC
             LIMIT ${TAIL_ROWS + 1}`,
-          [cfg.id],
+          [cfg.id, cfg.tg_chat_id],
         );
     if (!r.rows.length) return { text: '', lastId: null };
     const skipped = r.rows.length > TAIL_ROWS;
@@ -665,7 +667,7 @@ ${recent}
    */
   async relayColdHistory(cfg: TgBotConfigRow, opts: { upToId?: string | number | null } = {}): Promise<string> {
     const upToId = this.tailMark(opts.upToId, cfg, 'upToId');
-    const rows = await this.historyRows(cfg.id, upToId);
+    const rows = await this.historyRows(cfg, upToId);
     let end = rows.length;
     if (!upToId) while (end > 0 && rows[end - 1].role !== 'assistant') end--;
     // Строки — тем же форматтером, что хвост: реплика с «\n\nASSISTANT: …»
@@ -699,15 +701,15 @@ ${recent}
     const upToId = this.tailMark(opts.upToId, cfg, 'upToId');
     const r = await this.pg.query(
       `SELECT id, role, tg_user_name, content FROM tg_bot_messages
-        WHERE config_id = $1 AND ${THIS_CHAT} AND role IN ('user','assistant') AND id > $2::bigint
+        WHERE config_id = $1 AND ${thisChat(3)} AND role IN ('user','assistant') AND id > $2::bigint
           AND (role = 'assistant' OR ${
             upToId
-              ? 'id <= $3::bigint'
+              ? 'id <= $4::bigint'
               : `created_at <= (SELECT max(created_at) FROM tg_bot_messages WHERE config_id = $1 AND role = 'assistant')`
           })
         ORDER BY created_at DESC, id DESC
         LIMIT ${TAIL_ROWS + 1}`,
-      upToId ? [cfg.id, afterId, upToId] : [cfg.id, afterId],
+      upToId ? [cfg.id, afterId, cfg.tg_chat_id, upToId] : [cfg.id, afterId, cfg.tg_chat_id],
     );
     const skipped = r.rows.length > TAIL_ROWS;
     const rows: any[] = r.rows.slice(0, TAIL_ROWS).reverse();
@@ -804,9 +806,9 @@ ${recent}
    * продуктов.
    */
   private async loadHistory(
-    configId: string,
+    cfg: TgBotConfigRow,
   ): Promise<Array<{ role: 'user' | 'assistant'; content: string; tgUserId: string | null }>> {
-    const rows = await this.historyRows(configId);
+    const rows = await this.historyRows(cfg);
     return rows.map((row: any) => ({
       role: row.role === 'assistant' ? 'assistant' : 'user',
       content: row.role === 'user' ? `[${row.tg_user_name || 'user'}]: ${row.content}` : row.content,
@@ -822,24 +824,24 @@ ${recent}
    * включительно, ответы бота — все. Уже проверена tailMark. Порядок — по
    * индексу idx_tg_bot_messages_config, как без отметки.
    */
-  private async historyRows(configId: string, upToId?: string | null): Promise<any[]> {
+  private async historyRows(cfg: TgBotConfigRow, upToId?: string | null): Promise<any[]> {
     const r = upToId
       ? await this.pg.query(
           `SELECT role, tg_user_id, tg_user_name, content
              FROM tg_bot_messages
-            WHERE config_id = $1 AND ${THIS_CHAT} AND role IN ('user','assistant')
+            WHERE config_id = $1 AND ${thisChat(3)} AND role IN ('user','assistant')
               AND (id <= $2::bigint OR role = 'assistant')
             ORDER BY created_at DESC, id DESC
             LIMIT 20`,
-          [configId, upToId],
+          [cfg.id, upToId, cfg.tg_chat_id],
         )
       : await this.pg.query(
           `SELECT role, tg_user_id, tg_user_name, content
              FROM tg_bot_messages
-            WHERE config_id = $1 AND ${THIS_CHAT} AND role IN ('user','assistant')
+            WHERE config_id = $1 AND ${thisChat(2)} AND role IN ('user','assistant')
             ORDER BY created_at DESC
             LIMIT 20`,
-          [configId],
+          [cfg.id, cfg.tg_chat_id],
         );
     // Копия: rows не наш массив.
     return [...r.rows].reverse();
@@ -878,7 +880,7 @@ ${recent}
     opts: { productsOwner?: { linkeonId: string; tgUserId: number }; turn?: string } = {},
   ): Promise<{ text: string; costUsd: number }> {
     const { systemPrompt } = await this.resolveSystemPrompt(cfg);
-    const history = await this.loadHistory(cfg.id);
+    const history = await this.loadHistory(cfg);
     // Инструмент продуктов владельца (сайты и боты в Линкеоне): тот же
     // /webhook/mcp/products, что у веба, по loopback; токен с каналом telegram —
     // правка ляжет в product_turns с channel='telegram'. Вторая линия после

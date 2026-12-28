@@ -235,6 +235,9 @@ function workspaceRoot(): string {
   return process.env.TG_WORKSPACE_ROOT || path.join(os.homedir(), '.linkeon', 'tg-workspace');
 }
 
+/** Где может лежать папка чата: основной корень и запасной (chatWorkspace). */
+const workspaceRoots = (): string[] => [workspaceRoot(), path.join(os.tmpdir(), 'linkeon-tg-workspace')];
+
 /** Сколько дней простоя переживает рабочая папка чата. */
 const WORKSPACE_TTL_DAYS = Number(process.env.TG_WORKSPACE_TTL_DAYS || 7);
 
@@ -866,6 +869,7 @@ export class TgBotService implements OnModuleInit {
         msg.chat.id,
         msg.chat.title ?? null,
       );
+      await this.setAsideFilesOfOtherChat(result.configId, msg.chat.id);
       const botUsername = process.env.TG_BOT_USERNAME || 'LinkeonAgentBot';
       const lang = await this.langFor(result.ownerUserId, msg.from);
       await this.grammy.sendMessage(
@@ -2006,7 +2010,7 @@ export class TgBotService implements OnModuleInit {
   private chatWorkspace(configId: string): string | null {
     // Второй кандидат — деградация, а не выбор: если основной корень недоступен
     // (нет прав, диск), лучше папка в /tmp, чем ход вообще без вложения.
-    for (const root of [workspaceRoot(), path.join(os.tmpdir(), 'linkeon-tg-workspace')]) {
+    for (const root of workspaceRoots()) {
       const dir = path.join(root, configId);
       try {
         fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -2016,6 +2020,38 @@ export class TgBotService implements OnModuleInit {
       }
     }
     return null;
+  }
+
+  /**
+   * Папка — по id конфига, а reissueClaim подключает тот же конфиг к другой
+   * группе: её люди получили бы файлы прежней. Папку откладываем под другим
+   * именем — ход её не найдёт, а уберёт pruneWorkspaces по обычному сроку.
+   * Вернули в ту же группу — файлы на месте. Проверить не удалось —
+   * откладываем: попросить файл ещё раз дешевле, чем показать чужой.
+   * Привязку не роняет.
+   */
+  private async setAsideFilesOfOtherChat(configId: string, chatId: number): Promise<void> {
+    let elsewhere = true;
+    try {
+      const r = await this.pg.query(
+        `SELECT 1 FROM tg_bot_messages WHERE config_id = $1 AND tg_chat_id <> $2 LIMIT 1`,
+        [configId, chatId],
+      );
+      elsewhere = r.rows.length > 0;
+    } catch (e: any) {
+      this.logger.warn(`config ${configId}: прежний чат не проверен, папку откладываем: ${e?.message}`);
+    }
+    if (!elsewhere) return;
+    for (const root of workspaceRoots()) {
+      const dir = path.join(root, configId);
+      if (!fs.existsSync(dir)) continue;
+      try {
+        fs.renameSync(dir, `${dir}.moved-${Date.now()}`);
+        this.logger.log(`config ${configId}: папка прежнего чата отложена`);
+      } catch (e: any) {
+        this.logger.error(`config ${configId}: папка прежнего чата НЕ отложена, новая группа видит её файлы: ${e?.message}`);
+      }
+    }
   }
 
   /**
