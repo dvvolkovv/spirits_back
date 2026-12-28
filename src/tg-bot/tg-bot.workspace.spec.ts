@@ -121,7 +121,7 @@ describe('бота переподключили к другой группе: ф
     const grammy = { sendMessage: jest.fn(async () => ({ message_id: 1 })) };
     const svc = new TgBotService(
       { query } as any, {} as any, claim as any, {} as any, {} as any,
-      {} as any, {} as any, {} as any, {} as any, grammy as any, {} as any, {} as any,
+      {} as any, {} as any, {} as any, {} as any, grammy as any, {} as any, {} as any, {} as any,
     );
     jest.spyOn(svc as any, 'langFor').mockResolvedValue('ru');
     await (svc as any).handleGroupClaim({ from: { id: 1 }, chat: { id: -2002, title: 'Б' } }, 'token');

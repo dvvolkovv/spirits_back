@@ -134,19 +134,20 @@ describe('данные роутера для хода через релей', ()
   it('pendingTail: кривая отметка — как без неё, в базу не уходит', async () => {
     for (const afterId of ['41; DROP TABLE x', 'abc', '', '-1', '4.5', null, -1, 4.5, 2 ** 53, '9223372036854775808']) {
       const { svc, pg } = makeRouter({ "role = 'user'": [{ id: '42', tg_user_name: 'Вася', content: 'x' }] });
-      await svc.pendingTail({ id: 'c' } as any, { names: true, afterId });
+      await svc.pendingTail({ id: 'c', tg_chat_id: '-1001' } as any, { names: true, afterId });
       const [sql, params] = pg.query.mock.calls[0] as any[];
       expect(String(sql)).toMatch(/role = 'assistant'/);
-      expect(String(sql)).not.toMatch(/\$2/);
-      expect(params).toEqual(['c']);
+      expect(String(sql)).not.toMatch(/\bid > /);
+      // Только конфиг и чат хода — отметки среди параметров нет.
+      expect(params).toStrictEqual(['c', '-1001']);
     }
   });
 
   it('pendingTail: граница bigint — максимум принимается; безопасное целое числом (из JSONB) — строкой', async () => {
     for (const [afterId, sent] of [['9223372036854775807', '9223372036854775807'], [41, '41']] as const) {
       const { svc, pg } = makeRouter({});
-      await svc.pendingTail({ id: 'c' } as any, { names: true, afterId });
-      expect((pg.query.mock.calls[0] as any[])[1]).toEqual(['c', sent]);
+      await svc.pendingTail({ id: 'c', tg_chat_id: '-1001' } as any, { names: true, afterId });
+      expect((pg.query.mock.calls[0] as any[])[1]).toStrictEqual(['c', sent, '-1001']);
     }
   });
 
@@ -282,17 +283,17 @@ describe('данные роутера для хода через релей', ()
 
     it('с отметкой — по id через bigint-параметр; кривая отметка — как без неё', async () => {
       const marked = makeRouter({});
-      await marked.svc.relayColdHistory({ id: 'c' } as any, { upToId: '41' });
+      await marked.svc.relayColdHistory({ id: 'c', tg_chat_id: '-1001' } as any, { upToId: '41' });
       const [sql, params] = marked.pg.query.mock.calls[0] as any[];
       expect(String(sql)).toMatch(/id <= \$2::bigint/);
       // Порядок — по индексу idx_tg_bot_messages_config (config_id, created_at DESC).
       expect(String(sql)).toMatch(/ORDER BY created_at DESC, id DESC/);
-      expect(params).toEqual(['c', '41']);
+      expect(params).toStrictEqual(['c', '41', '-1001']);
 
       for (const upToId of ['41 OR 1=1', 'abc', '', null]) {
         const { svc, pg } = makeRouter({});
-        await svc.relayColdHistory({ id: 'c' } as any, { upToId });
-        expect((pg.query.mock.calls[0] as any[])[1]).toEqual(['c']);
+        await svc.relayColdHistory({ id: 'c', tg_chat_id: '-1001' } as any, { upToId });
+        expect((pg.query.mock.calls[0] as any[])[1]).toStrictEqual(['c', '-1001']);
       }
     });
   });
