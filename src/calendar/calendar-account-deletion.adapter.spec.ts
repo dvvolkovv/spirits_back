@@ -351,8 +351,8 @@ describe('calendar deletion discovery', () => {
     expect(plan.jobs.map((item) => item.resourceType)).toEqual(['calendar.purge']);
   });
 
-  it.each([['reminders', 'только напоминание'], ['linkeonEvents', 'только встреча без календаря']] as const)(
-    '%s: %s — discovery создаёт calendar.purge',
+  it.each(['reminders', 'linkeonEvents'] as const)(
+    'только %s — discovery создаёт calendar.purge',
     async (field) => {
       const db = new FakeCalendarDb();
       db.users.set(account.userId, { state: 'deleted', deletionId });
