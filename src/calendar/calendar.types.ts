@@ -1,5 +1,8 @@
 import { Recurrence } from './recurrence';
 
+/** За сколько минут напоминаем о встрече — и когда просим календарь, и когда напоминаем сами. */
+export const EVENT_REMINDER_MIN = 30;
+
 export interface CalEvent {
   at: string;        // ISO instant (UTC)
   end?: string;
@@ -20,6 +23,28 @@ export interface ProposedEvent {
   recurrence?: Recurrence;
   dates?: string[];
 }
+
+/** Что записано по предложению и о чём напоминаем сами; `event` — с датой именно этой записи. */
+export interface StoredRecord {
+  source: 'linkeon_task' | 'talerid_task' | 'linkeon_event';
+  uid?: string;
+  event: Pick<ProposedEvent, 'title' | 'recurrence'> & { datetime?: string };
+}
+
+/** Ближайшее напоминание — как его видит ассистент (manage_routine, action=list). */
+export interface PendingReminder {
+  id: string;
+  title: string;
+  kind: 'task' | 'meeting';
+  /** Когда напомним, местное время. */
+  at: string;
+  /** Начало встречи, местное время. */
+  starts?: string;
+  repeat?: Recurrence;
+}
+
+/** Дело перед напоминанием. gone — закрыто или удалено целиком, closed — закрыт один день рутины. */
+export type TaskState = { state: 'open'; title: string; due?: Date } | { state: 'closed' } | { state: 'gone' };
 
 export interface Task {
   uid: string;
@@ -57,7 +82,7 @@ export interface CalendarCreds {
 export interface CalendarConnector {
   test(creds: CalendarCreds): Promise<boolean>;
   listEvents(creds: CalendarCreds, start: Date, end: Date): Promise<CalEvent[]>;
-  createEvent(creds: CalendarCreds, event: ProposedEvent): Promise<{ created: number; failed: number; uids: string[]; error?: string }>;
+  createEvent(creds: CalendarCreds, event: ProposedEvent, uid?: string): Promise<{ created: number; failed: number; uids: string[]; error?: string }>;
   discoverCollection(creds: CalendarCreds): Promise<string | null>;
   discoverTaskCollection(creds: CalendarCreds): Promise<string | null>;
   createTask(creds: CalendarCreds, task: ProposedTask): Promise<{ uid: string }>;

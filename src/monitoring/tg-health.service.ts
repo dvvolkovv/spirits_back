@@ -4,6 +4,7 @@ import { Cron } from '@nestjs/schedule';
 import axios from 'axios';
 import { sendTelegramPayload } from '../common/telegram-alert';
 import { PgService } from '../common/services/pg.service';
+import { REMINDER_PREFIX } from '../tg-bot/tg-calendar-text';
 import { SyntheticService } from './synthetic.service';
 
 /**
@@ -245,6 +246,7 @@ export class TgHealthService {
    * 'system' — это след упавшего хода (tg-router persistTurnFailure). Пока
    * учитывалась только 'assistant', любое падение генерации держало алерт сутки:
    * юзер ошибку видел, а в БД её не было (инцидент 30.08.2026, недельный лимит).
+   * Напоминание в срок (persistReminder) — тоже 'system', но не ответ: его не считаем.
    *
    * Нижняя граница в сутки: не поднимать вечно древние висяки (после разбора
    * инцидента они всё равно останутся в таблице) и не сканировать всю историю.
@@ -265,6 +267,7 @@ export class TgHealthService {
                   SELECT 1 FROM tg_bot_messages a
                    WHERE a.tg_chat_id = m.tg_chat_id
                      AND a.role IN ('assistant', 'system')
+                     AND a.content NOT LIKE '${REMINDER_PREFIX}%'
                      AND a.created_at > m.answer_expected_at
                 )
           GROUP BY m.tg_chat_id, c.tg_chat_title

@@ -209,6 +209,15 @@ describe('TgHealthService.checkUnanswered', () => {
     expect(sql).toContain("'system'");
   });
 
+  it('напоминание в срок — не ответ: чат, где бот молчит, оно не закрывает', async () => {
+    const { svc, pg } = makeService([]);
+
+    await svc.checkUnanswered();
+
+    const sql = pg.query.mock.calls[0][0] as unknown as string;
+    expect(sql).toContain("AND a.content NOT LIKE 'напоминание: %'");
+  });
+
   it('зависшие чаты — алерт с их числом и временем ожидания', async () => {
     const { svc } = makeService([
       { tg_chat_id: '-100123', tg_chat_title: 'Рабочий чат', waiting_minutes: '42.6' },

@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { PgService } from '../common/services/pg.service';
 import { DEFAULT_TZ, instantToLocal, localDay, localToInstant } from '../common/timezone';
-import { Task } from './calendar.types';
+import { Task, TaskState } from './calendar.types';
 import { Recurrence, expandOccurrences } from './recurrence';
 
 const iso = (v: any): string | undefined => (v ? new Date(v).toISOString() : undefined);
@@ -51,17 +51,24 @@ export class LinkeonTasksService {
     );
   }
 
-  /** Создать дело/рутину. Для рутины `due` = якорь (дата+время первого вхождения). */
+  /**
+   * Создать дело/рутину. Для рутины `due` = якорь (дата+время первого вхождения). `uid` из
+   * предложения: повтор после сбоя поправит то же дело, а не заведёт второе.
+   */
   async create(
     userId: string,
     t: { title: string; due?: string; deadline?: string; note?: string; recurrence?: Recurrence },
+    uid: string = randomUUID(),
   ): Promise<{ uid: string }> {
-    const uid = randomUUID();
-    await this.pg.query(
+    const r = await this.pg.query(
       `INSERT INTO linkeon_tasks (uid, user_id, title, due, deadline, note, recurrence)
-       VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+       VALUES ($1,$2,$3,$4,$5,$6,$7)
+       ON CONFLICT (uid) DO UPDATE SET title=EXCLUDED.title, due=EXCLUDED.due, deadline=EXCLUDED.deadline,
+              note=EXCLUDED.note, recurrence=EXCLUDED.recurrence, updated_at=now()
+        WHERE linkeon_tasks.user_id = EXCLUDED.user_id`,
       [uid, userId, t.title, t.due ?? null, t.deadline ?? null, t.note ?? null, t.recurrence ? JSON.stringify(t.recurrence) : null],
     );
+    if (r?.rowCount === 0) throw new Error('дело с таким uid принадлежит другому');
     return { uid };
   }
 
@@ -100,6 +107,22 @@ export class LinkeonTasksService {
   /** Снять (потеряло актуальность). */
   async drop(userId: string, uid: string): Promise<void> {
     await this.pg.query(`UPDATE linkeon_tasks SET status='dropped', updated_at=now() WHERE user_id=$1 AND uid=$2`, [userId, uid]);
+  }
+
+  /** Что с делом сейчас; day — день рутины. Срок рутины виден, только если этот день перенесли. */
+  async getState(userId: string, uid: string, day?: string): Promise<TaskState> {
+    const r = await this.pg.query(
+      `SELECT t.title, t.status, t.due, t.recurrence, o.status AS occ_status, o.due_override
+         FROM linkeon_tasks t
+         LEFT JOIN linkeon_task_occurrences o ON o.task_uid = t.uid AND o.occurrence_date = $3::date
+        WHERE t.user_id = $1 AND t.uid = $2`,
+      [userId, uid, day ?? null],
+    );
+    const t = r.rows[0];
+    if (!t || t.status !== 'pending') return { state: 'gone' };
+    if (t.occ_status && t.occ_status !== 'pending') return { state: 'closed' };
+    const due = t.recurrence ? t.due_override : t.due;
+    return { state: 'open', title: t.title, ...(due ? { due: new Date(due) } : {}) };
   }
 
   /** Дела/рутины за окно [from,to] как Task[] — вход в computeCopilotState. tz — пояс человека: в нём «сегодня» и час рутины. */

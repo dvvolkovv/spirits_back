@@ -26,9 +26,9 @@ import { CalendarService } from './calendar.service';
  * не пишет, так что на текущих данных skip получают все внешние uid.
  *
  * Личные строки (calendar_proposals, trip_calendars, calendar_connections,
- * linkeon_tasks, day_framing) чистит purge-задача с generation predicate:
- * старый deletionId после reactivation не удаляет ничего. Секреты соединений
- * (secret_enc) стираются вместе со строкой подключения — но только после
+ * linkeon_tasks, day_framing, reminders, linkeon_events) чистит purge-задача с
+ * generation predicate: старый deletionId после reactivation не удаляет ничего.
+ * Секреты соединений (secret_enc) стираются вместе со строкой подключения — но только после
  * успешной остановки (зависимость calendar.purge: allOf calendar.stop в
  * каталоге); сам stop — soft-disable (enabled=false), а не hard-delete.
  */
@@ -77,6 +77,26 @@ export const discoverCalendarDeletion: DeletionDiscoverer = async ({ db, account
         ) LIMIT 1`,
     [account.userId, account.deletionId],
   );
+  // Напоминания и встречи без календаря (28.12.2026). До очистки они молчат:
+  // claimDue берёт напоминания только активных аккаунтов.
+  const reminders = await db.query(
+    `SELECT 1 FROM reminders r
+      WHERE r.user_id=$1
+        AND EXISTS (
+          SELECT 1 FROM user_id u
+          WHERE u.internal_id=$1 AND u.state='deleted' AND u.deletion_id=$2
+        ) LIMIT 1`,
+    [account.userId, account.deletionId],
+  );
+  const ownEvents = await db.query(
+    `SELECT 1 FROM linkeon_events e
+      WHERE e.user_id=$1
+        AND EXISTS (
+          SELECT 1 FROM user_id u
+          WHERE u.internal_id=$1 AND u.state='deleted' AND u.deletion_id=$2
+        ) LIMIT 1`,
+    [account.userId, account.deletionId],
+  );
 
   const jobs: DeletionJobSpec[] = [];
   const skips: DeletionSkip[] = [];
@@ -115,7 +135,8 @@ export const discoverCalendarDeletion: DeletionDiscoverer = async ({ db, account
     skips.push({ resourceType: 'calendar.external', reason: 'owner_unverifiable' });
   }
   if (connections.rows.length > 0 || proposals.rows.length > 0 || ics.rows.length > 0
-    || tasks.rows.length > 0 || framing.rows.length > 0) {
+    || tasks.rows.length > 0 || framing.rows.length > 0
+    || reminders.rows.length > 0 || ownEvents.rows.length > 0) {
     jobs.push({
       resourceType: 'calendar.purge',
       resourceKey: 'calendar',
@@ -198,6 +219,18 @@ export class CalendarAccountDeletionAdapter implements OnModuleInit, AccountDele
               )`,
           `DELETE FROM day_framing d
             WHERE d.user_id=$1
+              AND EXISTS (
+                SELECT 1 FROM user_id u
+                WHERE u.internal_id=$1 AND u.state='deleted' AND u.deletion_id=$2
+              )`,
+          `DELETE FROM reminders r
+            WHERE r.user_id=$1
+              AND EXISTS (
+                SELECT 1 FROM user_id u
+                WHERE u.internal_id=$1 AND u.state='deleted' AND u.deletion_id=$2
+              )`,
+          `DELETE FROM linkeon_events e
+            WHERE e.user_id=$1
               AND EXISTS (
                 SELECT 1 FROM user_id u
                 WHERE u.internal_id=$1 AND u.state='deleted' AND u.deletion_id=$2

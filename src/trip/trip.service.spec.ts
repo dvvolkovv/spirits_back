@@ -171,7 +171,7 @@ describe('computeCopilotState', () => {
       const event = { title: 'Созвон', datetime: '2026-07-20T15:00:00', durationMin: 60 };
       const calendar = makeCalendar({ getProposal: jest.fn().mockResolvedValue({ kind: 'event', event }) });
       await svc(calendar).applyAction('u1', 'idem-1', 'proposal_accept', { id: 'p1' });
-      expect(calendar.createEvent).toHaveBeenCalledWith('u1', event);
+      expect(calendar.createEvent).toHaveBeenCalledWith('u1', event, 'p1');
       expect(calendar.setProposalStatus).toHaveBeenCalledWith('u1', 'p1', 'accepted', {});
     });
 
@@ -488,5 +488,18 @@ describe('TripService.applyAction — забор на удалённом акк�
     const svc = new TripService(pgWith('active') as any, calendar as any, taleridCal, linkeonTasks);
     await svc.applyAction('u-active', 'idem-2', 'proposal_dismiss', { id: 'p2' });
     expect(calendar.setProposalStatus).toHaveBeenCalledWith('u-active', 'p2', 'dismissed');
+  });
+
+  it('перенос дела двигает и напоминание; Taler ID не перенёс — не двигаем', async () => {
+    const calendar = { ...makeCalendar(), taskMoved: jest.fn(async () => {}) };
+    const svc = new TripService(pgWith('active') as any, calendar as any, taleridCal, linkeonTasks);
+    const newDue = '2027-01-15T10:00:00+03:00';
+    await svc.applyAction('u', 'r-1', 'task_reschedule', { uid: 't', newDue, source: 'linkeon', occurrenceDate: '2027-01-15' });
+    expect(calendar.taskMoved).toHaveBeenCalledWith('u', 't', newDue, '2027-01-15');
+    await svc.applyAction('u', 'r-2', 'task_reschedule', { uid: 'tt', newDue, source: 'talerid' });
+    expect(calendar.taskMoved).toHaveBeenLastCalledWith('u', 'tt', newDue, undefined);
+    taleridCal.rescheduleTask.mockResolvedValueOnce({ ok: false });
+    await svc.applyAction('u', 'r-3', 'task_reschedule', { uid: 'tt', newDue, source: 'talerid', occurrenceDate: '2027-01-15' });
+    expect(calendar.taskMoved).toHaveBeenCalledTimes(2);
   });
 });

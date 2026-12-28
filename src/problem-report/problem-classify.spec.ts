@@ -70,6 +70,9 @@ describe('isUserSideToolError: виноват ли не сервис', () => {
   // Виноват не сервис — в группу не идёт.
   it.each([
     'insufficient_tokens',
+    'Такого напоминания нет или оно уже пришло. Возьми id из action="list".',
+    'recurrence.interval должен быть целым числом от 1 до 366',
+    'Укажи дату и время в виде YYYY-MM-DDTHH:MM:SS, а не «завтра в 9»',
     'empty prompt',
     'empty text',
     'empty_text',

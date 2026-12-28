@@ -770,6 +770,35 @@ maybe('synthetic deletion lifecycle — полная цепочка против
         dismissed boolean NOT NULL DEFAULT false,
         PRIMARY KEY (user_id, day, kind)
       );
+      CREATE TABLE reminders (
+        id            UUID PRIMARY KEY,
+        user_id       TEXT NOT NULL,
+        title         TEXT NOT NULL,
+        source        TEXT NOT NULL,
+        ref_uid       TEXT,
+        anchor        TEXT NOT NULL,
+        recurrence    JSONB,
+        tz            TEXT NOT NULL,
+        lead_min      INT NOT NULL DEFAULT 0,
+        occurrence    TEXT NOT NULL,
+        due_at        TIMESTAMPTZ NOT NULL,
+        next_at       TIMESTAMPTZ NOT NULL,
+        status        TEXT NOT NULL DEFAULT 'pending',
+        snoozed       BOOLEAN NOT NULL DEFAULT false,
+        attempts      INT NOT NULL DEFAULT 0,
+        claimed_at    TIMESTAMPTZ,
+        sent_at       TIMESTAMPTZ,
+        tg_chat_id    BIGINT,
+        tg_message_id BIGINT,
+        created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE TABLE linkeon_events (
+        uid        UUID PRIMARY KEY,
+        user_id    TEXT NOT NULL,
+        event      JSONB NOT NULL,
+        tz         TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
     `);
 
     // ---- Пустые stub-таблицы discovery (прецедент — dry-run.spec):

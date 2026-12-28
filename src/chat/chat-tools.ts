@@ -6,8 +6,8 @@ import { VideoService, InsufficientTokensError } from '../video/video.service';
 import { CreateVideoJobDto } from '../video/video.dto';
 import { RoutineStore, ENERGY_PROMPT } from '../routine-push/routine-store.service';
 import { CalendarService } from '../calendar/calendar.service';
-import { CalEvent } from '../calendar/calendar.types';
-import { Recurrence, expandOccurrences } from '../calendar/recurrence';
+import { CalEvent, EVENT_REMINDER_MIN, PendingReminder } from '../calendar/calendar.types';
+import { MAX_INTERVAL, Recurrence, expandOccurrences } from '../calendar/recurrence';
 import { SpeechService } from '../speech/speech.service';
 import { TOP_UP_URL } from '../tokens/balance-context.service';
 import { HumanDesignToolService, type HdToolResult } from '../human-design/hd-tool.service';
@@ -191,7 +191,10 @@ export const CHAT_TOOLS = [
       'Вызывай, КОГДА пользователь просит регулярно / каждый день / по будням / по утрам / в такое-то время напоминать, писать, присылать что-то (энергию дня, сводку, мотивацию, план и т.п.). ' +
       'Доставка — через push-уведомления. Если вернётся delivered_hint=true, у пользователя не включены уведомления — тактично попроси включить их в Настройках (тумблер «Уведомления на этом устройстве»), иначе рутина не дойдёт. ' +
       'ВАЖНО: не говори «настроил/буду присылать», ПОКА не вызвал инструмент и не получил ok:true. Не выдумывай эту возможность без вызова.\n' +
-      '• action="enable" — создать/обновить рутину; "disable" — выключить твою рутину у этого пользователя; "list" — показать все его рутины.\n' +
+      '• action="enable" — создать/обновить рутину; "disable" — выключить твою рутину у этого пользователя; "list" — показать все его рутины и ближайшие напоминания о делах и встречах (reminders: id, title, at).\n' +
+      '• action="cancel_reminder" с reminder_id из list — больше не напоминать о деле или встрече (у повтора — ни разу больше). ' +
+      'Встречу kind="meeting" отменили — добавь delete_meeting=true, она удалится и сама; перенесли — то же и предложи новую карточкой (propose_calendar_event). ' +
+      'У встречи с repeat удаляется вся серия: отменить один её день нельзя, так и скажи. Сначала list, id не выдумывай.\n' +
       '• assistant — ТВОЁ имя как ассистента (например "Райя", "Михаил"): рутина идёт от тебя. Обязательно для enable/disable.\n' +
       '• title — короткое имя рутины для пользователя (например "Энергия дня", "Сводка по бизнесу", "Зарядка"). \n' +
       '• hour — локальный час отправки, 0..23 (по умолчанию 8). Если пользователь назвал время — передай его час.\n' +
@@ -200,7 +203,9 @@ export const CHAT_TOOLS = [
     input_schema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['enable', 'disable', 'list'], default: 'enable' },
+        action: { type: 'string', enum: ['enable', 'disable', 'list', 'cancel_reminder'], default: 'enable' },
+        reminder_id: { type: 'string', description: 'Только для cancel_reminder: id из reminders ответа list.' },
+        delete_meeting: { type: 'boolean', description: 'Только для cancel_reminder: удалить и саму встречу (kind="meeting"), а не только напоминание.' },
         assistant: { type: 'string', description: 'Твоё имя как ассистента (напр. "Райя"). Обязательно для enable/disable.' },
         title: { type: 'string', description: 'Короткое имя рутины для пользователя (напр. "Энергия дня", "Сводка").' },
         hour: { type: 'number', minimum: 0, maximum: 23, description: 'Локальный час отправки 0..23 (по умолчанию 8).' },
@@ -216,9 +221,11 @@ export const CHAT_TOOLS = [
     description:
       'ПРЕДЛОЖИТЬ пользователю добавить событие/задачу (в т.ч. СЕРИЮ повторяющихся событий или набор дат) с датой-временем в его календарь ' +
       '(ты НЕ пишешь сам — только предлагаешь карточкой, пользователь подтверждает). ' +
-      'Вызывай, когда в разговоре появляется конкретное дело с датой/временем (встреча, выезд, дедлайн, дело из плана) — ИЛИ дело без фиксированного времени, которое стоит просто держать в списке. ' +
+      'Вызывай, когда просят о чём-то напомнить или в разговоре появляется конкретное дело с датой/временем (встреча, выезд, дедлайн, дело из плана) — ИЛИ дело без фиксированного времени, которое стоит просто держать в списке. ' +
       'Чат идёт как обычно — это ДОБАВОЧНОЕ предложение. НЕ говори «добавил/внёс в календарь», пока пользователь не подтвердил и не пришёл ok. ' +
-      'Если календарь не подключён (в результате connected=false) — тактично предложи подключить календарь, чтобы планировать время через Линкеон, не только общаться.\n' +
+      `Календарь — не условие: без календаря встречу хранит Linkeon и напоминает за ${EVENT_REMINDER_MIN} минут до начала. ` +
+      'При connected=false можно одной фразой предложить подключить календарь, но не вместо карточки.\n' +
+      'Делу со временем Linkeon напомнит в этот час, у повтора — каждый раз; «напомни завтра в 9» — это task с datetime. В результате no_channel=true — напомнить некуда: скажи об этом сразу и не обещай.\n' +
       '• title — краткое название.\n' +
       '• kind — ГЛАВНОЕ различие:\n' +
       '   – "task" (ДЕЛО/НАПОМИНАНИЕ/ЧЕКЛИСТ/ПРИВЫЧКА): то, что «делаешь» и отмечаешь галочкой «сделано» — уход/умывание, приём лекарств/добавок, зарядка, «позвонить», регулярные бытовые дела. МОЖЕТ иметь время и повтор (recurrence), но НЕ занимает блок времени. Принятое дело уходит в задачи Taler ID, если он подключён, иначе — во внутренний список дел Linkeon; в веб-кабинете этого списка нет, поэтому не называй раздел, где человек найдёт дело. Регулярное напоминание сообщением (каждый день, по будням) — это manage_routine.\n' +
@@ -287,7 +294,7 @@ export const CHAT_TOOLS = [
       'ПРОЧИТАТЬ реальные события календаря пользователя за период (фактический календарь, НЕ предложения). ' +
       'Вызывай, когда пользователь спрашивает про своё расписание/занятость/прошедшие или будущие события/сколько времени потрачено: ' +
       '«что у меня на этой неделе», «сколько часов я занимался/потратил на X», «когда была встреча с …», «свободен ли вторник», «какие события были в августе». ' +
-      'Возвращает список событий (title, start, end, durationMin, source) из ВСЕХ подключённых календарей пользователя (Яндекс/Exchange/ICS/TalerID), отсортированных по времени. ' +
+      'Возвращает список событий (title, start, end, durationMin, source) из ВСЕХ подключённых календарей пользователя (Яндекс/Exchange/ICS/TalerID) и встречи, которые хранит Linkeon (source="linkeon"), по времени. ' +
       'По полю durationMin можно посчитать суммарные часы (напр. сумма durationMin по событиям с нужным названием / 60). ' +
       'Текущую дату/время бери из контекста разговора и САМ вычисли границы периода («эта неделя», «вчера», «за август», «последние 7 дней»). ' +
       'Если connected=false и событий нет — тактично предложи подключить календарь в профиле, чтобы Линкеон видел расписание.\n' +
@@ -440,6 +447,8 @@ export type ToolResult =
       assistant?: string;
       delivered_hint?: boolean;
       routines?: Array<{ title: string; hour: number; days: number[] | null; enabled: boolean; assistantId: string }>;
+      reminders?: PendingReminder[];
+      meetingDeleted?: boolean;
     }
   | {
       ok: true;
@@ -481,13 +490,16 @@ export type ToolResult =
     }
   | { ok: false; error: string; [k: string]: any };
 
+/** Местное время, момент со смещением или дата без времени. */
+const ISO_TIME_RE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+
 /**
  * Pure validation for propose_calendar_event's time-spec (Task 3 of the recurring-calendar plan).
- * `kind==='task'` is unconstrained (datetime optional, recurrence/dates ignored — unchanged pre-existing
- * behaviour). `kind==='event'` must pick EXACTLY ONE way to say "when": a plain `datetime`, a `recurrence`
+ * `kind==='task'` may omit the time or combine specs freely. `kind==='event'` must pick EXACTLY ONE way to say "when": a plain `datetime`, a `recurrence`
  * (which itself requires `datetime` as the series' first occurrence — that pairing counts as ONE choice,
  * not two), or a `dates` list. `recurrence` additionally requires exactly one of `count`/`until`, with
  * `count` (when given) an integer 1..100. `dates` (when given) must be non-empty and ≤100 entries.
+ * For both kinds every time must be readable and `recurrence.interval` sane: we count reminders from them.
  */
 export function validateProposedEvent(input: {
   kind: 'event' | 'task';
@@ -496,6 +508,15 @@ export function validateProposedEvent(input: {
   dates?: string[];
 }): { ok: true } | { ok: false; error: string } {
   const { kind, datetime, recurrence, dates } = input;
+
+  const interval = recurrence?.interval ?? 1;
+  if (!Number.isInteger(interval) || interval < 1 || interval > MAX_INTERVAL) {
+    return { ok: false, error: `recurrence.interval должен быть целым числом от 1 до ${MAX_INTERVAL}` };
+  }
+  const times = [...(datetime ? [datetime] : []), ...(Array.isArray(dates) ? dates : [])];
+  const bad = times.find((t) => !ISO_TIME_RE.test(t) || Number.isNaN(Date.parse(t)));
+  if (bad !== undefined) return { ok: false, error: `Укажи дату и время в виде YYYY-MM-DDTHH:MM:SS, а не «${bad.slice(0, 40)}»` };
+
   if (kind === 'task') return { ok: true };
 
   const hasRecurrence = recurrence !== undefined && recurrence !== null;
@@ -527,6 +548,19 @@ export function validateProposedEvent(input: {
 
   return { ok: true };
 }
+
+/**
+ * Ход Telegram: карточку шлёт бот, а не ответ модели (tg-calendar-cards.service.ts). Без подсказки
+ * модель пересказывала бы её текстом или говорила «записал» до нажатия.
+ */
+const TELEGRAM_PROPOSAL_NOTE =
+  'Карточка с кнопками «Добавить» и «Отклонить» сама придёт человеку в личку с ботом сразу после твоего ответа. ' +
+  'Не повторяй её текстом и не говори, что записал: запись появится после нажатия. Если вы в группе — скажи, что ' +
+  'прислал карточку в личку, без подробностей. Попросит поправить — предложи заново с тем же title: прежняя карточка закроется.';
+
+const NO_CHANNEL_NOTE =
+  'Напомнить пока некуда: уведомления Linkeon у человека не включены. Скажи об этом сразу и не обещай напомнить; ' +
+  'включить их можно в настройках кабинета (где именно — linkeon_help).';
 
 /** Целое из того, что прислала модель: '3000' и 3000 одинаковы, мусор — undefined. */
 function intOrNull(v: unknown): number | undefined {
@@ -610,11 +644,13 @@ export class ChatToolsService {
    * вызывающий: src/mcp/mcp.controller.ts через src/mcp/linkeon-tool-access.ts.
    * Новый прямой вызов executeTool обязан проверить их сам.
    *
-   * ctx.turn — метка хода из подписи токена инструментов (у веба null). Нужна
-   * только generate_video: задание помечается ходом, и ход Telegram находит
-   * свои ролики по метке (задача 23 плана tg-bot-via-relay).
+   * ctx.turn — метка хода из подписи токена инструментов (у веба null): ею
+   * помечаются видео и предложения календаря, и ход Telegram находит свои
+   * по метке. ctx.channel — канал хода из той же подписи.
    */
-  async executeTool(userId: string, name: string, input: any, ctx: { turn?: string | null } = {}): Promise<ToolResult> {
+  async executeTool(
+    userId: string, name: string, input: any, ctx: { turn?: string | null; channel?: 'web' | 'telegram' } = {},
+  ): Promise<ToolResult> {
     try {
       if (name === 'calculate_human_design') {
         // Бесплатный расчёт: токены не списываются, userId нужен только
@@ -622,14 +658,22 @@ export class ChatToolsService {
         return await this.humanDesign.calculate(input);
       }
       if (name === 'manage_routine') {
-        const action = ['disable', 'list'].includes(input?.action) ? input.action : 'enable';
+        const action = ['disable', 'list', 'cancel_reminder'].includes(input?.action) ? input.action : 'enable';
 
-        // Показать текущие рутины пользователя.
+        if (action === 'cancel_reminder') {
+          const id = String(input?.reminder_id ?? '').trim();
+          const done = id ? await this.calendar.cancelReminder(userId, id, input?.delete_meeting === true) : null;
+          if (!done) return { ok: false, error: 'Такого напоминания нет или оно уже пришло. Возьми id из action="list".' };
+          return { ok: true, kind: 'routine', action: 'cancel_reminder', ...done };
+        }
+
+        // Показать текущие рутины пользователя и напоминания о делах и встречах.
         if (action === 'list') {
-          const rows = await this.routines.list(userId);
+          const [rows, reminders] = await Promise.all([this.routines.list(userId), this.calendar.listReminders(userId)]);
           return {
             ok: true, kind: 'routine', action: 'list',
             routines: rows.map((r) => ({ title: r.title, hour: r.sendHour, days: r.days, enabled: r.enabled, assistantId: r.assistantId })),
+            reminders,
           };
         }
 
@@ -855,7 +899,7 @@ export class ChatToolsService {
         const occ = expandOccurrences(event);
         const occurrenceCount = occ.length;
         const status = await this.calendar.getStatus(userId);
-        const connected = status.connected;
+        const connected = status.connected || !!status.talerid?.connected;
         // Conflicts only make sense when there's a concrete point in time to collide with —
         // task without datetime has nothing to check against. Series-awareness (checking every
         // occurrence, not just the first) is Task 4 — findConflicts still takes the raw event here.
@@ -863,11 +907,20 @@ export class ChatToolsService {
         // (which carries datetime), OR a dates-only series (no top-level datetime). The old
         // `event.datetime` guard silently skipped conflict detection for dates-only series.
         const hasOccurrences = !!event.datetime || !!(event.dates && event.dates.length);
-        const conflicts = connected && kind === 'event' && hasOccurrences
+        // Календарь не подключён — пересечения всё равно бывают: свои встречи хранит Linkeon.
+        const conflicts = kind === 'event' && hasOccurrences
           ? (await this.calendar.findConflicts(userId, event as any)).map((c) => ({ title: c.title, at: c.at }))
           : [];
-        const proposalId = await this.calendar.saveProposal(userId, event as any, connected, conflicts, kind);
-        return { ok: true, kind: 'calendar_proposal', proposalId, itemKind: kind, event, connected, conflicts, occurrenceCount };
+        const proposalId = await this.calendar.saveProposal(userId, event as any, connected, conflicts, kind, ctx.turn ?? null);
+        // Напоминаем мы — о деле и о встрече, которую хранит Linkeon; о событии в подключённом календаре — он сам.
+        const ours = kind === 'task' ? !!event.datetime : !connected;
+        const noChannel = ours && !(await this.calendar.canRemind(userId));
+        const note = [ctx.channel === 'telegram' && TELEGRAM_PROPOSAL_NOTE, noChannel && NO_CHANNEL_NOTE].filter(Boolean).join(' ');
+        return {
+          ok: true, kind: 'calendar_proposal', proposalId, itemKind: kind, event, connected, conflicts, occurrenceCount,
+          ...(noChannel ? { no_channel: true } : {}),
+          ...(note ? { note } : {}),
+        };
       }
 
       if (name === 'read_calendar') {
@@ -883,7 +936,7 @@ export class ChatToolsService {
         // connected: события есть → точно подключён; иначе спрашиваем статус (Яндекс/Exchange), чтобы
         // ассистент мог тактично предложить подключение, если календарь пуст И не подключён.
         const status = await this.calendar.getStatus(userId);
-        const connected = events.length > 0 || status.connected || !!status.exchange?.connected;
+        const connected = events.length > 0 || status.connected || !!status.exchange?.connected || !!status.talerid?.connected;
         const tz = (await this.timezones?.forUser(userId))?.tz ?? DEFAULT_TZ;
         const mapped = events.map((e) => {
           const startMs = new Date(e.at).getTime();

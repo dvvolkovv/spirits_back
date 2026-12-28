@@ -185,7 +185,8 @@ export function computeCopilotState(input: {
   // ДЕДЛАЙН дела. Анти-нудж: только критичное.
   const LEAD_MIN = 10;
   const eventTriggers = horizonEvents.map((e) => ({
-    id: `event-${e.uid || e.at}`,
+    // У вхождений серии uid общий: без времени напоминание пришло бы только о первом.
+    id: `event-${e.uid ? `${e.uid}-` : ''}${e.at}`,
     at: new Date(parse(e.at) - LEAD_MIN * 60_000).toISOString(),
     title: 'Скоро событие',
     body: e.title,
@@ -466,11 +467,13 @@ export class TripService implements OnModuleInit {
       const uid = payload?.uid;
       if (!uid || !payload?.newDue) throw new BadRequestException('uid+newDue required');
       const occ = payload?.occurrenceDate ? String(payload.occurrenceDate) : undefined;
+      let moved = true;
       if (payload?.source === 'talerid') {
-        await this.taleridCalendar.rescheduleTask(userId, String(uid), String(payload.newDue), occ);
+        moved = (await this.taleridCalendar.rescheduleTask(userId, String(uid), String(payload.newDue), occ)).ok;
       } else {
         await this.linkeonTasks.reschedule(userId, String(uid), String(payload.newDue), occ);
       }
+      if (moved) await this.calendar.taskMoved(userId, String(uid), String(payload.newDue), occ);
     } else if (kind === 'task_drop') {
       const uid = payload?.uid;
       if (!uid) throw new BadRequestException('uid required');

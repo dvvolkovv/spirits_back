@@ -249,6 +249,35 @@ describe('TalerIdCalendarConnector', () => {
       expect(result).toEqual({ created: 1, failed: 0, ids: ['created-1'] });
     });
 
+    // Taler ID напоминает, только если попросили, и просроченное шлёт сразу — даже о прошедшем.
+    it('напоминание: за 30 минут; скоро — за минуту; о прошедшем не просим', async () => {
+      const now = jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-08-17T09:00:00+05:00'));
+      try {
+        const connector = new TalerIdCalendarConnector(makeOauth());
+        const callTool = jest.spyOn(connector as any, 'callTool').mockResolvedValue({ id: 'x' });
+        for (const t of ['09:31', '09:30', '09:01', '09:00', '08:00']) {
+          await connector.createEvent('user-1', { title: 'X', datetime: `2026-08-17T${t}:00` });
+        }
+        expect((callTool.mock.calls as any[]).map((c) => c[2].reminder_minutes_before)).toEqual([30, 1, 1, undefined, undefined]);
+      } finally {
+        now.mockRestore();
+      }
+    });
+
+    it('ключ записи: у каждого вхождения свой и тот же при повторе', async () => {
+      const connector = new TalerIdCalendarConnector(makeOauth());
+      const callTool = jest.spyOn(connector as any, 'callTool').mockResolvedValue({ id: 'x' });
+      const e = { title: 'X', datetime: '', dates: ['2026-08-17T09:00:00', '2026-08-18T09:00:00'] };
+      await connector.createEvent('user-1', e, 'Europe/Moscow', 'p1');
+      await connector.createEvent('user-1', e, 'Europe/Moscow', 'p1');
+      const keys = (callTool.mock.calls as any[]).map((c) => c[2].idempotency_key);
+      expect(keys.slice(0, 2)).toEqual(['lk-p1-2026-08-17T09:00:00', 'lk-p1-2026-08-18T09:00:00']);
+      expect(keys.slice(2)).toEqual(keys.slice(0, 2));
+      callTool.mockClear();
+      await connector.createEvent('user-1', e);
+      expect((callTool.mock.calls as any[])[0][2]).not.toHaveProperty('idempotency_key');
+    });
+
     it('пояс человека: начало и конец — с его смещением на дату события', async () => {
       const connector = new TalerIdCalendarConnector(makeOauth());
       const callTool = jest.spyOn(connector as any, 'callTool').mockResolvedValue({ id: 'x' });
@@ -364,6 +393,46 @@ describe('TalerIdCalendarConnector', () => {
       callTool.mockRejectedValueOnce(new Error('HTTP 429'));
       const err = await connector.listEvents('user-2', start, end).catch((e) => e);
       expect(err.lastGood).toBeUndefined();
+    });
+  });
+
+  describe('taskState — что с делом сейчас', () => {
+    const rows = [
+      { uid: 'a', title: 'Позвонить', due: '2027-01-14T06:00:00Z', status: 'pending' },
+      { uid: 'b', title: 'Паспорт', status: 'done' },
+      { uid: 'c', title: 'Уход', due: '2027-01-01T06:00:00Z', status: 'pending', recurrence: { freq: 'daily' }, occurrences: [
+        { occurrenceDate: '2027-01-14', status: 'done' },
+        { occurrenceDate: '2027-01-15', status: 'pending', dueOverride: '2027-01-15T12:00:00Z' },
+        { occurrenceDate: '2027-01-16', status: 'skipped' },
+      ] },
+      { uid: 'd', title: 'Бег', status: 'dropped', recurrence: { freq: 'daily' }, occurrences: [] },
+    ];
+    const make = (answer: any) => {
+      const connector = new TalerIdCalendarConnector(makeOauth());
+      const callTool = jest.spyOn(connector as any, 'callTool');
+      if (answer instanceof Error) callTool.mockRejectedValue(answer); else callTool.mockResolvedValue(answer);
+      return { connector, callTool };
+    };
+
+    it('разовое и рутина за день', async () => {
+      const { connector, callTool } = make(rows);
+      expect(await connector.taskState('u', 'a')).toEqual({ state: 'open', title: 'Позвонить', due: new Date('2027-01-14T06:00:00Z') });
+      expect(await connector.taskState('u', 'b')).toEqual({ state: 'gone' });
+      expect(await connector.taskState('u', 'нет такого')).toEqual({ state: 'gone' });
+      expect(await connector.taskState('u', 'c', '2027-01-14')).toEqual({ state: 'closed' });
+      expect(await connector.taskState('u', 'c', '2027-01-16')).toEqual({ state: 'closed' });
+      expect(await connector.taskState('u', 'c', '2027-01-15')).toEqual({ state: 'open', title: 'Уход', due: new Date('2027-01-15T12:00:00Z') });
+      expect(await connector.taskState('u', 'd', '2027-01-15')).toEqual({ state: 'gone' });
+      // Окно нужно только рутине: разовые list_tasks отдаёт все.
+      expect(callTool).toHaveBeenLastCalledWith('u', 'list_tasks', { from: '2027-01-15', to: '2027-01-16', includeDone: true });
+    });
+
+    it('сбой, не подключён, непонятный ответ — null: «не узнали» нельзя принять за «удалено»', async () => {
+      for (const answer of [new Error('HTTP 429'), { error: 'x' }, null]) {
+        expect(await make(answer).connector.taskState('u', 'a')).toBeNull();
+      }
+      const off = new TalerIdCalendarConnector(makeOauth({ getBackendAccessToken: jest.fn().mockResolvedValue(null) }));
+      expect(await off.taskState('u', 'a')).toBeNull();
     });
   });
 });

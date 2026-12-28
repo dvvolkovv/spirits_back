@@ -381,6 +381,8 @@ maybePg('dryRunAccountDeletion — BEGIN READ ONLY против настояще
       CREATE TABLE trip_calendars (user_id text);
       CREATE TABLE linkeon_tasks (user_id text);
       CREATE TABLE day_framing (user_id text);
+      CREATE TABLE reminders (user_id text);
+      CREATE TABLE linkeon_events (user_id text);
       CREATE TABLE user_identities (user_id text, provider text, provider_refresh_token text);
       CREATE TABLE zoom_connections (user_id text);
       CREATE TABLE talerid_connections (user_id text);

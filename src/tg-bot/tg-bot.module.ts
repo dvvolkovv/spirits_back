@@ -27,8 +27,12 @@ import { CostGrowthService } from '../cost-growth/cost-growth.service';
 import { ProductsModule } from '../products/products.module';
 import { TgProductActionsService } from './tg-product-actions.service';
 import { ChatModule } from '../chat/chat.module';
+import { CalendarModule } from '../calendar/calendar.module';
+import { PushModule } from '../push/push.module';
 import { TgRelaySettings } from './tg-relay-settings';
 import { TgRelayTurnService } from './tg-relay-turn.service';
+import { TgCalendarCardsService } from './tg-calendar-cards.service';
+import { ReminderDispatchService } from './reminder-dispatch.service';
 
 @Module({
   // forwardRef на BlogModule и ShortsModule — вторая половина разрыва колец:
@@ -55,6 +59,10 @@ import { TgRelayTurnService } from './tg-relay-turn.service';
     // runChannelTurn, buildUploadHandoff, лента. Кольца нет: chat ничего не
     // импортирует отсюда.
     ChatModule,
+    // Карточки событий и напоминания в личке. Кольца нет: calendar ничего не
+    // импортирует отсюда.
+    CalendarModule,
+    PushModule,
   ],
   controllers: [TgBotController, TgBotConfigController],
   providers: [
@@ -62,7 +70,7 @@ import { TgRelayTurnService } from './tg-relay-turn.service';
     TgClaimService, TgRouterService, TgVoiceService, TgBillingService, TgCommandsService,
     TgVideoDispatchService, TgMeetingService, CostGrowthService, TgProductActionsService,
     TgAccountDeletionAdapter,
-    TgRelaySettings, TgRelayTurnService,
+    TgRelaySettings, TgRelayTurnService, TgCalendarCardsService, ReminderDispatchService,
   ],
   exports: [
     TgBotService, TgGrammyClient, TgIdentityService, TgConfigService,

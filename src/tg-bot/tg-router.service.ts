@@ -7,6 +7,7 @@ import { ClaudeCliService, ClaudeCliProgressEvent } from '../common/services/cla
 import { CHAT_MODEL } from '../common/chat-model';
 import { AgentsService } from '../agents/agents.service';
 import { TgGrammyClient } from './tg-grammy.client';
+import { REMINDER_PREFIX } from './tg-calendar-text';
 import { TgConfigService, TgBotConfigRow } from './tg-config.service';
 import { isPrivateConfig } from './tg-chat-kind';
 import { helpCliMcp, LINKEON_HELP_CLI_TOOL_NAME, productsCliMcp, REPORT_PROBLEM_CLI_TOOL_NAME } from '../products/products-cli-tool';
@@ -649,6 +650,30 @@ ${recent}
     const { text, cut } = cutTail(lines.join('\n\n'));
     const note = skipped ? '(пропущено более ранних реплик)' : cut ? '…' : null;
     return { text: note ? `${note}\n${text}` : text, lastId };
+  }
+
+  /** Напоминание ушло в личку. Роль system — ни ответ бота (граница хвоста, сторож молчания), ни реплика человека. */
+  async persistReminder(cfg: TgBotConfigRow, text: string): Promise<void> {
+    await this.pg.query(
+      `INSERT INTO tg_bot_messages (config_id, tg_chat_id, role, content, content_type, tokens_charged)
+       VALUES ($1, $2, 'system', $3, 'text', 0)`,
+      [cfg.id, Number(cfg.tg_chat_id), `${REMINDER_PREFIX}${text}`],
+    );
+  }
+
+  /** Напоминания, которых ход ещё не видел: граница — как у pendingTail. Последние пять, по порядку. */
+  async remindersSince(cfg: TgBotConfigRow, afterId?: string | null): Promise<Array<{ text: string; at: Date }>> {
+    const mark = this.tailMark(afterId, cfg, 'afterId');
+    const r = await this.pg.query(
+      `SELECT content, created_at FROM tg_bot_messages
+        WHERE config_id = $1 AND ${thisChat(3)} AND role = 'system' AND content LIKE '${REMINDER_PREFIX}%'
+          AND CASE WHEN $2::bigint IS NOT NULL THEN id > $2::bigint
+                   ELSE created_at > COALESCE(
+                     (SELECT max(created_at) FROM tg_bot_messages WHERE config_id = $1 AND role = 'assistant'), '-infinity'::timestamptz) END
+        ORDER BY id DESC LIMIT 5`,
+      [cfg.id, mark ?? null, cfg.tg_chat_id],
+    );
+    return r.rows.reverse().map((x: any) => ({ text: String(x.content).slice(REMINDER_PREFIX.length), at: x.created_at }));
   }
 
   /**

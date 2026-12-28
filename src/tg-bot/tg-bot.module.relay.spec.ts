@@ -56,12 +56,38 @@ describe('модуль бота: ход через релей подключён
     const relayTurn = find(container, TgBotService).relayTurn;
     expect(relayTurn).toBeInstanceOf(TgRelayTurnService);
     expect(relayTurn.settings).toBeInstanceOf(TgRelaySettings);
+    expect(relayTurn.timezones).toBeInstanceOf(require('../common/services/timezone.service').TimezoneService);
   });
 
   it('ход идёт через тот же ChatService, что у ChatModule (общий учёт ходов с вебом)', () => {
     const chat = findIn(container, ChatModule, ChatService);
     expect(chat).toBeInstanceOf(ChatService);
     expect(find(container, TgBotService).relayTurn.chat).toBe(chat);
+  });
+
+  // Оба места — @Optional: без сторожа карточки молча не приходили бы, а инструмент молча отказывал.
+  it('карточки календаря: сервис у бота, переключатель — у точки инструментов Linkeon', () => {
+    const { TgCalendarCardsService } = require('./tg-calendar-cards.service');
+    const { McpController } = require('../mcp/mcp.controller');
+    const { CalendarService } = require('../calendar/calendar.service');
+    const cards = find(container, TgBotService).calendarCards;
+    expect(cards).toBeInstanceOf(TgCalendarCardsService);
+    expect(cards.calendar).toBeInstanceOf(CalendarService);
+    expect(find(container, McpController).settings).toBeInstanceOf(TgRelaySettings);
+  });
+
+  it('напоминания: отправщик собран и подключён к боту', () => {
+    const { ReminderDispatchService } = require('./reminder-dispatch.service');
+    const { ReminderTargetService } = require('../calendar/reminder-target.service');
+    const { PushService } = require('../push/push.service');
+    const d = find(container, TgBotService).reminderDispatch;
+    expect(d).toBeInstanceOf(ReminderDispatchService);
+    expect(d).toBe(find(container, ReminderDispatchService));
+    expect(d.target).toBeInstanceOf(ReminderTargetService);
+    expect(d.push).toBeInstanceOf(PushService);
+    expect(d.relayTurn).toBe(find(container, TgBotService).relayTurn);
+    // Расписание: без него сервис собран, но напоминаний не шлёт никто.
+    expect(Reflect.getMetadata('SCHEDULE_CRON_OPTIONS', ReminderDispatchService.prototype.tick)).toMatchObject({ cronTime: expect.any(String) });
   });
 
   it('без ChatModule в imports бота граф ломается — проверка не резиновая', async () => {

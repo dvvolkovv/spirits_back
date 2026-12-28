@@ -37,6 +37,8 @@ class FakeCalendarDb {
   tripCalendars: Array<Record<string, any>> = [];
   linkeonTasks: Array<Record<string, any>> = [];
   dayFraming: Array<Record<string, any>> = [];
+  reminders: Array<Record<string, any>> = [];
+  linkeonEvents: Array<Record<string, any>> = [];
   /** Канарейка: календарный адаптер не имеет права трогать интеграционные таблицы. */
   integrationFlags: Array<Record<string, any>> = [{ id: 'flag-1', kind: 'zoom' }];
   readonly queries: Array<{ sql: string; params: any[] }> = [];
@@ -72,6 +74,16 @@ class FakeCalendarDb {
         && this.dayFraming.some((row) => row.user_id === params[0]);
       return { rows: found ? [{ '?column?': 1 }] : [], rowCount: found ? 1 : 0 };
     }
+    if (s.startsWith('SELECT 1 FROM reminders r WHERE r.user_id=$1')) {
+      const found = this.isCurrentDeletion(params[0], params[1])
+        && this.reminders.some((row) => row.user_id === params[0]);
+      return { rows: found ? [{ '?column?': 1 }] : [], rowCount: found ? 1 : 0 };
+    }
+    if (s.startsWith('SELECT 1 FROM linkeon_events e WHERE e.user_id=$1')) {
+      const found = this.isCurrentDeletion(params[0], params[1])
+        && this.linkeonEvents.some((row) => row.user_id === params[0]);
+      return { rows: found ? [{ '?column?': 1 }] : [], rowCount: found ? 1 : 0 };
+    }
     if (s.startsWith('DELETE FROM calendar_proposals p')) {
       return this.deleteOwned('proposals', params);
     }
@@ -87,11 +99,17 @@ class FakeCalendarDb {
     if (s.startsWith('DELETE FROM day_framing d')) {
       return this.deleteOwned('dayFraming', params);
     }
+    if (s.startsWith('DELETE FROM reminders r')) {
+      return this.deleteOwned('reminders', params);
+    }
+    if (s.startsWith('DELETE FROM linkeon_events e')) {
+      return this.deleteOwned('linkeonEvents', params);
+    }
     throw new Error(`unexpected query: ${s}`);
   }
 
   private deleteOwned(
-    field: 'proposals' | 'tripCalendars' | 'connections' | 'linkeonTasks' | 'dayFraming',
+    field: 'proposals' | 'tripCalendars' | 'connections' | 'linkeonTasks' | 'dayFraming' | 'reminders' | 'linkeonEvents',
     params: any[],
   ) {
     const [userId, deletionId] = params;
@@ -172,6 +190,8 @@ function seed(db: FakeCalendarDb) {
     enabled: true,
   });
   db.linkeonTasks.push({ uid: 'lt-1', user_id: account.userId, title: 'Дело' });
+  db.reminders.push({ id: 'rm-1', user_id: account.userId });
+  db.linkeonEvents.push({ uid: 'le-1', user_id: account.userId });
   db.dayFraming.push({
     user_id: account.userId,
     day: '2026-11-01',
@@ -331,6 +351,19 @@ describe('calendar deletion discovery', () => {
     expect(plan.jobs.map((item) => item.resourceType)).toEqual(['calendar.purge']);
   });
 
+  it.each(['reminders', 'linkeonEvents'] as const)(
+    'только %s — discovery создаёт calendar.purge',
+    async (field) => {
+      const db = new FakeCalendarDb();
+      db.users.set(account.userId, { state: 'deleted', deletionId });
+      db[field].push({ id: 'x-1', user_id: account.userId });
+
+      const plan = await discoverCalendarDeletion({ db: db as any, account, origin: 'explicit' });
+
+      expect(plan.jobs.map((item) => item.resourceType)).toEqual(['calendar.purge']);
+    },
+  );
+
   it('connections + дела: stop и ОДИН calendar.purge без дубля', async () => {
     const db = new FakeCalendarDb();
     db.users.set(account.userId, { state: 'deleted', deletionId });
@@ -406,6 +439,8 @@ describe('CalendarAccountDeletionAdapter', () => {
     db.tripCalendars.push({ user_id: 'u-other', kind: 'outlook', url: 'https://keep.example' });
     db.linkeonTasks.push({ uid: 'lt-other', user_id: 'u-other', title: 'Чужое дело' });
     db.dayFraming.push({ user_id: 'u-other', day: '2026-11-01', kind: 'morning', text: 'чужой фрейм' });
+    db.reminders.push({ id: 'rm-other', user_id: 'u-other' });
+    db.linkeonEvents.push({ uid: 'le-other', user_id: 'u-other' });
     const { adapter } = makeAdapter(db);
     const ctx = execution(db);
 
@@ -418,6 +453,8 @@ describe('CalendarAccountDeletionAdapter', () => {
     expect(db.tripCalendars).toHaveLength(1);
     expect(db.linkeonTasks.map((row) => row.uid)).toEqual(['lt-other']);
     expect(db.dayFraming.map((row) => row.user_id)).toEqual(['u-other']);
+    expect(db.reminders.map((row) => row.id)).toEqual(['rm-other']);
+    expect(db.linkeonEvents.map((row) => row.uid)).toEqual(['le-other']);
   });
 
   it('после reactivation старый deletionId ничего не удаляет', async () => {
@@ -433,6 +470,8 @@ describe('CalendarAccountDeletionAdapter', () => {
     expect(db.tripCalendars).toHaveLength(1);
     expect(db.linkeonTasks).toHaveLength(1);
     expect(db.dayFraming).toHaveLength(1);
+    expect(db.reminders).toHaveLength(1);
+    expect(db.linkeonEvents).toHaveLength(1);
   });
 
   it('normalized destructive SQL сам содержит owner/state/deletion predicates', async () => {
@@ -445,7 +484,7 @@ describe('CalendarAccountDeletionAdapter', () => {
     const deletes = db.queries
       .map(({ sql }) => sql.replace(/\s+/g, ' ').trim())
       .filter((sql) => sql.startsWith('DELETE FROM'));
-    expect(deletes).toHaveLength(5);
+    expect(deletes).toHaveLength(7);
     for (const sql of deletes) {
       expect(sql).toContain('user_id=$1');
       expect(sql).toContain('u.internal_id=$1');

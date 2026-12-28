@@ -109,6 +109,16 @@ describe('computeCopilotState — модель «твой сегодня»', () 
     expect(new Date(evTrig.at).getTime()).toBe(new Date('2026-08-01T10:50:00+05:00').getTime()); // лид-тайм 10 мин
   });
 
+  it('вхождения одной серии (uid общий) — разные напоминания', () => {
+    const s = computeCopilotState({
+      now, tasks: [],
+      events: [ev('2026-08-01T11:00:00+05:00', 'Синк'), ev('2026-08-02T11:00:00+05:00', 'Синк')].map((e) => ({ ...e, uid: 's' })),
+    });
+    const ids = s.timeTriggers.map((t) => t.id);
+    expect(ids).toHaveLength(2);
+    expect(new Set(ids).size).toBe(2);
+  });
+
   it('пояс человека: «сегодня + завтра» и время строк — в нём', () => {
     // 20:30Z — в Москве ещё 20-е (23:30), в Екатеринбурге уже 21-е (01:30).
     const now = new Date('2026-07-20T20:30:00Z');

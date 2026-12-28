@@ -13,10 +13,19 @@ import { LINKEON_HELP_CLI_TOOL_NAME } from '../products/products-cli-tool';
  * Пер-ходовая заметка лички. В теле хода, а не в systemPrompt: у лички он
  * общий с веб-чатом (buildUploadHandoff), и менять его нельзя — сессия одна.
  */
-export const TELEGRAM_PRIVATE_NOTE =
+export const telegramPrivateNote = (calendar: boolean): string =>
   '[Канал: Telegram, личка с ботом. Это тот же разговор, что и в веб-чате Linkeon. Ответ уйдёт в Telegram ' +
   'простым текстом — без markdown-разметки, таблиц и заголовков; созданные файлы и картинки приложатся к ответу ' +
-  'сами, ссылки на них не пиши. Календарь и регулярные сообщения здесь пока недоступны — их можно сделать в веб-чате.]';
+  'сами, ссылки на них не пиши. ' +
+  (calendar
+    ? 'События и дела предлагай инструментом propose_calendar_event: карточка с кнопками придёт сюда отдельным ' +
+      'сообщением, напоминание о деле — тоже сюда. Регулярные сообщения от ассистента пока настраиваются только в веб-чате.]'
+    : 'Календарь и регулярные сообщения здесь пока недоступны — их можно сделать в веб-чате.]');
+
+/** Группа, ход владельца, календарь включён: расписание в группе не показываем. */
+export const TELEGRAM_GROUP_CALENDAR_NOTE =
+  '[События и дела владельца в этом ходе доступны: предлагай их инструментом propose_calendar_event. Карточка с ' +
+  'кнопками уйдёт ему в личку с ботом — здесь скажи только, что прислал её туда, без подробностей.]';
 
 /**
  * Ход без личных инструментов (пишет не владелец или в чате есть посторонние —
@@ -87,10 +96,11 @@ export function buildGroupSystemPrompt(p: { persona: string; lang: string; custo
  * personal — у хода личные инструменты владельца; без них — TELEGRAM_GUEST_NOTE
  * в служебном блоке. filesNote — строка о не приложенных файлах (skippedFilesNote).
  * missed — что прошло мимо этой сессии (TgRouterService.relayMissed).
+ * localTime — время глазами владельца, calendar — ему доступны карточки событий.
  */
 export function buildGroupTurnMessage(p: {
   ownerFirstName: string; nowIso: string; profile: string; tail: string; personal: boolean; filesNote?: string;
-  missed?: string;
+  missed?: string; localTime?: string; calendar?: boolean;
 }): string {
   const parts = [`Владелец бота, который платит за твою работу: ${p.ownerFirstName}. Текущая дата и время: ${p.nowIso}.`];
   if (p.profile) {
@@ -101,6 +111,8 @@ export function buildGroupTurnMessage(p: {
   }
   // До строки «Новые сообщения в группе»: после неё — только реплики людей.
   if (!p.personal) parts.push(TELEGRAM_GUEST_NOTE);
+  if (p.localTime) parts.push(p.localTime);
+  if (p.calendar) parts.push(TELEGRAM_GROUP_CALENDAR_NOTE);
   if (p.filesNote) parts.push(p.filesNote);
   if (p.missed) {
     // Объяснение — здесь, а не только в системном промпте: у начатых сессий он

@@ -1,4 +1,4 @@
-import { DEFAULT_TZ, instantToLocal, isValidTz, localDay, localToInstant, offsetIso, vtimezone, wallClock } from './timezone';
+import { DEFAULT_TZ, instantToLocal, isValidTz, localDay, localToInstant, offsetIso, userTimeBlock, vtimezone, wallClock } from './timezone';
 
 describe('пояс человека', () => {
   it('по умолчанию — Екатеринбург, как было прибито', () => {
@@ -56,4 +56,11 @@ describe('пояс человека', () => {
     expect(berlin).toContain('BEGIN:DAYLIGHT\r\nDTSTART:20260329T020000\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200');
     expect(berlin).toContain('BEGIN:STANDARD\r\nDTSTART:20261025T030000\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100');
   });
+});
+
+it('userTimeBlock: местное время, пояс и от чего считать «завтра»', () => {
+  const b = userTimeBlock('Europe/Moscow', new Date('2027-01-14T06:05:00Z'));
+  expect(b).toContain('Сейчас у пользователя: четверг, 14 января 2027');
+  expect(b).toContain('09:05 (часовой пояс Europe/Moscow)');
+  expect(b).toMatch(/«завтра»/);
 });

@@ -17,6 +17,10 @@ export interface ProposalResult {
   created?: number;
   failed?: number;
   error?: string;
+  /** Встреча записана у нас: календарь не подключён. */
+  storedIn?: 'linkeon';
+  /** true — напомним сами; false — записали, а напоминание не завелось; нет поля — не о чем. */
+  reminder?: boolean;
   /** already_accepted: что записано на самом деле — правки опоздавшего не применены. */
   event?: ProposedEvent;
   kind?: 'event' | 'task';
@@ -24,7 +28,7 @@ export interface ProposalResult {
 
 type Calendar = Pick<
   CalendarService,
-  'setProposalStatus' | 'getProposal' | 'revertProposalToPending' | 'createEvent' | 'createTaskFromProposal'
+  'setProposalStatus' | 'getProposal' | 'revertProposalToPending' | 'createEvent' | 'createTaskFromProposal' | 'remindAbout'
 >;
 
 /** Две недели: конференция или поездка длиннее суток — тоже событие. */
@@ -63,14 +67,20 @@ export async function acceptProposal(
   try {
     const p = await calendar.getProposal(userId, id);
     if (p?.kind === 'task') {
-      if (await calendar.createTaskFromProposal(userId, p.event)) {
-        return { outcome: 'accepted', created: p.event.dates?.length || 1, failed: 0 };
+      const stored = await calendar.createTaskFromProposal(userId, p.event, id);
+      if (stored) {
+        return { outcome: 'accepted', created: p.event.dates?.length || 1, failed: 0, reminder: await calendar.remindAbout(userId, id, stored) };
       }
     } else if (p && !p.event.datetime && !p.event.dates?.length) {
       error = 'Укажите дату и время события';
     } else if (p) {
-      const r = await calendar.createEvent(userId, p.event);
-      if (r.ok) return { outcome: 'accepted', created: r.created ?? 1, failed: r.failed ?? 0 };
+      const r = await calendar.createEvent(userId, p.event, id);
+      if (r.ok) {
+        return {
+          outcome: 'accepted', created: r.created ?? 1, failed: r.failed ?? 0,
+          ...(r.stored ? { storedIn: 'linkeon' as const, reminder: await calendar.remindAbout(userId, id, r.stored) } : {}),
+        };
+      }
       error = r.error || error;
     }
   } catch {

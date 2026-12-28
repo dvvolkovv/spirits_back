@@ -1,4 +1,6 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
+import { TimezoneService } from '../common/services/timezone.service';
+import { instantToLocal, userTimeBlock } from '../common/timezone';
 import { PgService } from '../common/services/pg.service';
 import { UserLlmProviderService } from '../common/services/user-llm-provider.service';
 import { ChannelTurnResult, ChatService } from '../chat/chat.service';
@@ -12,7 +14,7 @@ import { TgRelayMode, TgRelaySettings, relayRouteFor } from './tg-relay-settings
 import { isPrivateConfig } from './tg-chat-kind';
 import { readRelayFiles, skippedFilesNote } from './tg-relay-files';
 import {
-  TELEGRAM_GUEST_NOTE, TELEGRAM_PRIVATE_NOTE, buildGroupSystemPrompt, buildGroupTurnMessage, groupRelaySessionKey,
+  TELEGRAM_GUEST_NOTE, buildGroupSystemPrompt, buildGroupTurnMessage, groupRelaySessionKey, telegramPrivateNote,
 } from './tg-relay-prompt';
 
 /** Сколько личка ждёт конца хода в вебе, прежде чем сказать «напишите позже». */
@@ -98,6 +100,7 @@ export class TgRelayTurnService {
     // Модель ответов владельца — как у роутера: последним и @Optional, спеки
     // собирают сервис позиционно. Без него — Claude.
     @Optional() private readonly llmProvider?: UserLlmProviderService,
+    @Optional() private readonly timezones?: TimezoneService,
   ) {}
 
   /**
@@ -160,18 +163,20 @@ export class TgRelayTurnService {
   /**
    * Ответ лички — в ленту веба: тот же разговор (раздел 1а). Файлы — строками
    * «Скачать», видео — метками [VIDEO_JOB:<id>] в конце, по одной на строку,
-   * как их пишет поток веба (chat.service): по ним фронт рисует плеер. Ни
-   * текста, ни файлов, ни видео (ход из одних инструментов) — ничего: пустая
+   * как их пишет поток веба (chat.service): по ним фронт рисует плеер. Так же
+   * предложения календаря: в вебе та же карточка, подтвердить можно в любом
+   * месте. Ничего этого нет (ход из одних инструментов) — ничего: пустая
    * строка ai в ленте — не ответ, а воронка посчитала бы её ответом
    * (monitoring/product/funnel.service.ts).
    */
   async recordConversationReply(
     cfg: TgBotConfigRow, assistantId: string, text: string, files: Array<{ name: string; url: string }>, tokens: number,
-    videoJobIds: string[],
+    videoJobIds: string[], proposalIds: string[] = [],
   ): Promise<void> {
     const lines = files.map((f) => `[Скачать ${f.name}](${f.url})`);
     const videos = videoJobIds.map((id) => `[VIDEO_JOB:${id}]`);
-    const content = [text.trim(), lines.join('\n'), videos.join('\n')].filter(Boolean).join('\n\n');
+    const proposals = proposalIds.map((id) => `[CALENDAR_PROPOSAL:${id}]`);
+    const content = [text.trim(), lines.join('\n'), videos.join('\n'), proposals.join('\n')].filter(Boolean).join('\n\n');
     if (!content) return;
     await this.chat.saveChannelRow(cfg.owner_user_id, assistantId, 'ai', content, 'telegram', tokens);
   }
@@ -243,6 +248,8 @@ export class TgRelayTurnService {
     await this.migrateLegacyPrivate(i.cfg, assistantId);
     const brief = await this.legacyBrief(i.cfg);
     const tail = await this.router.pendingTail(i.cfg, { names: false, afterId: mark });
+    const own = i.personal ? await this.ownerContext(owner) : { tz: null, calendar: false };
+    const reminded = i.personal ? await this.remindedNote(i.cfg, mark, own.tz) : '';
     // Модель — запрос в базу, поэтому до последней проверки согласия ниже.
     const route = await resolveAnswerProvider(false, owner, this.llmProvider);
     const talerid = i.personal ? await this.chat.taleridAgentFields(owner) : null;
@@ -255,7 +262,8 @@ export class TgRelayTurnService {
     handoff = await this.chat.finalizeUploadHandoffForDispatch(owner, handoff);
     const linkeon = linkeonRelayFields(owner, handoff.sessionId, this.linkeonOpts(i));
     const message = [
-      brief, handoff.uploadContext, TELEGRAM_PRIVATE_NOTE, i.personal ? '' : TELEGRAM_GUEST_NOTE, skippedFilesNote(skipped), tail.text,
+      brief, handoff.uploadContext, own.tz ? userTimeBlock(own.tz) : '', telegramPrivateNote(own.calendar),
+      i.personal ? '' : TELEGRAM_GUEST_NOTE, skippedFilesNote(skipped), reminded, tail.text,
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -310,6 +318,7 @@ export class TgRelayTurnService {
     const { files, skipped, sentMarks } = await readRelayFiles(i.attachments, i.workspace, wsSent);
     // Taler ID — ходу с личным (спека, раздел 3): владелец один в группе тоже.
     const talerid = i.personal ? await this.chat.taleridAgentFields(owner) : null;
+    const own = i.personal ? await this.ownerContext(owner) : { tz: null, calendar: false };
     // Группа не ждёт веб-хода — токены выпускаются сразу. provider не передаём:
     // проверки согласия здесь нет, runChannelTurn выберет модель сам.
     const r = await this.chat.runChannelTurn({
@@ -320,6 +329,7 @@ export class TgRelayTurnService {
       message: buildGroupTurnMessage({
         ownerFirstName: i.ownerFirstName, nowIso: new Date().toISOString(), profile, tail: tail.text, personal: i.personal,
         filesNote: skippedFilesNote(skipped), missed: missed?.text,
+        localTime: own.tz ? userTimeBlock(own.tz) : '', calendar: own.calendar,
       }),
       files,
       products: this.productsFields(i, lang, !!i.cfg.custom_agent_id),
@@ -336,6 +346,34 @@ export class TgRelayTurnService {
       await this.recordWorkspaceSent(i.cfg, relaySid, sentMarks);
     }
     return this.output(r, null);
+  }
+
+  /** Для хода владельца: его пояс (null — не знаем, чужое время хуже никакого) и включён ли календарь в Telegram. */
+  private async ownerContext(owner: string): Promise<{ tz: string | null; calendar: boolean }> {
+    const [zone, mode] = await Promise.all([this.timezones?.forUser(owner), this.settings.calendarMode()]);
+    return { tz: zone?.known ? zone.tz : null, calendar: mode === 'on' };
+  }
+
+  /**
+   * Напоминания, пришедшие с прошлого хода: сессия релея их не видела, и на «сделал» ассистент
+   * не понял бы, о чём речь. Название — текст человека, поэтому без скобок и переводов строк.
+   */
+  private async remindedNote(cfg: TgBotConfigRow, mark: string | null, tz: string | null): Promise<string> {
+    try {
+      return (await this.router.remindersSince(cfg, mark)).map(({ text, at }) => {
+        const [, mo, d, time] = tz ? /^\d{4}-(\d\d)-(\d\d)T(\d\d:\d\d)/.exec(instantToLocal(at, tz))! : [];
+        return `[Бот прислал напоминание${time ? ` ${d}.${mo} в ${time}` : ''}: ${text.replace(/[\[\]\s]+/g, ' ').trim()}]`;
+      }).join('\n');
+    } catch (e: any) {
+      this.logger.warn(`напоминания не прочитаны (config ${cfg.id}), ход без них: ${e?.message}`);
+      return '';
+    }
+  }
+
+  /** Напоминание ушло в личку: в историю бота (её увидит следующий ход) и в ленту веба — разговор один. */
+  async recordReminder(cfg: TgBotConfigRow, text: string): Promise<void> {
+    await this.router.persistReminder(cfg, text);
+    await this.chat.saveChannelRow(cfg.owner_user_id, await this.router.privateAssistantId(cfg), 'ai', text, 'telegram');
   }
 
   private output(r: ChannelTurnResult, conversation: { assistantId: string } | null): TgRelayTurnOutput {
