@@ -1,5 +1,6 @@
 import * as ical from 'node-ical';
 import { randomUUID } from 'crypto';
+import { stableUuid } from './stable-id';
 import { CalendarConnector, CalendarCreds, CalEvent, EVENT_REMINDER_MIN, ProposedEvent, ProposedTask, Task } from './calendar.types';
 import { detectMeetingUrl, pickMeetingUrl, normDetail } from './meeting-url';
 import { DEFAULT_TZ, instantToLocal, isValidTz, localToInstant, vtimezone } from '../common/timezone';
@@ -316,8 +317,10 @@ export class YandexCalDavConnector implements CalendarConnector {
    *  - `event.dates` set (no recurrence) → one independent VEVENT + PUT per date. Partial success
    *    is allowed and expected — a single bad PUT must not abort the remaining dates.
    *  - neither → today's plain single-occurrence behaviour (one VEVENT, one PUT).
+   * `uid` — имя ресурса из предложения: ответ потерялся, человек нажал «Повторить» — PUT ложится
+   * в тот же ресурс, а не создаёт вторую встречу.
    */
-  async createEvent(creds: CalendarCreds, event: ProposedEvent): Promise<{ created: number; failed: number; uids: string[]; error?: string }> {
+  async createEvent(creds: CalendarCreds, event: ProposedEvent, uid: string = randomUUID()): Promise<{ created: number; failed: number; uids: string[]; error?: string }> {
     const collectionUrl = await this.resolveCollection(creds);
     if (!collectionUrl) throw new Error('CalDAV collection not found');
     const base = collectionUrl.endsWith('/') ? collectionUrl : `${collectionUrl}/`;
@@ -330,16 +333,15 @@ export class YandexCalDavConnector implements CalendarConnector {
       // Cap defensively: the chat tool validates dates ≤ 100, but the REST write endpoint takes
       // the body raw — never fire an unbounded run of sequential CalDAV PUTs.
       for (const d of event.dates.slice(0, 100)) {
-        const uid = randomUUID();
+        const one = stableUuid(uid, d);
         const single: ProposedEvent = { ...event, datetime: d, recurrence: undefined, dates: undefined };
-        const r = await this.putVEvent(creds, base, single, uid);
-        if (r.ok) { created++; uids.push(uid); } else { failed++; error = r.error; }
+        const r = await this.putVEvent(creds, base, single, one);
+        if (r.ok) { created++; uids.push(one); } else { failed++; error = r.error; }
       }
       return { created, failed, uids, error };
     }
 
     // Single VEVENT covers both the recurrence case (RRULE inside) and the plain single-occurrence case.
-    const uid = randomUUID();
     const r = await this.putVEvent(creds, base, event, uid);
     return r.ok ? { created: 1, failed: 0, uids: [uid] } : { created: 0, failed: 1, uids: [], error: r.error };
   }

@@ -51,17 +51,24 @@ export class LinkeonTasksService {
     );
   }
 
-  /** Создать дело/рутину. Для рутины `due` = якорь (дата+время первого вхождения). */
+  /**
+   * Создать дело/рутину. Для рутины `due` = якорь (дата+время первого вхождения). `uid` из
+   * предложения: повтор после сбоя поправит то же дело, а не заведёт второе.
+   */
   async create(
     userId: string,
     t: { title: string; due?: string; deadline?: string; note?: string; recurrence?: Recurrence },
+    uid: string = randomUUID(),
   ): Promise<{ uid: string }> {
-    const uid = randomUUID();
-    await this.pg.query(
+    const r = await this.pg.query(
       `INSERT INTO linkeon_tasks (uid, user_id, title, due, deadline, note, recurrence)
-       VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+       VALUES ($1,$2,$3,$4,$5,$6,$7)
+       ON CONFLICT (uid) DO UPDATE SET title=EXCLUDED.title, due=EXCLUDED.due, deadline=EXCLUDED.deadline,
+              note=EXCLUDED.note, recurrence=EXCLUDED.recurrence, updated_at=now()
+        WHERE linkeon_tasks.user_id = EXCLUDED.user_id`,
       [uid, userId, t.title, t.due ?? null, t.deadline ?? null, t.note ?? null, t.recurrence ? JSON.stringify(t.recurrence) : null],
     );
+    if (r?.rowCount === 0) throw new Error('дело с таким uid принадлежит другому');
     return { uid };
   }
 

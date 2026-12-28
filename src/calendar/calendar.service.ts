@@ -4,7 +4,7 @@ import { createHash } from 'crypto';
 import { PgService } from '../common/services/pg.service';
 import { ClaudeCliService } from '../common/services/claude-cli.service';
 import { YandexCalDavConnector } from './caldav';
-import { CalEvent, CalendarCreds, ProposedEvent, ProposedTask, Task } from './calendar.types';
+import { CalEvent, CalendarCreds, ProposedEvent, ProposedTask, StoredRecord, Task } from './calendar.types';
 import { fetchCalendarEvents, ICS_FETCH_POLICY, ICS_MAX_BYTES } from '../trip/calendar'; // read-only ICS sources (T6)
 import { assertPublicUrl, isUnsafeUrlError, safeGet } from '../common/net/safe-fetch';
 import { encryptSecret, decryptSecret } from './crypto';
@@ -14,6 +14,8 @@ import { DEFAULT_TZ, localToInstant, offsetIso, wallClock } from '../common/time
 import { TimezoneService } from '../common/services/timezone.service';
 import type { ProposalEdits } from './proposal-accept';
 import { LinkeonTasksService } from './linkeon-tasks.service';
+import { LinkeonEventsService } from './linkeon-events.service';
+import { stableUuid } from './stable-id';
 import { TalerIdStoreService } from '../talerid/talerid-store.service';
 import { TalerIdCalendarConnector } from '../talerid/talerid-calendar.connector';
 
@@ -42,8 +44,7 @@ const DEFAULT_TASK_TIME = '09:00';
 
 /** id предложения: одинаковый у одинаковых вызовов в одну десятисекундку (saveProposal). */
 function proposalId(userId: string, eventJson: string, kind: string): string {
-  const h = createHash('sha1').update(`${userId}|${kind}|${Math.floor(Date.now() / 10_000)}|${eventJson}`).digest('hex');
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
+  return stableUuid(userId, kind, String(Math.floor(Date.now() / 10_000)), eventJson);
 }
 
 /** Дни недели в порядке недели и их имена в дательном: «по понедельникам и четвергам». */
@@ -98,6 +99,7 @@ export class CalendarService {
     @Optional() private readonly claudeCli?: ClaudeCliService,
     // Последним и @Optional: спеки собирают сервис позиционно. Без него — DEFAULT_TZ.
     @Optional() private readonly timezones?: TimezoneService,
+    @Optional() private readonly linkeonEvents?: LinkeonEventsService,
   ) {}
 
   /** Пояс человека: в нём он называет время, в нём же записываем и показываем. */
@@ -513,6 +515,8 @@ export class CalendarService {
         out.push(...(await this.talerIdConnector.listEvents(userId, start, end)));
       }
     } catch (e: any) { this.logger.error(`talerid list failed: ${e.message}`); } // defensive — connector already degrades to [] on its own
+    try { out.push(...((await this.linkeonEvents?.list(userId, start, end)) ?? [])); }
+    catch (e: any) { this.logger.error(`linkeon events list failed: ${e.message}`); }
     return out.sort((a, b) => a.at.localeCompare(b.at));
   }
 
@@ -570,15 +574,21 @@ export class CalendarService {
    * needs an explicit choice when BOTH are connected, that preference would plug in right here.
    * Recurrence: Yandex keeps writing RRULE as before; TalerID has none, so its connector expands
    * the series into N single-event creates internally (see TalerIdCalendarConnector.createEvent).
+   *
+   * proposalId — запись по предложению: uid выводится из него, поэтому «Повторить» после сбоя не
+   * создаёт вторую встречу. Календарь не подключён — такую встречу хранит Linkeon (`stored`), и
+   * напоминает о ней он же; о встрече в подключённом календаре напомнит сам календарь.
    */
   async createEvent(
     userId: string,
     event: ProposedEvent,
-  ): Promise<{ ok: boolean; created?: number; failed?: number; uids?: string[]; error?: string }> {
+    proposalId?: string,
+  ): Promise<{ ok: boolean; created?: number; failed?: number; uids?: string[]; error?: string; stored?: StoredRecord[] }> {
+    const uid = proposalId ? stableUuid(proposalId, 'event') : undefined;
     if (!(await this.assertActive(userId))) return { ok: false, error: 'Календарь не подключён' };
     if (await this.talerIdConnected(userId)) {
       try {
-        const { created, failed, ids } = await this.talerIdConnector.createEvent(userId, event, await this.tz(userId));
+        const { created, failed, ids } = await this.talerIdConnector.createEvent(userId, event, await this.tz(userId), uid);
         if (created > 0) this.onWrite?.(userId); // optimistic: refresh co-pilot surface now
         // Mirror the Yandex shape: on total failure give the card UI something to show.
         return { ok: created > 0, created, failed, uids: ids, error: created > 0 ? undefined : 'Не удалось записать событие' };
@@ -589,9 +599,19 @@ export class CalendarService {
     }
 
     const creds = await this.creds(userId);
+    if (!creds && uid && this.linkeonEvents) {
+      try {
+        await this.linkeonEvents.create(userId, event, await this.tz(userId), uid);
+        this.onWrite?.(userId);
+        return { ok: true, created: event.dates?.length || 1, failed: 0, uids: [uid], stored: [{ source: 'linkeon_event', uid, event }] };
+      } catch (e: any) {
+        this.logger.error(`linkeon createEvent failed: ${e.message}`);
+        return { ok: false, error: 'Не удалось записать событие' };
+      }
+    }
     if (!creds) return { ok: false, error: 'Календарь не подключён' };
     try {
-      const { created, failed, uids, error } = await this.connector.createEvent(creds, event);
+      const { created, failed, uids, error } = await this.connector.createEvent(creds, event, uid);
       if (created > 0) this.onWrite?.(userId); // optimistic: refresh co-pilot surface now
       return { ok: created > 0, created, failed, uids, error };
     } catch (e: any) {
@@ -615,6 +635,11 @@ export class CalendarService {
       const r = await this.talerIdConnector.deleteEvent(userId, uid);
       if (r.ok) this.onWrite?.(userId);
       return r;
+    }
+    if (source === 'linkeon') {
+      if (!(await this.linkeonEvents?.remove(userId, uid))) return { ok: false, error: 'Событие не найдено' };
+      this.onWrite?.(userId);
+      return { ok: true };
     }
     if (source && source !== 'yandex') {
       // corp/ICS и прочие read-only источники — удалять нечем.
@@ -987,30 +1012,32 @@ export class CalendarService {
    * календарь-события. Рекуррентное дело = ОДНА строка-рутина (разворачивается при чтении в list()),
    * а не N событий — это и лечит баг «задача превратилась в кучу событий». `dates`-набор → по одному
    * делу на дату. `datetime` (локальное ISO без зоны) — срок/якорь первого вхождения; без него — без срока.
+   * Ответ — что записано (по нему заводится напоминание); null — не записано.
    */
   async createTaskFromProposal(
     userId: string,
-    event: { title: string; datetime?: string; recurrence?: Recurrence; dates?: string[]; note?: string },
-  ): Promise<boolean> {
+    event: StoredRecord['event'] & { note?: string },
+    proposalId?: string,
+  ): Promise<StoredRecord[] | null> {
     const title = String(event?.title || '').trim();
-    if (!title) return false;
+    if (!title) return null;
     const tz = await this.tz(userId);
-    const anchor = (dt?: string) => (dt ? offsetIso(dt, tz) : undefined);
+    const { datetime, recurrence, note } = event;
+    const items = event.dates?.length ? event.dates.slice(0, 100).map((d) => ({ key: d, datetime: d, recurrence: undefined })) : [{ key: '', datetime, recurrence }];
+    const stored: StoredRecord[] = [];
     try {
-      if (event.dates && event.dates.length) {
-        let ok = true;
-        for (const dt of event.dates.slice(0, 100)) {
-          ok = (await this.createTaskRouted(userId, { title, due: anchor(dt), note: event.note })) && ok;
-        }
-        if (!ok) return false;
-      } else if (!(await this.createTaskRouted(userId, { title, due: anchor(event.datetime), recurrence: event.recurrence, note: event.note }))) {
-        return false;
+      for (const it of items) {
+        const due = it.datetime ? offsetIso(it.datetime, tz) : undefined;
+        const uid = proposalId ? stableUuid(proposalId, 'task', it.key) : undefined;
+        const r = await this.createTaskRouted(userId, { title, due, recurrence: it.recurrence, note }, uid);
+        if (r) stored.push({ ...r, event: { title, datetime: it.datetime, recurrence: it.recurrence } });
       }
+      if (stored.length < items.length) return null;
       this.onWrite?.(userId); // optimistic co-pilot refresh
-      return true;
+      return stored;
     } catch (e: any) {
       this.logger.error(`createTaskFromProposal failed: ${e.message}`);
-      return false;
+      return null;
     }
   }
 
@@ -1053,16 +1080,16 @@ export class CalendarService {
   private async createTaskRouted(
     userId: string,
     t: { title: string; due?: string; deadline?: string; note?: string; recurrence?: Recurrence },
-  ): Promise<boolean> {
+    uid?: string,
+  ): Promise<Pick<StoredRecord, 'source' | 'uid'> | null> {
     if (await this.talerIdConnected(userId)) {
       const key = 'lk-' + createHash('sha1')
         .update(`${userId}|${t.title}|${t.due || ''}|${t.recurrence ? JSON.stringify(t.recurrence) : ''}`)
         .digest('hex').slice(0, 40);
       const r = await this.talerIdConnector.createTask(userId, { ...t, idempotencyKey: key });
-      return r.ok;
+      return r.ok ? { source: 'talerid_task', uid: r.uid } : null;
     }
-    await this.linkeonTasks.create(userId, t);
-    return true;
+    return { source: 'linkeon_task', uid: (await this.linkeonTasks.create(userId, t, uid)).uid };
   }
 
   async createTask(userId: string, task: ProposedTask): Promise<{ ok: boolean; uid?: string; error?: string }> {

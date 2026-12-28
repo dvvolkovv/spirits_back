@@ -63,13 +63,13 @@ export async function acceptProposal(
   try {
     const p = await calendar.getProposal(userId, id);
     if (p?.kind === 'task') {
-      if (await calendar.createTaskFromProposal(userId, p.event)) {
+      if (await calendar.createTaskFromProposal(userId, p.event, id)) {
         return { outcome: 'accepted', created: p.event.dates?.length || 1, failed: 0 };
       }
     } else if (p && !p.event.datetime && !p.event.dates?.length) {
       error = 'Укажите дату и время события';
     } else if (p) {
-      const r = await calendar.createEvent(userId, p.event);
+      const r = await calendar.createEvent(userId, p.event, id);
       if (r.ok) return { outcome: 'accepted', created: r.created ?? 1, failed: r.failed ?? 0 };
       error = r.error || error;
     }

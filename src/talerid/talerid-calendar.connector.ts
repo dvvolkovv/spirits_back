@@ -192,7 +192,7 @@ export class TalerIdCalendarConnector {
     }
   }
 
-  async createEvent(userId: string, event: ProposedEvent, tz: string = DEFAULT_TZ): Promise<{ created: number; failed: number; ids: string[] }> {
+  async createEvent(userId: string, event: ProposedEvent, tz: string = DEFAULT_TZ, key?: string): Promise<{ created: number; failed: number; ids: string[] }> {
     const occurrences = expandOccurrences({
       datetime: event.datetime,
       recurrence: event.recurrence,
@@ -213,6 +213,7 @@ export class TalerIdCalendarConnector {
         endAt: endOffsetIso(startAt, durationMin, tz),
       };
       if (event.note) args.description = event.note;
+      if (key) args.idempotency_key = `lk-${key}-${occ}`;
       // Просроченное напоминание Taler ID шлёт сразу, поэтому о прошедшем не просим, а о встрече
       // в ближайшие полчаса — за минуту до начала.
       const minutesLeft = (Date.parse(startAt) - Date.now()) / 60_000;

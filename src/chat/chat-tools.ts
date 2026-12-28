@@ -863,7 +863,8 @@ export class ChatToolsService {
         // (which carries datetime), OR a dates-only series (no top-level datetime). The old
         // `event.datetime` guard silently skipped conflict detection for dates-only series.
         const hasOccurrences = !!event.datetime || !!(event.dates && event.dates.length);
-        const conflicts = connected && kind === 'event' && hasOccurrences
+        // Календарь не подключён — пересечения всё равно бывают: свои встречи хранит Linkeon.
+        const conflicts = kind === 'event' && hasOccurrences
           ? (await this.calendar.findConflicts(userId, event as any)).map((c) => ({ title: c.title, at: c.at }))
           : [];
         const proposalId = await this.calendar.saveProposal(userId, event as any, connected, conflicts, kind);

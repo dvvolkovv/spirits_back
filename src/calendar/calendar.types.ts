@@ -24,6 +24,13 @@ export interface ProposedEvent {
   dates?: string[];
 }
 
+/** Что записано по предложению и о чём напоминаем сами; `event` — с датой именно этой записи. */
+export interface StoredRecord {
+  source: 'linkeon_task' | 'talerid_task' | 'linkeon_event';
+  uid?: string;
+  event: Pick<ProposedEvent, 'title' | 'recurrence' | 'dates'> & { datetime?: string };
+}
+
 export interface Task {
   uid: string;
   title: string;
@@ -60,7 +67,7 @@ export interface CalendarCreds {
 export interface CalendarConnector {
   test(creds: CalendarCreds): Promise<boolean>;
   listEvents(creds: CalendarCreds, start: Date, end: Date): Promise<CalEvent[]>;
-  createEvent(creds: CalendarCreds, event: ProposedEvent): Promise<{ created: number; failed: number; uids: string[]; error?: string }>;
+  createEvent(creds: CalendarCreds, event: ProposedEvent, uid?: string): Promise<{ created: number; failed: number; uids: string[]; error?: string }>;
   discoverCollection(creds: CalendarCreds): Promise<string | null>;
   discoverTaskCollection(creds: CalendarCreds): Promise<string | null>;
   createTask(creds: CalendarCreds, task: ProposedTask): Promise<{ uid: string }>;

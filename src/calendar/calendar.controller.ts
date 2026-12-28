@@ -37,7 +37,7 @@ export class CalendarController {
     @CurrentUser() user: any,
     @Body() body: { title: string; datetime?: string; recurrence?: any; dates?: string[]; note?: string },
   ) {
-    const ok = await this.calendar.createTaskFromProposal(String(user.userId), body);
+    const ok = !!(await this.calendar.createTaskFromProposal(String(user.userId), body));
     const created = ok ? (Array.isArray(body?.dates) && body.dates.length ? body.dates.length : 1) : 0;
     return { ok, created, failed: ok ? 0 : 1 };
   }
