@@ -57,6 +57,10 @@ maybe('предложение календаря против живого Postg
       const id = await svc.saveProposal('u5', { title: `Вода ${datetime}`, recurrence: daily } as any, true, [], 'task');
       await svc.setProposalStatus('u5', id, 'accepted', { datetime });
       expect((await svc.getProposal('u5', id))!.event).toMatchObject({ recurrence: daily, datetime });
+      // Запись упала, человек нажал «Повторить»: время в базе уже есть, повтор — всё ещё настоящий.
+      await svc.revertProposalToPending('u5', id);
+      await svc.setProposalStatus('u5', id, 'accepted', { datetime });
+      expect((await svc.getProposal('u5', id))!.event).toMatchObject({ recurrence: daily, datetime });
     }
     // Дату не трогали (серия) — набор на месте.
     const id = await svc.saveProposal('u5', { ...EVENT, dates: [...dates, '2026-07-21T15:00:00'] }, true, []);
