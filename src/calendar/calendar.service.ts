@@ -340,7 +340,7 @@ export class CalendarService {
     };
   }
 
-  async getStatus(userId: string): Promise<{ connected: boolean; provider?: string; username?: string; canReenable?: boolean; exchange?: { connected: boolean; username?: string } }> {
+  async getStatus(userId: string): Promise<{ connected: boolean; provider?: string; username?: string; canReenable?: boolean; exchange?: { connected: boolean; username?: string }; talerid?: { connected: boolean } }> {
     const active = await this.pg.query(
       `SELECT provider, username FROM calendar_connections WHERE user_id=$1 AND enabled=true AND provider='yandex' LIMIT 1`,
       [userId],
@@ -351,14 +351,16 @@ export class CalendarService {
       [userId],
     );
     const exchange = ex.rows[0]?.enabled ? { connected: true, username: ex.rows[0].username } : { connected: false };
-    if (active.rows[0]) return { connected: true, provider: active.rows[0].provider, username: active.rows[0].username, exchange };
+    // Taler ID — тоже календарь: события из карточек идут в него первым (createEvent).
+    const talerid = { connected: await this.talerIdConnected(userId) };
+    if (active.rows[0]) return { connected: true, provider: active.rows[0].provider, username: active.rows[0].username, exchange, talerid };
     // Отключено, но креды сохранены → предложим переподключить в один тап (без повторного ввода пароля).
     const stored = await this.pg.query(
       `SELECT provider, username FROM calendar_connections WHERE user_id=$1 AND secret_enc IS NOT NULL AND provider='yandex' LIMIT 1`,
       [userId],
     );
-    if (stored.rows[0]) return { connected: false, canReenable: true, provider: stored.rows[0].provider, username: stored.rows[0].username, exchange };
-    return { connected: false, exchange };
+    if (stored.rows[0]) return { connected: false, canReenable: true, provider: stored.rows[0].provider, username: stored.rows[0].username, exchange, talerid };
+    return { connected: false, exchange, talerid };
   }
 
   /** Переподключить сохранённое (отключённое) подключение: проверяем сохранённый пароль приложения

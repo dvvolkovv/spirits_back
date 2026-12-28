@@ -38,8 +38,9 @@ export const GUEST_LINKEON_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * В Telegram — этап 2: событию календаря нужны кнопки подтверждения, рутине —
- * доставка в Telegram-чат (сейчас только веб и push).
+ * В Telegram — этап 2. Событию календаря нужны кнопки подтверждения: открывает
+ * переключатель tg_bot_settings.tg_calendar_mode. Рутине — доставка в
+ * Telegram-чат (сейчас только веб и push), до неё закрыта всегда.
  */
 export const TELEGRAM_STAGE2_LINKEON_TOOLS: ReadonlySet<string> = new Set([
   'manage_routine',
@@ -51,9 +52,18 @@ export const GUEST_DENIAL =
 export const TELEGRAM_STAGE2_DENIAL =
   'В Telegram этот инструмент пока недоступен — он есть в веб-чате Linkeon (my.linkeon.io). Предложи человеку сделать это там.';
 
-/** Текст отказа для модели или null, если инструмент этому ходу можно. */
-export function linkeonToolDenial(name: string, claims: Pick<LinkeonToolClaims, 'channel' | 'scope'>): string | null {
+/**
+ * Текст отказа для модели или null, если инструмент этому ходу можно.
+ * telegramCalendar — карточки событий в Telegram включены.
+ */
+export function linkeonToolDenial(
+  name: string,
+  claims: Pick<LinkeonToolClaims, 'channel' | 'scope'>,
+  opts: { telegramCalendar?: boolean } = {},
+): string | null {
   if (claims.scope === 'guest' && !GUEST_LINKEON_TOOLS.has(name)) return GUEST_DENIAL;
-  if (claims.channel === 'telegram' && TELEGRAM_STAGE2_LINKEON_TOOLS.has(name)) return TELEGRAM_STAGE2_DENIAL;
+  if (claims.channel === 'telegram' && TELEGRAM_STAGE2_LINKEON_TOOLS.has(name)) {
+    return name === 'propose_calendar_event' && opts.telegramCalendar ? null : TELEGRAM_STAGE2_DENIAL;
+  }
   return null;
 }

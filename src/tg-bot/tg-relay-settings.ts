@@ -19,8 +19,14 @@ const MODE_CACHE_MS = 30_000;
 /** Сбой чтения кэшируется коротко: база ожила — режим вернётся за секунды. */
 const MODE_FAIL_CACHE_MS = 5_000;
 
+/** Карточки событий и напоминания в Telegram (спека 2026-12-28-tg-bot-calendar-reminders, раздел 7). */
+export type TgCalendarMode = 'off' | 'on';
+const TG_CALENDAR_MODES: readonly TgCalendarMode[] = ['off', 'on'];
+
+interface ModeCell { cached: { value: string; at: number; ttl: number } | null; lastGood: string | null }
+
 /**
- * tg_bot_settings: переключатель и разовые отметки. Откат — UPDATE без
+ * tg_bot_settings: переключатели и разовые отметки. Откат — UPDATE без
  * выката; кэш 30 секунд, чтобы не читать базу на каждое сообщение группы.
  * Сбой чтения режима — последнее удачно прочитанное значение (миг сбоя базы
  * не переключает путь хода туда-обратно), а если удачного не было — off:
@@ -29,39 +35,49 @@ const MODE_FAIL_CACHE_MS = 5_000;
 @Injectable()
 export class TgRelaySettings {
   private readonly logger = new Logger(TgRelaySettings.name);
-  private cached: { mode: TgRelayMode; at: number; ttl: number } | null = null;
-  private lastGood: TgRelayMode | null = null;
+  private readonly cells = new Map<string, ModeCell>();
   /** Незнакомые значения, о которых уже предупредили: одно предупреждение на значение. */
   private readonly warnedValues = new Set<string>();
 
   constructor(private readonly pg: PgService) {}
 
-  async mode(): Promise<TgRelayMode> {
-    const now = Date.now();
-    if (this.cached && now - this.cached.at < this.cached.ttl) return this.cached.mode;
-    let mode: TgRelayMode;
-    try {
-      const r = await this.pg.query(`SELECT value FROM tg_bot_settings WHERE key = 'relay_mode'`);
-      mode = r.rows.length ? this.parseMode(r.rows[0].value) : 'off';
-      this.lastGood = mode;
-      this.cached = { mode, at: now, ttl: MODE_CACHE_MS };
-    } catch (e: any) {
-      mode = this.lastGood ?? 'off';
-      this.logger.warn(`relay_mode не прочитан — ${this.lastGood ? `прежний ${mode}` : 'старый путь'}: ${e?.message}`);
-      this.cached = { mode, at: now, ttl: MODE_FAIL_CACHE_MS };
-    }
-    return mode;
+  mode(): Promise<TgRelayMode> {
+    return this.readMode('relay_mode', TG_RELAY_MODES);
   }
 
-  /** Незнакомое значение — off: опечатка в UPDATE не включает релей никому. */
-  private parseMode(v: unknown): TgRelayMode {
-    if (typeof v === 'string' && (TG_RELAY_MODES as readonly string[]).includes(v)) return v as TgRelayMode;
-    const shown = typeof v === 'string' ? v : JSON.stringify(v);
-    if (!this.warnedValues.has(shown)) {
-      this.warnedValues.add(shown);
-      this.logger.warn(`relay_mode: незнакомое значение ${shown} — off`);
+  calendarMode(): Promise<TgCalendarMode> {
+    return this.readMode('tg_calendar_mode', TG_CALENDAR_MODES);
+  }
+
+  private async readMode<T extends string>(key: string, allowed: readonly T[]): Promise<T> {
+    const off = allowed[0];
+    const now = Date.now();
+    const cell = this.cells.get(key) ?? { cached: null, lastGood: null };
+    this.cells.set(key, cell);
+    if (cell.cached && now - cell.cached.at < cell.cached.ttl) return cell.cached.value as T;
+    let value: T;
+    try {
+      const r = await this.pg.query(`SELECT value FROM tg_bot_settings WHERE key = $1`, [key]);
+      value = r.rows.length ? this.parseMode(key, r.rows[0].value, allowed) : off;
+      cell.lastGood = value;
+      cell.cached = { value, at: now, ttl: MODE_CACHE_MS };
+    } catch (e: any) {
+      value = (cell.lastGood as T | null) ?? off;
+      this.logger.warn(`${key} не прочитан — ${cell.lastGood ? `прежний ${value}` : off}: ${e?.message}`);
+      cell.cached = { value, at: now, ttl: MODE_FAIL_CACHE_MS };
     }
-    return 'off';
+    return value;
+  }
+
+  /** Незнакомое значение — off: опечатка в UPDATE ничего никому не включает. */
+  private parseMode<T extends string>(key: string, v: unknown, allowed: readonly T[]): T {
+    if (typeof v === 'string' && (allowed as readonly string[]).includes(v)) return v as T;
+    const shown = typeof v === 'string' ? v : JSON.stringify(v);
+    if (!this.warnedValues.has(`${key}:${shown}`)) {
+      this.warnedValues.add(`${key}:${shown}`);
+      this.logger.warn(`${key}: незнакомое значение ${shown} — ${allowed[0]}`);
+    }
+    return allowed[0];
   }
 
   async getJson<T = any>(key: string): Promise<T | null> {

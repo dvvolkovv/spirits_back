@@ -31,6 +31,7 @@ import { chatUploadIdFromUrl } from '../chat/chat-uploads/upload-image-source';
 import { CostGrowthService } from '../cost-growth/cost-growth.service';
 import { InsightsCallbackService, shouldRouteToInsights } from '../insights/insights-callback.service';
 import { TgProductActionsService, shouldRouteToProductActions } from './tg-product-actions.service';
+import { TgCalendarCardsService, shouldRouteToCalendarCards } from './tg-calendar-cards.service';
 import { RelaySessionBusyError } from '../chat/chat.service';
 import { TgRelayTurnOutput, TgRelayTurnService, TgWebBusyError } from './tg-relay-turn.service';
 import { RelayReplyParts, relayHistoryText, splitRelayReply } from './tg-relay-reply';
@@ -394,6 +395,9 @@ export class TgBotService implements OnModuleInit {
     // @Optional: спеки собирают сервис позиционно. Что Nest его подставляет,
     // сторожит tg-bot.module.relay.spec.ts; без него бот работает старым путём.
     @Optional() private readonly relayTurn?: TgRelayTurnService,
+    // Карточки событий календаря (спека 2026-12-28-tg-bot-calendar-reminders).
+    // Последним и @Optional — как выше; сторож там же, где у relayTurn.
+    @Optional() private readonly calendarCards?: TgCalendarCardsService,
   ) {}
 
   async onModuleInit() {
@@ -675,6 +679,13 @@ export class TgBotService implements OnModuleInit {
         // проверяет, что в проде сервис подключён и сюда не попадаем.
         await this.grammy.answerCallbackQuery(cb.id, {}).catch(() => undefined);
       }
+      return;
+    }
+
+    // Кнопки карточки события — так же до проверки привязки: владельца сверяет обработчик.
+    if (shouldRouteToCalendarCards(data)) {
+      if (this.calendarCards) await this.calendarCards.handleCallback(cb);
+      else await this.grammy.answerCallbackQuery(cb.id, {}).catch(() => undefined);
       return;
     }
 
@@ -1319,6 +1330,16 @@ export class TgBotService implements OnModuleInit {
         }
       }
 
+      // Предложения календаря бывают только у хода с личным через релей:
+      // инструмент закрыт остальным (linkeon-tool-access.ts). Повторный вызов
+      // безвреден — предложение отдаётся на отправку один раз.
+      const sendCalendarCards = async (chatId: number): Promise<void> => {
+        if (!viaRelay || !productsOwner || !this.calendarCards) return;
+        await this.calendarCards
+          .sendForTurn({ userId: productsOwner.linkeonId, turn: productsTurn, sourceChatId: chatId, lang: turnLang })
+          .catch((e: any) => this.logger.warn(`карточки календаря хода не отправлены (чат ${chatId}): ${e?.message}`));
+      };
+
       let reply: { text: string; costUsd: number };
       let relayReply: TgRelayTurnOutput | null = null;
       // Личка ждёт конца хода в вебе (до получаса) — «печатает…» всё это время
@@ -1396,6 +1417,7 @@ export class TgBotService implements OnModuleInit {
         // без этого вызова она осталась бы висеть в БД навсегда: следующий
         // ход того же пользователя заберёт её по своему turn, не по этому.
         await sendProductCards(msg.chat.id);
+        await sendCalendarCards(msg.chat.id);
         throw e;
       }
 
@@ -1411,10 +1433,12 @@ export class TgBotService implements OnModuleInit {
         // веб-реплики и не потеряется при сбое доставки. Токены — стоимость
         // хода без озвучки (её считают ниже). Видео хода — метками, по ним веб
         // рисует плеер. Пустое лента не пишет; её сбой ответ не отменяет.
+        const proposalIds = (await this.calendarCards?.idsForTurn(cfg.owner_user_id, productsTurn)
+          .catch((e: any) => { this.logger.warn(`предложения хода не найдены (config ${cfg.id}): ${e?.message}`); return []; })) ?? [];
         await this.relayTurn!
           .recordConversationReply(
             cfg, relayReply.conversation.assistantId, reply.text, relayReply.files,
-            this.billing.tokensForRelayTurn(relayReply.tokens, 0), relayReply.videoJobIds,
+            this.billing.tokensForRelayTurn(relayReply.tokens, 0), relayReply.videoJobIds, proposalIds,
           )
           .catch((e: any) => this.logger.warn(`ответ лички не записан в ленту веба (config ${cfg.id}): ${e?.message}`));
       }
@@ -1501,6 +1525,7 @@ export class TgBotService implements OnModuleInit {
         // хода уже оплачено и рендерится: в доставку, как у упавшего хода.
         // При успехе видео ставит deliverRelayExtras — после ответа, один раз.
         if (relayReply) await this.queueRelayVideos(cfg, msg, relayReply.videoJobIds, turnLang);
+        await sendCalendarCards(msg.chat.id);
         throw e;
       }
 
@@ -1532,6 +1557,7 @@ export class TgBotService implements OnModuleInit {
       }
 
       await sendProductCards(outMsg.chat.id);
+      await sendCalendarCards(outMsg.chat.id);
 
       const totalCostUsd = reply.costUsd + voiceTtsCostUsd;
       // Два курса, а не один на сумму: ход Claude — по курсу подписки, озвучка

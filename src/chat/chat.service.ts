@@ -3204,7 +3204,7 @@ ${LanguageService.buildDirective(userLanguage)}`;
       try {
         const startTimeIso = new Date(streamStartTime).toISOString();
         const propRes = await this.pg.query(
-          `SELECT id FROM calendar_proposals WHERE user_id = $1 AND created_at >= $2::timestamptz ORDER BY created_at ASC`,
+          `SELECT id FROM calendar_proposals WHERE user_id = $1 AND chat_turn_id IS NULL AND created_at >= $2::timestamptz ORDER BY created_at ASC`,
           [userId, startTimeIso],
         );
         if (propRes.rows.length > 0) {

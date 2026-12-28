@@ -6,6 +6,7 @@ import {
   Req,
   Res,
   Headers,
+  Optional,
   UnauthorizedException,
   Logger,
 } from '@nestjs/common';
@@ -19,6 +20,7 @@ import {
 import { CHAT_TOOLS, ChatToolsService } from '../chat/chat-tools';
 import { ChatService } from '../chat/chat.service';
 import { ProblemReportService, SUPPORT_NOTE } from '../problem-report/problem-report.service';
+import { TgRelaySettings } from '../tg-bot/tg-relay-settings';
 import { LinkeonToolClaims, verifyLinkeonToolToken } from './linkeon-tool.token';
 import { linkeonToolDenial } from './linkeon-tool-access';
 
@@ -49,7 +51,15 @@ export class McpController {
     // поводом для этой работы (Кира, 24.10.2026).
     private readonly problems: ProblemReportService,
     private readonly chat: ChatService,
+    // Последним и @Optional: спеки собирают контроллер позиционно. Без него календарь в
+    // Telegram закрыт; что Nest его подставляет, сторожит tg-bot.module.relay.spec.ts.
+    @Optional() private readonly settings?: TgRelaySettings,
   ) {}
+
+  /** Включены ли карточки событий в Telegram. Спрашиваем только ходу Telegram. */
+  private async denialOpts(claims: Pick<LinkeonToolClaims, 'channel'>): Promise<{ telegramCalendar: boolean }> {
+    return { telegramCalendar: claims.channel === 'telegram' && (await this.settings?.calendarMode()) === 'on' };
+  }
 
   /** Кто зовёт. Бросает 401 — значит звать инструмент нечем. */
   private caller(authHeader?: string): McpCaller {
@@ -67,8 +77,11 @@ export class McpController {
    * пользователь и права в подписи токена, аргумента userId нет. Вынесено из
    * makeServer ради проверяемости. Без claims — полный список веба.
    */
-  listTools(claims: Pick<LinkeonToolClaims, 'channel' | 'scope'> = { channel: 'web', scope: 'full' }) {
-    return CHAT_TOOLS.filter((t) => linkeonToolDenial(t.name, claims) === null).map((t) => {
+  listTools(
+    claims: Pick<LinkeonToolClaims, 'channel' | 'scope'> = { channel: 'web', scope: 'full' },
+    opts: { telegramCalendar?: boolean } = {},
+  ) {
+    return CHAT_TOOLS.filter((t) => linkeonToolDenial(t.name, claims, opts) === null).map((t) => {
       const schema: any = t.input_schema ?? {};
       const properties: Record<string, any> = { ...(schema.properties ?? {}) };
       const required: string[] = [...(schema.required ?? [])];
@@ -84,7 +97,7 @@ export class McpController {
       { name: 'linkeon-mcp', version: '1.0.0' },
       { capabilities: { tools: {} } },
     );
-    server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: this.listTools(claims) }));
+    server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: this.listTools(claims, await this.denialOpts(claims)) }));
     server.setRequestHandler(CallToolRequestSchema, async (req: any) => {
       const { name, arguments: args } = req.params ?? {};
       return this.callTool(authHeader, name, args);
@@ -108,15 +121,15 @@ export class McpController {
     if (argUserId) this.logger.warn(`mcp: userId в аргументах проигнорирован, tool=${String(name).slice(0, 64)}`);
     // Права хода (спека 2026-12-25-tg-bot-via-relay, раздел 3): отказ — модели,
     // а не в поддержку: это не сбой инструмента.
-    const denial = linkeonToolDenial(String(name), claims);
+    const denial = linkeonToolDenial(String(name), claims, await this.denialOpts(claims));
     if (denial) {
       this.logger.log(`tools/call ${String(name).slice(0, 64)} отклонён: channel=${claims.channel} scope=${claims.scope}`);
       return { content: [{ type: 'text' as const, text: JSON.stringify({ ok: false, error: denial }) }], isError: true };
     }
     this.logger.log(`tools/call ${name} userId=${userId}`);
-    // Метка хода — тоже только из подписи: по ней generate_video помечает
-    // задание, и ход Telegram находит свои ролики (задача 23 плана tg-bot-via-relay).
-    const result: any = await this.tools.executeTool(userId, name, toolArgs, { turn: claims.turn });
+    // Метка хода и канал — тоже только из подписи: по метке generate_video и
+    // propose_calendar_event помечают созданное, и ход Telegram находит своё.
+    const result: any = await this.tools.executeTool(userId, name, toolArgs, { turn: claims.turn, channel: claims.channel });
     const notified = !!result && result.ok === false && this.reportFailure(userId, String(name), result);
     // Копия, а не правка объекта инструмента: если ответ когда-нибудь закешируют, поля не протекут в чужие вызовы.
     const out = notified ? { ...result, supportNotified: true, supportNote: SUPPORT_NOTE } : result;

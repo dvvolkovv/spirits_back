@@ -32,6 +32,11 @@ export class TgCalendarCardsService {
     private readonly pg: PgService,
   ) {}
 
+  /** Предложения хода — метками в ленту веба. */
+  idsForTurn(userId: string, turn: string): Promise<string[]> {
+    return this.store.idsForTurn(userId, turn);
+  }
+
   /** Карточки хода — в личку. sourceChatId — где спросили: туда скажем, если личка закрыта. */
   async sendForTurn(i: { userId: string; turn: string; sourceChatId: number; lang: string }): Promise<void> {
     const ids = await this.store.take(i.userId, i.turn);

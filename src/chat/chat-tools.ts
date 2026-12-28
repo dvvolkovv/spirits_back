@@ -528,6 +528,15 @@ export function validateProposedEvent(input: {
   return { ok: true };
 }
 
+/**
+ * Ход Telegram: карточку шлёт бот, а не ответ модели (tg-calendar-cards.service.ts). Без подсказки
+ * модель пересказывала бы её текстом или говорила «записал» до нажатия.
+ */
+const TELEGRAM_PROPOSAL_NOTE =
+  'Карточка с кнопками «Добавить» и «Отклонить» сама придёт человеку в личку с ботом сразу после твоего ответа. ' +
+  'Не повторяй её текстом и не говори, что записал: запись появится после нажатия. Если вы в группе — скажи, что ' +
+  'прислал карточку в личку, без подробностей. Попросит поправить — предложи заново с тем же title: прежняя карточка закроется.';
+
 /** Целое из того, что прислала модель: '3000' и 3000 одинаковы, мусор — undefined. */
 function intOrNull(v: unknown): number | undefined {
   if (v === null || v === undefined || v === '') return undefined;
@@ -610,11 +619,13 @@ export class ChatToolsService {
    * вызывающий: src/mcp/mcp.controller.ts через src/mcp/linkeon-tool-access.ts.
    * Новый прямой вызов executeTool обязан проверить их сам.
    *
-   * ctx.turn — метка хода из подписи токена инструментов (у веба null). Нужна
-   * только generate_video: задание помечается ходом, и ход Telegram находит
-   * свои ролики по метке (задача 23 плана tg-bot-via-relay).
+   * ctx.turn — метка хода из подписи токена инструментов (у веба null): ею
+   * помечаются видео и предложения календаря, и ход Telegram находит свои
+   * по метке. ctx.channel — канал хода из той же подписи.
    */
-  async executeTool(userId: string, name: string, input: any, ctx: { turn?: string | null } = {}): Promise<ToolResult> {
+  async executeTool(
+    userId: string, name: string, input: any, ctx: { turn?: string | null; channel?: 'web' | 'telegram' } = {},
+  ): Promise<ToolResult> {
     try {
       if (name === 'calculate_human_design') {
         // Бесплатный расчёт: токены не списываются, userId нужен только
@@ -855,7 +866,7 @@ export class ChatToolsService {
         const occ = expandOccurrences(event);
         const occurrenceCount = occ.length;
         const status = await this.calendar.getStatus(userId);
-        const connected = status.connected;
+        const connected = status.connected || !!status.talerid?.connected;
         // Conflicts only make sense when there's a concrete point in time to collide with —
         // task without datetime has nothing to check against. Series-awareness (checking every
         // occurrence, not just the first) is Task 4 — findConflicts still takes the raw event here.
@@ -867,8 +878,11 @@ export class ChatToolsService {
         const conflicts = kind === 'event' && hasOccurrences
           ? (await this.calendar.findConflicts(userId, event as any)).map((c) => ({ title: c.title, at: c.at }))
           : [];
-        const proposalId = await this.calendar.saveProposal(userId, event as any, connected, conflicts, kind);
-        return { ok: true, kind: 'calendar_proposal', proposalId, itemKind: kind, event, connected, conflicts, occurrenceCount };
+        const proposalId = await this.calendar.saveProposal(userId, event as any, connected, conflicts, kind, ctx.turn ?? null);
+        return {
+          ok: true, kind: 'calendar_proposal', proposalId, itemKind: kind, event, connected, conflicts, occurrenceCount,
+          ...(ctx.channel === 'telegram' ? { note: TELEGRAM_PROPOSAL_NOTE } : {}),
+        };
       }
 
       if (name === 'read_calendar') {

@@ -160,18 +160,20 @@ export class TgRelayTurnService {
   /**
    * Ответ лички — в ленту веба: тот же разговор (раздел 1а). Файлы — строками
    * «Скачать», видео — метками [VIDEO_JOB:<id>] в конце, по одной на строку,
-   * как их пишет поток веба (chat.service): по ним фронт рисует плеер. Ни
-   * текста, ни файлов, ни видео (ход из одних инструментов) — ничего: пустая
+   * как их пишет поток веба (chat.service): по ним фронт рисует плеер. Так же
+   * предложения календаря: в вебе та же карточка, подтвердить можно в любом
+   * месте. Ничего этого нет (ход из одних инструментов) — ничего: пустая
    * строка ai в ленте — не ответ, а воронка посчитала бы её ответом
    * (monitoring/product/funnel.service.ts).
    */
   async recordConversationReply(
     cfg: TgBotConfigRow, assistantId: string, text: string, files: Array<{ name: string; url: string }>, tokens: number,
-    videoJobIds: string[],
+    videoJobIds: string[], proposalIds: string[] = [],
   ): Promise<void> {
     const lines = files.map((f) => `[Скачать ${f.name}](${f.url})`);
     const videos = videoJobIds.map((id) => `[VIDEO_JOB:${id}]`);
-    const content = [text.trim(), lines.join('\n'), videos.join('\n')].filter(Boolean).join('\n\n');
+    const proposals = proposalIds.map((id) => `[CALENDAR_PROPOSAL:${id}]`);
+    const content = [text.trim(), lines.join('\n'), videos.join('\n'), proposals.join('\n')].filter(Boolean).join('\n\n');
     if (!content) return;
     await this.chat.saveChannelRow(cfg.owner_user_id, assistantId, 'ai', content, 'telegram', tokens);
   }
