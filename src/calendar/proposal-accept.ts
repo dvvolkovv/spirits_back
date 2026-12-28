@@ -1,4 +1,5 @@
 import type { CalendarService } from './calendar.service';
+import type { ProposedEvent } from './calendar.types';
 
 export type ProposalOutcome =
   | 'accepted' | 'dismissed' | 'already_accepted' | 'already_dismissed' | 'not_found' | 'failed';
@@ -16,6 +17,9 @@ export interface ProposalResult {
   created?: number;
   failed?: number;
   error?: string;
+  /** already_accepted: что записано на самом деле — правки опоздавшего не применены. */
+  event?: ProposedEvent;
+  kind?: 'event' | 'task';
 }
 
 type Calendar = Pick<
@@ -80,8 +84,8 @@ export async function dismissProposal(calendar: Calendar, userId: string, id: st
 
 /** Предложение уже не ждёт — его настоящий итог, а не общее «не получилось». */
 async function closed(calendar: Calendar, userId: string, id: string): Promise<ProposalResult> {
-  const status = (await calendar.getProposal(userId, id))?.status;
-  if (status === 'accepted') return { outcome: 'already_accepted' };
-  if (status === 'dismissed') return { outcome: 'already_dismissed' };
+  const p = await calendar.getProposal(userId, id);
+  if (p?.status === 'accepted') return { outcome: 'already_accepted', kind: p.kind, event: p.event };
+  if (p?.status === 'dismissed') return { outcome: 'already_dismissed' };
   return { outcome: 'not_found' };
 }
