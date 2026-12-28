@@ -4,7 +4,7 @@ import { ReminderTargetService } from './reminder-target.service';
 describe('ReminderTargetService', () => {
   const REF = '22222222-2222-4222-a222-222222222222';
   // 02:00 по Москве — в UTC ещё вчерашний день: на этом Linkeon и Taler ID считают дату вхождения по-разному.
-  const night: any = { userId: 'u', source: 'linkeon_task', refUid: REF, occurrence: '2027-01-15T02:00:00', tz: 'Europe/Moscow', recurrence: { freq: 'daily' } };
+  const night: any = { userId: 'u', source: 'linkeon_task', refUid: REF, anchor: '2027-01-10T02:00:00', occurrence: '2027-01-15T02:00:00', tz: 'Europe/Moscow', recurrence: { freq: 'daily' } };
   function make() {
     const tasks = { getState: jest.fn(async (..._a: any[]): Promise<any> => ({ state: 'open', title: 'X' })), setDone: jest.fn(async (..._a: any[]) => {}) };
     const talerid = { taskState: jest.fn(async (..._a: any[]): Promise<any> => null), setTaskStatus: jest.fn(async (..._a: any[]) => ({ ok: true })) };
