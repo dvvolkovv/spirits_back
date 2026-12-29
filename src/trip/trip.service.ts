@@ -294,11 +294,23 @@ export class TripService implements OnModuleInit {
       // Источник при этом ОСТАЁТСЯ названным недоступным, и в названии стоит время
       // данных: «TalerID (данные от 14:32)». Иначе старое выглядело бы свежим — это та
       // же подмена, что была с пустотой, только незаметнее.
-      const kept = (r.reason as any)?.lastGood as { at: Date; items: any[] } | undefined;
-      const label = kept ? `${name} (данные от ${this.hhmm(kept.at, tz)})` : name;
-      if (!degraded.includes(label)) degraded.push(label);
-      this.logger.warn(`[trip] источник «${name}» недоступен: ${(r.reason as any)?.message}`
+      const reason = r.reason as any;
+      // ⚠️ Календарь называет свои подысточники ПОИМЁННО («Рабочий Outlook», «Личный
+      // календарь»): одно слово «Календарь» человеку ничего не говорит — он не знает,
+      // что идти чинить. Остальные источники по-прежнему одним именем из SOURCE_NAMES.
+      const names: string[] = Array.isArray(reason?.sources) && reason.sources.length
+        ? reason.sources
+        : [name];
+      const kept = reason?.lastGood as { at: Date; items: any[] } | undefined;
+      for (const n of names) {
+        const label = kept ? `${n} (данные от ${this.hhmm(kept.at, tz)})` : n;
+        if (!degraded.includes(label)) degraded.push(label);
+      }
+      this.logger.warn(`[trip] источник «${names.join(', ')}» недоступен: ${reason?.message}`
         + (kept ? ` — показываем ответ от ${kept.at.toISOString()}` : ''));
+      // `partial` — СВЕЖИЕ события соседних подысточников, а не устаревший ответ упавшего,
+      // поэтому идут без пометки времени: помечать их «данные от …» значило бы соврать.
+      if (Array.isArray(reason?.partial)) return reason.partial as T[];
       return (kept?.items as T[]) ?? [];
     };
     const vtodoTasks = pick<any>(0);

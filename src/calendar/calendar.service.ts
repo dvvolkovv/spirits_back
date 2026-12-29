@@ -84,6 +84,24 @@ export function overlaps(p: ProposedEvent, existing: CalEvent, durationMin = 60,
   return ps < ee && es < pe;
 }
 
+/**
+ * Один или несколько подысточников календаря не ответили. `sources` — ИМЕНА для человека
+ * («Рабочий Outlook», а не «Календарь»: он должен понять, что именно чинить), `partial` —
+ * то, что успели отдать остальные.
+ *
+ * ⚠️ Почему ошибка, а не тихий `[]`. 28.12.2026 владелец пропустил два совещания: упавший
+ * Outlook и пустой календарь выглядели на экране ОДИНАКОВО. Заслон на этот случай в
+ * `TripService` уже стоял (урок 11.10.2026 про TalerID 429), но календарь был единственным
+ * источником, который не умел падать, — и заслон его не видел. Решение «показать то, что
+ * дошло» принимает тот, кто рисует экран; знать о сбое он обязан.
+ */
+export class CalendarSourcesUnavailable extends Error {
+  constructor(readonly sources: string[], readonly partial: CalEvent[], cause?: unknown) {
+    super(`календарь: не ответили ${sources.join(', ')}: ${(cause as any)?.message || cause}`);
+    this.name = 'CalendarSourcesUnavailable';
+  }
+}
+
 @Injectable()
 export class CalendarService {
   private readonly logger = new Logger(CalendarService.name);
@@ -528,28 +546,57 @@ export class CalendarService {
     // Удалённый аккаунт не читает внешние календари (co-pilot для него мёртв).
     if (!(await this.assertActive(userId))) return [];
     const out: CalEvent[] = [];
-    const creds = await this.creds(userId);
-    if (creds) {
-      try { out.push(...(await this.connector.listEvents(creds, start, end))); }
-      catch (e: any) { this.logger.error(`caldav list failed: ${e.message}`); }
-    }
-    try {
+    const failed: string[] = [];
+    let lastErr: unknown;
+    // Каждый подысточник — под своим ИМЕНЕМ: упавший попадает в `failed` и доезжает до
+    // экрана, а не растворяется. Поиск кредов тоже внутри: сбой расшифровки секрета —
+    // это сбой ИМЕННО этого источника, а не общая пустота.
+    const run = async (label: string, fn: () => Promise<CalEvent[]>): Promise<void> => {
+      try {
+        out.push(...(await fn()));
+      } catch (e: any) {
+        lastErr = e;
+        failed.push(label);
+        this.logger.error(`${label}: ${e?.message || e}`);
+      }
+    };
+
+    await run('Личный календарь', async () => {
+      const creds = await this.creds(userId);
+      return creds ? this.connector.listEvents(creds, start, end) : [];
+    });
+    await run('Рабочий Outlook', async () => {
       const exCreds = await this.exchangeCreds(userId);
-      if (exCreds) out.push(...(await this.exchange.listEvents(exCreds, start, end)));
-    } catch (e: any) { this.logger.error(`exchange list failed: ${e.message}`); }
-    try {
+      return exCreds ? this.exchange.listEvents(exCreds, start, end) : [];
+    });
+    await run('Календарь по ссылке', async () => {
       const icsRows = await this.pg.query(`SELECT url, kind FROM trip_calendars WHERE user_id=$1 AND enabled=true`, [userId]);
       const sources = icsRows.rows.map((r: any) => ({ url: r.url, source: r.kind }));
-      if (sources.length) out.push(...(await fetchCalendarEvents(sources, start, end)));
-    } catch (e: any) { this.logger.error(`ics list failed: ${e.message}`); }
+      return sources.length ? fetchCalendarEvents(sources, start, end) : [];
+    });
+    await run('TalerID', async () => (
+      (await this.talerIdConnected(userId)) ? this.talerIdConnector.listEvents(userId, start, end) : []
+    ));
+    // Встречи, которые Linkeon хранит сам (человек без подключённого календаря).
+    await run('Встречи Linkeon', async () => (await this.linkeonEvents?.list(userId, start, end)) ?? []);
+
+    out.sort((a, b) => a.at.localeCompare(b.at));
+    if (failed.length) throw new CalendarSourcesUnavailable(failed, out, lastErr);
+    return out;
+  }
+
+  /**
+   * Тот же союз событий, но best-effort: упавший источник не роняет операцию, человек
+   * получает то, что дошло. Для вызывающих, которым НЕЧЕМ показать сбой, — проверка
+   * конфликтов перед созданием события и выгрузка за период.
+   */
+  private async listEventsTolerant(userId: string, start: Date, end: Date): Promise<CalEvent[]> {
     try {
-      if (await this.talerIdConnected(userId)) {
-        out.push(...(await this.talerIdConnector.listEvents(userId, start, end)));
-      }
-    } catch (e: any) { this.logger.error(`talerid list failed: ${e.message}`); } // defensive — connector already degrades to [] on its own
-    try { out.push(...((await this.linkeonEvents?.list(userId, start, end)) ?? [])); }
-    catch (e: any) { this.logger.error(`linkeon events list failed: ${e.message}`); }
-    return out.sort((a, b) => a.at.localeCompare(b.at));
+      return await this.listEvents(userId, start, end);
+    } catch (e) {
+      if (e instanceof CalendarSourcesUnavailable) return e.partial;
+      throw e;
+    }
   }
 
   /**
@@ -565,7 +612,7 @@ export class CalendarService {
     if (isNaN(start.getTime()) || isNaN(end.getTime())) throw new Error('некорректные даты периода');
     if (end.getTime() <= start.getTime()) throw new Error('конец периода должен быть позже начала');
     if (end.getTime() - start.getTime() > 366 * 86_400_000) throw new Error('период слишком большой (максимум 366 дней)');
-    return this.listEvents(userId, start, end);
+    return this.listEventsTolerant(userId, start, end);
   }
 
   /**
@@ -583,7 +630,7 @@ export class CalendarService {
     const occInstants = occ.map((o) => localToInstant(o, tz).getTime());
     const start = new Date(Math.min(...occInstants) - 3 * 60 * 60_000);
     const end = new Date(Math.max(...occInstants) + durationMin * 60_000 + 3 * 60 * 60_000);
-    const events = await this.listEvents(userId, start, end);
+    const events = await this.listEventsTolerant(userId, start, end);
 
     const seen = new Set<string>();
     const matches: CalEvent[] = [];

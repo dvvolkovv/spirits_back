@@ -125,13 +125,14 @@ export class ExchangeEwsConnector {
     }
   }
 
+  /**
+   * ⚠️ Сбой НЕ глушим. Раньше здесь стоял `catch { return [] }` без записи в журнал, и
+   * протухший доменный пароль выглядел на экране как «встреч нет» — владелец 28.12.2026
+   * пропустил из-за этого два совещания. Решение «показать то, что дошло от остальных»
+   * принимает `CalendarService`, но ЗНАТЬ о сбое он обязан.
+   */
   async listEvents(creds: ExchangeCreds, start: Date, end: Date): Promise<CalEvent[]> {
-    let xml: string;
-    try {
-      xml = await this.post(creds, this.findItemSoap(start, end), 15);
-    } catch {
-      return []; // недоступный источник не должен ронять co-pilot
-    }
+    const xml = await this.post(creds, this.findItemSoap(start, end), 15);
     const out: CalEvent[] = [];
     const items = xml.match(/<t:CalendarItem[\s\S]*?<\/t:CalendarItem>/g) || [];
     for (const it of items) {
