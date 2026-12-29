@@ -57,3 +57,52 @@ describe('TripService: недоступный источник называет�
     expect(new NotConnected() instanceof SourceUnavailable).toBe(false);
   });
 });
+
+/**
+ * ⚠️ Дыра в этом же заслоне, найденная 28.12.2026 по жалобе владельца «в пикселе нет
+ * расписания из Outlook и нет никакой ошибки» (пропущено два совещания).
+ *
+ * Календарь был единственным из пяти источников, который не умел падать: он глушил свои
+ * подысточники внутри себя, обещание всегда «исполнено», и `pick` не имел шанса назвать
+ * упавшего. Теперь `CalendarService` бросает `CalendarSourcesUnavailable` с ИМЕНАМИ
+ * подысточников и тем, что успело дойти.
+ */
+describe('TripService: упавший календарь назван поимённо', () => {
+  const ok = <T>(v: T) => jest.fn(async () => v);
+
+  function makeSvc(calendarEvents: () => Promise<any[]>) {
+    const svc: any = new TripService(
+      { query: jest.fn(async () => ({ rows: [] })) } as any,
+      { listTasks: ok([]), listEvents: jest.fn(calendarEvents), listPendingProposals: ok([]) } as any,
+      { listEvents: ok([]), listTasks: ok([]) } as any,
+      { list: ok([]) } as any,
+    );
+    return svc;
+  }
+
+  it('Outlook лёг → назван именно он, а не «Календарь»; дошедшее видно', async () => {
+    const soon = new Date(Date.now() + 2 * 3_600_000).toISOString();
+    const svc = makeSvc(async () => {
+      const { CalendarSourcesUnavailable } = require('../calendar/calendar.service');
+      throw new CalendarSourcesUnavailable(
+        ['Рабочий Outlook'],
+        [{ at: soon, title: 'занятие Савы', source: 'yandex' }],
+        new Error('HTTP 401'),
+      );
+    });
+    const state = await svc.getState('u1');
+    // Человек должен прочитать, ЧТО чинить: «Календарь» ему ничего не говорит.
+    expect(state.degraded).toContain('Рабочий Outlook');
+    expect(state.degraded).not.toContain('Календарь');
+    expect(JSON.stringify(state)).toContain('занятие Савы');
+  });
+
+  it('упали оба календаря → названы оба', async () => {
+    const svc = makeSvc(async () => {
+      const { CalendarSourcesUnavailable } = require('../calendar/calendar.service');
+      throw new CalendarSourcesUnavailable(['Личный календарь', 'Рабочий Outlook'], [], new Error('timeout'));
+    });
+    const state = await svc.getState('u1');
+    expect(state.degraded).toEqual(expect.arrayContaining(['Личный календарь', 'Рабочий Outlook']));
+  });
+});
