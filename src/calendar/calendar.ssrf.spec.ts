@@ -133,12 +133,17 @@ describe('Exchange: адрес сервера ввёл человек', () => {
     }
   });
 
-  it('коннектор сам не пускает curl во внутреннюю сеть (test → false, listEvents → [])', async () => {
+  // ⚠️ `listEvents` здесь именно БРОСАЕТ, а не отдаёт `[]` (правка 28.12.2026): заслон сети
+  // отработал — это сбой источника, и человек обязан прочитать его имя на экране. Пустой
+  // список означал бы «встреч нет», и ровно на этой подмене владелец пропустил два
+  // совещания. Проверка же самого заслона не изменилась: curl не запускается.
+  it('коннектор сам не пускает curl во внутреннюю сеть (test → false, listEvents → сбой)', async () => {
     __setSafeFetchDepsForTests({ resolve: async () => [{ address: '192.168.10.2', family: 4 }] });
     const c = new ExchangeEwsConnector();
     const creds = { server: 'mail.corp.example', username: 'ivan@corp', password: 'p' };
     await expect(c.test(creds)).resolves.toBe(false);
-    await expect(c.listEvents(creds, new Date(), new Date(Date.now() + 864e5))).resolves.toEqual([]);
+    await expect(c.listEvents(creds, new Date(), new Date(Date.now() + 864e5)))
+      .rejects.toThrow(/внутреннюю сеть/);
     expect(execFile).not.toHaveBeenCalled();
   });
 
