@@ -12,6 +12,15 @@ describe('CalendarService — TalerID aggregation + write routing', () => {
   beforeEach(() => { jest.spyOn(crypto, 'decryptSecret').mockReturnValue('app-pass'); });
   afterEach(() => { jest.restoreAllMocks(); });
 
+  /**
+   * ⚠️ Яндекс и рабочий Outlook живут в ОДНОЙ таблице `calendar_connections`, и
+   * различает их только `provider='exchange'` в запросе. Мок, который отвечает на
+   * любое упоминание таблицы яндексовой строкой, отдаёт её и Exchange-коннектору —
+   * тот принимает caldav.yandex.ru за EWS-сервер и уходит в сеть (404). Пока
+   * коннектор глушил сбой, этого никто не видел; с 29.12.2026 он называет упавший
+   * источник, и три теста покраснели на выкатке. Поэтому запрос Exchange в этих
+   * тестах отвечает пустотой ЯВНО, в каждом моке — «подключения нет».
+   */
   function makePg(overrides: Partial<Record<string, jest.Mock>> = {}) {
     // Task 9: гейтящие методы CalendarService (listEvents/createEvent/...)
     // начинаются с `SELECT state FROM user_id` — на него всегда отвечаем
@@ -38,6 +47,7 @@ describe('CalendarService — TalerID aggregation + write routing', () => {
     it('returns Yandex-only when TalerID is not connected', async () => {
       const pg = makePg({
         query: jest.fn().mockImplementation((sql: string) => {
+          if (sql.includes("provider='exchange'")) return Promise.resolve({ rows: [] }); // рабочий Outlook не подключён
           if (sql.includes('calendar_connections')) return Promise.resolve({ rows: [{ base_url: 'https://caldav.yandex.ru', username: 'u', secret_enc: 'x', collection_url: 'c', todo_collection_url: null }] });
           if (sql.includes('trip_calendars')) return Promise.resolve({ rows: [] });
           return Promise.resolve({ rows: [] });
@@ -60,6 +70,7 @@ describe('CalendarService — TalerID aggregation + write routing', () => {
     it('unions Yandex + TalerID when TalerID is connected', async () => {
       const pg = makePg({
         query: jest.fn().mockImplementation((sql: string) => {
+          if (sql.includes("provider='exchange'")) return Promise.resolve({ rows: [] }); // рабочий Outlook не подключён
           if (sql.includes('calendar_connections')) return Promise.resolve({ rows: [{ base_url: 'https://caldav.yandex.ru', username: 'u', secret_enc: 'x', collection_url: 'c', todo_collection_url: null }] });
           if (sql.includes('trip_calendars')) return Promise.resolve({ rows: [] });
           return Promise.resolve({ rows: [] });
@@ -85,6 +96,7 @@ describe('CalendarService — TalerID aggregation + write routing', () => {
     it('a throwing TalerID connector/store never breaks the Yandex results', async () => {
       const pg = makePg({
         query: jest.fn().mockImplementation((sql: string) => {
+          if (sql.includes("provider='exchange'")) return Promise.resolve({ rows: [] }); // рабочий Outlook не подключён
           if (sql.includes('calendar_connections')) return Promise.resolve({ rows: [{ base_url: 'https://caldav.yandex.ru', username: 'u', secret_enc: 'x', collection_url: 'c', todo_collection_url: null }] });
           if (sql.includes('trip_calendars')) return Promise.resolve({ rows: [] });
           return Promise.resolve({ rows: [] });
@@ -126,6 +138,7 @@ describe('CalendarService — TalerID aggregation + write routing', () => {
     it('routes to Yandex when not connected (existing path unaffected)', async () => {
       const pg = makePg({
         query: jest.fn().mockImplementation((sql: string) => {
+          if (sql.includes("provider='exchange'")) return Promise.resolve({ rows: [] }); // рабочий Outlook не подключён
           if (sql.includes('calendar_connections')) return Promise.resolve({ rows: [{ base_url: 'https://caldav.yandex.ru', username: 'u', secret_enc: 'x', collection_url: 'c', todo_collection_url: null }] });
           return Promise.resolve({ rows: [] });
         }),
