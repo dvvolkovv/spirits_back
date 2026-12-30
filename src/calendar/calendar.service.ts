@@ -396,17 +396,21 @@ export class CalendarService {
     };
   }
 
-  async getStatus(userId: string): Promise<{ connected: boolean; provider?: string; username?: string; canReenable?: boolean; exchange?: { connected: boolean; username?: string }; talerid?: { connected: boolean } }> {
+  async getStatus(userId: string): Promise<{ connected: boolean; provider?: string; username?: string; canReenable?: boolean; exchange?: { connected: boolean; username?: string; server?: string }; talerid?: { connected: boolean } }> {
     const active = await this.pg.query(
       `SELECT provider, username FROM calendar_connections WHERE user_id=$1 AND enabled=true AND provider='yandex' LIMIT 1`,
       [userId],
     );
     // Exchange (рабочий Outlook по EWS) — отдельным полем, параллельно CalDAV-яндексу.
     const ex = await this.pg.query(
-      `SELECT username, enabled FROM calendar_connections WHERE user_id=$1 AND provider='exchange' LIMIT 1`,
+      `SELECT username, enabled, base_url FROM calendar_connections WHERE user_id=$1 AND provider='exchange' LIMIT 1`,
       [userId],
     );
-    const exchange = ex.rows[0]?.enabled ? { connected: true, username: ex.rows[0].username } : { connected: false };
+    const exchange = ex.rows[0]?.enabled
+      // Адрес и логин отдаём, чтобы экран починки не заставлял вспоминать их заново:
+      // у человека истёк пароль — пусть печатает пароль, а не адрес своего же сервера.
+      ? { connected: true, username: ex.rows[0].username, server: ex.rows[0].base_url }
+      : { connected: false };
     // Taler ID — тоже календарь: события из карточек идут в него первым (createEvent).
     const talerid = { connected: await this.talerIdConnected(userId) };
     if (active.rows[0]) return { connected: true, provider: active.rows[0].provider, username: active.rows[0].username, exchange, talerid };
