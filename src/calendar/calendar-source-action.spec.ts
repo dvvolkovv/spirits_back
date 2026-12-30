@@ -111,4 +111,23 @@ describe('CalendarService: упавший источник говорит, чт�
 
     expect(err!.sources).toEqual(['Рабочий Outlook']);
   });
+  /**
+   * ⚠️ Экран починки не имеет права требовать ввести заново то, что мы и так знаем.
+   * Человеку, у которого истёк пароль, нужно напечатать ОДИН пароль, а не вспоминать
+   * адрес корпоративного сервера. Поэтому статус отдаёт и сервер, и логин.
+   */
+  it('статус отдаёт адрес сервера — чтобы человеку осталось ввести только пароль', async () => {
+    const pg = {
+      query: jest.fn(async (sql: string) => {
+        const s = String(sql);
+        if (s.includes('SELECT state FROM user_id')) return { rows: [{ state: 'active' }] };
+        if (s.includes("provider='exchange'")) {
+          return { rows: [{ username: 'dmitryt@onprem', enabled: true, base_url: 'mail.example.com' }] };
+        }
+        return { rows: [] };
+      }),
+    };
+    const st: any = await svc(pg).getStatus('u1');
+    expect(st.exchange).toEqual({ connected: true, username: 'dmitryt@onprem', server: 'mail.example.com' });
+  });
 });
