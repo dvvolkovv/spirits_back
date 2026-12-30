@@ -112,4 +112,35 @@ describe('TripService: упавший календарь назван поимё
     const state = await svc.getState('u1');
     expect(state.degraded).toEqual(expect.arrayContaining(['Личный календарь', 'Рабочий Outlook']));
   });
+  it('к имени приложено, ЧТО случилось и что делать человеку', async () => {
+    const svc = makeSvc(async () => {
+      const { CalendarSourcesUnavailable } = require('../calendar/calendar.service');
+      throw new CalendarSourcesUnavailable(
+        [{ kind: 'exchange', name: 'Рабочий Outlook', trouble: 'auth', action: 'signin' }],
+        [],
+        new Error('EWS ответил 401'),
+      );
+    });
+    const state = await svc.getState('u1');
+    // Имя — для старого лаунчера, подробность — для нового экрана починки.
+    expect(state.degraded).toContain('Рабочий Outlook');
+    expect(state.degradedDetails).toEqual([
+      { kind: 'exchange', name: 'Рабочий Outlook', trouble: 'auth', action: 'signin' },
+    ]);
+  });
+
+  it('источник вне календаря тоже описан — и БЕЗ ложного задания', async () => {
+    const svc = makeSvc(async () => { throw new Error('что-то своё'); });
+    const state = await svc.getState('u1');
+    const own = (state.degradedDetails || []).find((d: any) => d.name === 'Календарь');
+    expect(own).toBeTruthy();
+    expect(own.action).toBe('none');
+  });
+
+  it('всё получено → подробностей нет вовсе, поле отсутствует', async () => {
+    const svc = makeSvc(async () => []);
+    const state = await svc.getState('u1');
+    expect(state.degraded).toBeUndefined();
+    expect(state.degradedDetails).toBeUndefined();
+  });
 });
