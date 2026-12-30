@@ -1,3 +1,4 @@
+import { FailedSource } from '../calendar/calendar.types';
 // Universal co-pilot types (Task 3). The trip-specific TripPlan schema
 // (legs/fuel/roadMarks/deadline/window/geoTriggers-from-coords) has been
 // retired — the co-pilot now reasons over the user's real tasks + calendar
@@ -41,6 +42,16 @@ export interface CoPilotState {
    * от него — правда, а не сбой.
    */
   degraded?: string[];
+  /**
+   * То же самое, но пригодное для ДЕЙСТВИЯ: что именно с источником и что человек может
+   * с этим сделать. Имени мало — «Рабочий Outlook» не отвечает на вопрос, идти ли вводить
+   * пароль или просто ждать (владелец 30.12.2026: «хочу, чтобы мне написали, чего от меня
+   * хотят»). Экран починки в лаунчере читает ИМЕННО это поле.
+   *
+   * `degraded` рядом остаётся намеренно: установленные сборки знают только его, и отнимать
+   * у них единственное сообщение о сбое ради нового поля нельзя.
+   */
+  degradedDetails?: FailedSource[];
   mode?: 'idle' | 'pre_trip' | 'active' | 'done';
   headline: string;
   sub?: string; // «ближайшее действие»

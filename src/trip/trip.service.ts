@@ -1,9 +1,9 @@
 import { Injectable, Logger, OnModuleInit, BadRequestException, ForbiddenException, Optional } from '@nestjs/common';
 import { PgService } from '../common/services/pg.service';
 import { CoPilotState } from './trip.types';
-import { CalendarService } from '../calendar/calendar.service';
+import { CalendarService, actionFor, troubleOf } from '../calendar/calendar.service';
 import { LinkeonTasksService } from '../calendar/linkeon-tasks.service';
-import { CalEvent, Task } from '../calendar/calendar.types';
+import { CalEvent, FailedSource, Task } from '../calendar/calendar.types';
 import { TalerIdCalendarConnector } from '../talerid/talerid-calendar.connector';
 import { DayFramingStore } from '../calendar/day-framing.store';
 import { ChatService, RelaySessionBusyError } from '../chat/chat.service';
@@ -282,7 +282,10 @@ export class TripService implements OnModuleInit {
       this.taleridCalendar.listTasks(userId, start, end, now, tz),
     ]);
     const SOURCE_NAMES = ['Календарь', 'Дела Линкеона', 'Календарь', 'TalerID', 'TalerID'];
+    // Стабильные id для экрана починки. Календарь свои подысточники называет сам.
+    const SOURCE_KINDS = ['calendar', 'linkeon', 'calendar', 'talerid', 'talerid'];
     const degraded: string[] = [];
+    const degradedDetails: FailedSource[] = [];
     const pick = <T>(i: number): T[] => {
       const r = settled[i];
       if (r.status === 'fulfilled') return r.value as T[];
@@ -298,14 +301,22 @@ export class TripService implements OnModuleInit {
       // ⚠️ Календарь называет свои подысточники ПОИМЁННО («Рабочий Outlook», «Личный
       // календарь»): одно слово «Календарь» человеку ничего не говорит — он не знает,
       // что идти чинить. Остальные источники по-прежнему одним именем из SOURCE_NAMES.
-      const names: string[] = Array.isArray(reason?.sources) && reason.sources.length
-        ? reason.sources
-        : [name];
+      // ⚠️ Подробности берём у самого источника, если он их принёс (календарь приносит —
+      // он один знает, какой из его пяти подысточников лёг и почему). Иначе описываем его
+      // сами, тем немногим, что видно снаружи. Действие считается ОДНОЙ таблицей
+      // `actionFor` и здесь, и в календаре: два места однажды разошлись бы, и человек
+      // получил бы задание там, где делать нечего.
+      const kind = SOURCE_KINDS[i];
+      const own: FailedSource[] = Array.isArray(reason?.details) && reason.details.length
+        ? (reason.details as FailedSource[])
+        : [{ kind, name, trouble: troubleOf(reason), action: actionFor(kind, troubleOf(reason)) }];
       const kept = reason?.lastGood as { at: Date; items: any[] } | undefined;
-      for (const n of names) {
-        const label = kept ? `${n} (данные от ${this.hhmm(kept.at, tz)})` : n;
+      for (const d of own) {
+        const label = kept ? `${d.name} (данные от ${this.hhmm(kept.at, tz)})` : d.name;
         if (!degraded.includes(label)) degraded.push(label);
+        if (!degradedDetails.some((x) => x.kind === d.kind && x.name === d.name)) degradedDetails.push(d);
       }
+      const names = own.map((d) => d.name);
       this.logger.warn(`[trip] источник «${names.join(', ')}» недоступен: ${reason?.message}`
         + (kept ? ` — показываем ответ от ${kept.at.toISOString()}` : ''));
       // `partial` — СВЕЖИЕ события соседних подысточников, а не устаревший ответ упавшего,
@@ -326,6 +337,7 @@ export class TripService implements OnModuleInit {
     // знает, это async из БД). Absent-safe: пустой список → лаунчер ничего не показывает.
     // Названный источник доезжает до экрана: лаунчер показывает «часть данных не получена».
     if (degraded.length) state.degraded = degraded;
+    if (degradedDetails.length) state.degradedDetails = degradedDetails;
     const pending = await this.calendar.listPendingProposals(userId);
     // Контентный дедуп [фикс дублей 2026-07-29]: не предлагаем добавить то, что УЖЕ есть в календаре.
     // Кроет кросс-поверхностный вектор: событие создали в чате (POST /calendar/events, статус
