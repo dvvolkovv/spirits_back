@@ -89,3 +89,27 @@ export interface CalendarConnector {
   listTasks(creds: CalendarCreds, start: Date, end: Date): Promise<Task[]>;
   setTaskDone(creds: CalendarCreds, uid: string, done: boolean): Promise<boolean>;
 }
+
+/**
+ * Что именно случилось с источником — ответ на единственный вопрос, который человека
+ * волнует: «а мне-то что делать». auth — нас не пускают (пароль сменился или истёк),
+ * unreachable — не достучались, rate_limited — упёрлись в лимит, unknown — не опознали.
+ */
+export type SourceTrouble = 'auth' | 'unreachable' | 'rate_limited' | 'unknown';
+
+/**
+ * ⚠️ Действие предлагается ТОЛЬКО когда оно человеческое. «Войди заново» там, где виноват
+ * наш собственный лимит, — ложное задание: человек тратит время впустую и перестаёт верить
+ * сообщению, которое в следующий раз окажется настоящим. Нечего делать — честный 'none'.
+ */
+export type SourceAction = 'signin' | 'relink' | 'none';
+
+/** Упавший подысточник так, как о нём рассказывают человеку и экрану. */
+export interface FailedSource {
+  /** Стабильный id для экрана: exchange | caldav | ics | talerid | linkeon. */
+  kind: string;
+  /** Имя для человека: «Рабочий Outlook». */
+  name: string;
+  trouble: SourceTrouble;
+  action: SourceAction;
+}

@@ -13,7 +13,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { randomUUID } from 'crypto';
 import { isIP } from 'net';
-import { CalEvent } from './calendar.types';
+import { CalEvent, SourceTrouble } from './calendar.types';
 import { pickMeetingUrl, normDetail } from './meeting-url';
 import { assertPublicUrl, PublicTarget } from '../common/net/safe-fetch';
 
@@ -23,6 +23,43 @@ export interface ExchangeCreds {
   server: string; // хост, напр. mail.clearwayintegration.com
   username: string; // NTLM username, храним как login@domain
   password: string;
+}
+
+/**
+ * Сбой запроса к EWS с УЖЕ РАЗОБРАННОЙ причиной.
+ *
+ * Прежде наружу уходил сырой `Error` от execFile, в тексте которого лежала вся команда
+ * curl вместе с SOAP-конвертом: журнал прода от этого нечитаем (одна строка на пол-экрана),
+ * а вызывающий всё равно не мог отличить «не принял пароль» от «сервер не ответил» — и,
+ * значит, не мог сказать человеку, что делать. Код ответа разбираем ЗДЕСЬ, один раз, в том
+ * месте, где он ещё есть; выше по стеку гадать по тексту уже не нужно и нельзя.
+ */
+export class ExchangeRequestFailed extends Error {
+  readonly trouble: SourceTrouble;
+
+  constructor(readonly httpStatus: number | null, message: string) {
+    super(message);
+    this.name = 'ExchangeRequestFailed';
+    this.trouble = httpStatus === 401 || httpStatus === 403 ? 'auth'
+      : httpStatus === 429 ? 'rate_limited'
+      : httpStatus === null ? 'unreachable'
+      : 'unknown';
+  }
+
+  /**
+   * Разбор отказа curl. С `--fail-with-body` ответ HTTP ≥ 400 даёт код выхода 22 и строку
+   * «curl: (22) The requested URL returned error: NNN» — это собственный формат curl,
+   * которым мы же его и запускаем, а не догадка по чужому тексту.
+   */
+  static from(e: any): ExchangeRequestFailed {
+    const text = `${e?.stderr || ''}\n${e?.message || ''}`;
+    const m = text.match(/returned error:\s*(\d{3})/);
+    if (m) return new ExchangeRequestFailed(Number(m[1]), `EWS ответил ${m[1]}`);
+    if (e?.killed || e?.signal === 'SIGTERM' || e?.code === 28) {
+      return new ExchangeRequestFailed(null, 'сервер не ответил вовремя');
+    }
+    return new ExchangeRequestFailed(null, `не достучались до сервера (curl ${e?.code ?? '?'})`);
+  }
 }
 
 function decodeXml(s: string): string {
@@ -109,6 +146,9 @@ export class ExchangeEwsConnector {
         { maxBuffer: 20 * 1024 * 1024, timeout: (timeoutSec + 5) * 1000 },
       );
       return stdout;
+    } catch (e: any) {
+      // Причина разбирается здесь и наружу уходит короткой: без команды и без SOAP.
+      throw ExchangeRequestFailed.from(e);
     } finally {
       await unlink(cfg).catch(() => {});
     }

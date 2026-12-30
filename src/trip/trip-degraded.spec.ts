@@ -85,7 +85,7 @@ describe('TripService: упавший календарь назван поимё
     const svc = makeSvc(async () => {
       const { CalendarSourcesUnavailable } = require('../calendar/calendar.service');
       throw new CalendarSourcesUnavailable(
-        ['Рабочий Outlook'],
+        [{ kind: 'exchange', name: 'Рабочий Outlook', trouble: 'auth', action: 'signin' }],
         [{ at: soon, title: 'занятие Савы', source: 'yandex' }],
         new Error('HTTP 401'),
       );
@@ -100,7 +100,14 @@ describe('TripService: упавший календарь назван поимё
   it('упали оба календаря → названы оба', async () => {
     const svc = makeSvc(async () => {
       const { CalendarSourcesUnavailable } = require('../calendar/calendar.service');
-      throw new CalendarSourcesUnavailable(['Личный календарь', 'Рабочий Outlook'], [], new Error('timeout'));
+      throw new CalendarSourcesUnavailable(
+        [
+          { kind: 'caldav', name: 'Личный календарь', trouble: 'unreachable', action: 'none' },
+          { kind: 'exchange', name: 'Рабочий Outlook', trouble: 'unreachable', action: 'none' },
+        ],
+        [],
+        new Error('timeout'),
+      );
     });
     const state = await svc.getState('u1');
     expect(state.degraded).toEqual(expect.arrayContaining(['Личный календарь', 'Рабочий Outlook']));

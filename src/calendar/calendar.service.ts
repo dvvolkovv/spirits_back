@@ -4,7 +4,7 @@ import { createHash } from 'crypto';
 import { PgService } from '../common/services/pg.service';
 import { ClaudeCliService } from '../common/services/claude-cli.service';
 import { YandexCalDavConnector } from './caldav';
-import { CalEvent, CalendarCreds, PendingReminder, ProposedEvent, ProposedTask, StoredRecord, Task } from './calendar.types';
+import { CalEvent, CalendarCreds, FailedSource, PendingReminder, ProposedEvent, ProposedTask, SourceAction, SourceTrouble, StoredRecord, Task } from './calendar.types';
 import { fetchCalendarEvents, ICS_FETCH_POLICY, ICS_MAX_BYTES } from '../trip/calendar'; // read-only ICS sources (T6)
 import { assertPublicUrl, isUnsafeUrlError, safeGet } from '../common/net/safe-fetch';
 import { encryptSecret, decryptSecret } from './crypto';
@@ -96,10 +96,43 @@ export function overlaps(p: ProposedEvent, existing: CalEvent, durationMin = 60,
  * дошло» принимает тот, кто рисует экран; знать о сбое он обязан.
  */
 export class CalendarSourcesUnavailable extends Error {
-  constructor(readonly sources: string[], readonly partial: CalEvent[], cause?: unknown) {
-    super(`календарь: не ответили ${sources.join(', ')}: ${(cause as any)?.message || cause}`);
+  constructor(readonly details: FailedSource[], readonly partial: CalEvent[], cause?: unknown) {
+    super(`календарь: не ответили ${details.map((d) => d.name).join(', ')}: ${(cause as any)?.message || cause}`);
     this.name = 'CalendarSourcesUnavailable';
   }
+
+  /** Только имена — то, что установленный лаунчер уже умеет показывать. Единственный
+   *  источник правды здесь `details`: два независимых списка однажды разъехались бы. */
+  get sources(): string[] {
+    return this.details.map((d) => d.name);
+  }
+}
+
+/**
+ * Что случилось с источником. Читаем РАЗОБРАННУЮ причину (её кладёт тот, кто ходил в
+ * сеть и видел код ответа), затем числовой код, если он есть на ошибке. По тексту
+ * сообщения не гадаем: догадка по чужой строке — способ однажды назвать чужой отказ
+ * своим и отправить человека чинить исправное.
+ */
+export function troubleOf(e: any): SourceTrouble {
+  const named = e?.trouble;
+  if (named === 'auth' || named === 'unreachable' || named === 'rate_limited') return named;
+  const status = [e?.httpStatus, e?.status, e?.statusCode].find((v) => typeof v === 'number');
+  if (status === 401 || status === 403) return 'auth';
+  if (status === 429) return 'rate_limited';
+  return 'unknown';
+}
+
+/**
+ * ⚠️ Что человек может сделать САМ — и только это. Нас не пустили в его календарь —
+ * он войдёт заново; ссылка на календарь умерла — он даст новую. Всё остальное (наш
+ * лимит, чужой сервер, непонятная причина) — не его работа, и предлагать её значит
+ * выдать ложное задание.
+ */
+export function actionFor(kind: string, trouble: SourceTrouble): SourceAction {
+  if (trouble === 'auth' && (kind === 'exchange' || kind === 'caldav')) return 'signin';
+  if (trouble === 'unreachable' && kind === 'ics') return 'relink';
+  return 'none';
 }
 
 @Injectable()
@@ -546,39 +579,40 @@ export class CalendarService {
     // Удалённый аккаунт не читает внешние календари (co-pilot для него мёртв).
     if (!(await this.assertActive(userId))) return [];
     const out: CalEvent[] = [];
-    const failed: string[] = [];
+    const failed: FailedSource[] = [];
     let lastErr: unknown;
     // Каждый подысточник — под своим ИМЕНЕМ: упавший попадает в `failed` и доезжает до
     // экрана, а не растворяется. Поиск кредов тоже внутри: сбой расшифровки секрета —
     // это сбой ИМЕННО этого источника, а не общая пустота.
-    const run = async (label: string, fn: () => Promise<CalEvent[]>): Promise<void> => {
+    const run = async (kind: string, label: string, fn: () => Promise<CalEvent[]>): Promise<void> => {
       try {
         out.push(...(await fn()));
       } catch (e: any) {
         lastErr = e;
-        failed.push(label);
-        this.logger.error(`${label}: ${e?.message || e}`);
+        const trouble = troubleOf(e);
+        failed.push({ kind, name: label, trouble, action: actionFor(kind, trouble) });
+        this.logger.error(`${label}: ${trouble}: ${e?.message || e}`);
       }
     };
 
-    await run('Личный календарь', async () => {
+    await run('caldav', 'Личный календарь', async () => {
       const creds = await this.creds(userId);
       return creds ? this.connector.listEvents(creds, start, end) : [];
     });
-    await run('Рабочий Outlook', async () => {
+    await run('exchange', 'Рабочий Outlook', async () => {
       const exCreds = await this.exchangeCreds(userId);
       return exCreds ? this.exchange.listEvents(exCreds, start, end) : [];
     });
-    await run('Календарь по ссылке', async () => {
+    await run('ics', 'Календарь по ссылке', async () => {
       const icsRows = await this.pg.query(`SELECT url, kind FROM trip_calendars WHERE user_id=$1 AND enabled=true`, [userId]);
       const sources = icsRows.rows.map((r: any) => ({ url: r.url, source: r.kind }));
       return sources.length ? fetchCalendarEvents(sources, start, end) : [];
     });
-    await run('TalerID', async () => (
+    await run('talerid', 'TalerID', async () => (
       (await this.talerIdConnected(userId)) ? this.talerIdConnector.listEvents(userId, start, end) : []
     ));
     // Встречи, которые Linkeon хранит сам (человек без подключённого календаря).
-    await run('Встречи Linkeon', async () => (await this.linkeonEvents?.list(userId, start, end)) ?? []);
+    await run('linkeon', 'Встречи Linkeon', async () => (await this.linkeonEvents?.list(userId, start, end)) ?? []);
 
     out.sort((a, b) => a.at.localeCompare(b.at));
     if (failed.length) throw new CalendarSourcesUnavailable(failed, out, lastErr);
