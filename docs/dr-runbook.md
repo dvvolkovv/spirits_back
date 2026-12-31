@@ -130,12 +130,18 @@ at `http://10.10.0.3:9000` and restart the api/worker.
 
 The public nginx route to MinIO (prod `location /smm-media/`, test
 `location /minio/`) must keep two lines, including on a rebuilt server:
-`set $args "";` and `add_header Content-Security-Policy "sandbox" always;`.
+`set $args "";` and `add_header Content-Security-Policy $linkeon_media_csp always;`.
+The variable comes from `scripts/nginx-media-csp.conf` (installed by deploy.sh to
+`/etc/nginx/conf.d/linkeon-media-csp.conf`): `sandbox` for everything except a
+short list of audio/video types, because `sandbox` also stops the browser's own
+player on a directly opened mp3/mp4. On a rebuilt server put the literal
+`"sandbox"` there; the first deploy swaps it for the variable.
 MinIO honours `?response-content-type=` / `?response-content-disposition=`
 even on anonymous GETs, so without them any object opens as an HTML page on
 my.linkeon.io, next to the login tokens in localStorage (closed 2026-10-08).
-Check: a GET with `?response-content-type=text/html` must still return the
-stored type plus the `Content-Security-Policy: sandbox` header.
+Check: a GET of an image with `?response-content-type=text/html` must still
+return the stored type plus the `Content-Security-Policy: sandbox` header (an
+audio or video file returns its stored type without that header).
 
 ---
 

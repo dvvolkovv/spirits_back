@@ -466,6 +466,8 @@ server {
     # response-content-disposition меняют тип файла даже в анонимном запросе.
     set \\\$args "";
     # Файл, открытый страницей, — в песочнице: без скриптов и без доступа к localStorage.
+    # Первый же deploy.sh заменит "sandbox" на переменную из nginx-media-csp.conf:
+    # песочница останется всем, кроме аудио и видео.
     add_header Content-Security-Policy "sandbox" always;
     proxy_pass http://127.0.0.1:9000/;
     proxy_set_header Host \\\$host;

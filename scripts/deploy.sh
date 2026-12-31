@@ -1029,6 +1029,7 @@ deploy_frontend() {
   # красный, а прод-nginx мог остаться жив только случайно.
   ensure_tma_nginx_block || { red "  ✗ TMA nginx setup failed ($ENV_NAME) — деплой остановлен"; exit 1; }
   ensure_security_headers || { red "  ✗ nginx security headers setup failed ($ENV_NAME) — деплой остановлен"; exit 1; }
+  ensure_media_csp || { red "  ✗ nginx media CSP setup failed ($ENV_NAME) — деплой остановлен"; exit 1; }
 }
 
 # ── PHASE 3: лендинг linkeon.io ───────────────────────────────────────────────
@@ -1628,6 +1629,106 @@ ensure_security_headers() {
   return 1
 }
 
+# Песочница для файлов хранилища (прод /smm-media/, test /minio/): какие типы
+# отдавать с CSP sandbox, решает map из scripts/nginx-media-csp.conf (там же —
+# почему), а в location стоит переменная вместо постоянного "sandbox".
+# Правило проверяется отдельно: scripts/nginx-media-csp.test.sh.
+#
+# Сначала кладём map, потом строку, которая на него ссылается; nginx -t один на
+# оба файла, при красном возвращаются оба. Не нашли в конфиге ни старой, ни
+# новой строки — отказ: значит, блок правили руками, и гадать, осталась ли
+# песочница, нельзя.
+ensure_media_csp() {
+  local conf="$NGINX_CONF_PATH"
+  local rule="$LOCAL_BACK_DIR/scripts/nginx-media-csp.conf"
+  local installed="/etc/nginx/conf.d/linkeon-media-csp.conf"
+
+  bold "[front] проверяю песочницу файлов хранилища в nginx ($ENV_NAME: $conf)"
+  if [[ ! -f "$rule" ]]; then
+    red "  ✗ нет версионированного файла $rule"
+    return 1
+  fi
+
+  local rule_b64 remote_out
+  rule_b64=$(base64 < "$rule" | tr -d '\r\n')
+  remote_out=$(ssh_remote "
+    set -Eeo pipefail
+    old='add_header Content-Security-Policy \"sandbox\" always;'
+    new='add_header Content-Security-Policy \$linkeon_media_csp always;'
+    if ! sudo grep -qF \"\$old\" $conf && ! sudo grep -qF \"\$new\" $conf; then
+      echo 'в конфиге нет строки CSP для файлов хранилища' >&2
+      echo MEDIA_CSP_RESULT:NOLINE
+      exit 0
+    fi
+
+    tmp=\$(mktemp -d)
+    conftmp=''
+    ruletmp=''
+    trap 'rm -rf \"\$tmp\"; sudo rm -f \"\$conftmp\" \"\$ruletmp\" 2>/dev/null' EXIT
+    printf '%s' '$rule_b64' | base64 -d > \"\$tmp/rule\"
+    sudo cat $conf > \"\$tmp/conf.old\"
+    sed 's/add_header Content-Security-Policy \"sandbox\" always;/add_header Content-Security-Policy \$linkeon_media_csp always;/' \"\$tmp/conf.old\" > \"\$tmp/conf\"
+    rule_existed=0
+    if sudo test -f $installed; then
+      rule_existed=1
+      sudo cat $installed > \"\$tmp/rule.old\"
+    fi
+    if cmp -s \"\$tmp/conf\" \"\$tmp/conf.old\" && [[ \$rule_existed -eq 1 ]] && cmp -s \"\$tmp/rule\" \"\$tmp/rule.old\"; then
+      echo MEDIA_CSP_RESULT:UNCHANGED
+      exit 0
+    fi
+
+    bdir=/etc/nginx/deploy-backups
+    sudo mkdir -p \$bdir
+    sudo cp $conf \"\$bdir/$(basename "$conf").media-csp.\$(date +%Y%m%d%H%M%S)\"
+    owner=\$(sudo stat -c '%U:%G' $conf)
+    mode=\$(sudo stat -c '%a' $conf)
+
+    # Рядом с целью и через mv: rename атомарен, полузаписанного конфига не бывает.
+    # Имя без .conf и с точки — nginx такой файл своим include не подхватит.
+    put_conf() {
+      conftmp=\$(sudo mktemp /etc/nginx/.media-csp-XXXXXX)
+      sudo cp \"\$1\" \"\$conftmp\"
+      sudo chown \"\$owner\" \"\$conftmp\"
+      sudo chmod \"\$mode\" \"\$conftmp\"
+      sudo mv \"\$conftmp\" $conf
+    }
+    put_rule() {
+      ruletmp=\$(sudo mktemp /etc/nginx/.media-csp-XXXXXX)
+      sudo cp \"\$1\" \"\$ruletmp\"
+      sudo chown root:root \"\$ruletmp\"
+      sudo chmod 644 \"\$ruletmp\"
+      sudo mv \"\$ruletmp\" $installed
+    }
+    restore() {
+      trap - ERR
+      put_conf \"\$tmp/conf.old\"
+      if [[ \$rule_existed -eq 1 ]]; then put_rule \"\$tmp/rule.old\"; else sudo rm -f $installed; fi
+      sudo nginx -t >&2 || true
+      echo MEDIA_CSP_RESULT:FAIL
+      exit 0
+    }
+    trap restore ERR
+    put_rule \"\$tmp/rule\"
+    put_conf \"\$tmp/conf\"
+    sudo nginx -t >&2
+    sudo systemctl reload nginx
+    trap - ERR
+    echo MEDIA_CSP_RESULT:OK
+  ")
+  echo "$remote_out" | grep -v '^MEDIA_CSP_RESULT:'
+  if grep -q '^MEDIA_CSP_RESULT:UNCHANGED' <<<"$remote_out"; then
+    green "  ✓ песочница файлов хранилища уже настроена ($ENV_NAME) — reload не нужен"
+    return 0
+  fi
+  if grep -q '^MEDIA_CSP_RESULT:OK' <<<"$remote_out"; then
+    green "  ✓ песочница файлов хранилища обновлена ($ENV_NAME)"
+    return 0
+  fi
+  red "  ✗ песочницу файлов хранилища настроить не удалось ($ENV_NAME); если конфиг менялся, он возвращён из копии"
+  return 1
+}
+
 # Смоук Telegram Mini App (/tma/, отдельная точка входа — vite.config.ts
 # rollupOptions.input.tma). Как и smoke_landing — КОД ОТВЕТА ЗДЕСЬ НИЧЕГО НЕ
 # ЗНАЧИТ: и на test, и на проде nginx отдаёт index.html с кодом 200 на любой
@@ -1707,6 +1808,26 @@ smoke_security_headers() {
     fi
   done
   green "  ✓ security-заголовки SPA подтверждены ($ENV_NAME)"
+}
+
+# Песочница на файлах хранилища должна пережить любую правку nginx: без неё HTML
+# и SVG из хранилища открываются рядом с токенами входа. Спрашиваем заведомо
+# несуществующий файл — хранилище отвечает на него XML-ошибкой, а это тип, для
+# которого sandbox обязателен. Объект для проверки заводить не нужно.
+smoke_media_csp() {
+  local base="$1" path="/smm-media"
+  [[ "$ENV_NAME" == "test" ]] && path="/minio"
+  local headers
+  headers=$(curl -sS -D - -o /dev/null --max-time 20 "$base$path/linkeon-assets/deploy-smoke-no-such-file") || {
+    red "  ✗ хранилище файлов не ответило ($ENV_NAME: $path/)"
+    return 1
+  }
+  if ! grep -qi '^Content-Security-Policy: sandbox' <<<"$headers"; then
+    red "  ✗ файлы хранилища отдаются без песочницы ($ENV_NAME: $path/)"
+    printf '%s\n' "$headers" | head -20
+    return 1
+  fi
+  green "  ✓ песочница файлов хранилища на месте ($ENV_NAME)"
 }
 
 run_phase() {
@@ -1891,6 +2012,13 @@ run_phase() {
     fi
     if ! smoke_security_headers "$BASE_URL" "$BASIC_AUTH"; then
       red "  ✗ SMOKE FAILED ($ENV_NAME) — security-заголовки не прошли проверку"
+      if [[ "$phase" == "prod" && -z "${NO_ROLLBACK:-}" && -z "${SMOKE_ONLY:-}" ]]; then
+        rollback_phase || red "  ✗ rollback had partial failures — check $ENV_NAME manually"
+      fi
+      return 1
+    fi
+    if ! smoke_media_csp "$BASE_URL"; then
+      red "  ✗ SMOKE FAILED ($ENV_NAME) — песочница файлов хранилища не прошла проверку"
       if [[ "$phase" == "prod" && -z "${NO_ROLLBACK:-}" && -z "${SMOKE_ONLY:-}" ]]; then
         rollback_phase || red "  ✗ rollback had partial failures — check $ENV_NAME manually"
       fi
