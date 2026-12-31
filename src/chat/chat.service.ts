@@ -1377,6 +1377,8 @@ export class ChatService {
     /** Сборка из стора и что умеет клиент — для справки (client-kind.ts). */
     storeBuild?: boolean;
     ui?: ClientUi;
+    /** Метка хода для токена продуктов — по ней хвост забирает карточки (productCardTail). */
+    productsTurn?: string;
   }): Promise<UploadHandoff> {
     // Изолированной fresh-сессии у загрузок нет (spec 2026-11-17-context-reset):
     // она осталась только у пингов мониторинга, а пинги файлов не шлют.
@@ -1456,6 +1458,7 @@ export class ChatService {
       lang: userLanguage,
       client: clientKind(!!p.storeBuild, p.ui ?? NO_CLIENT_UI),
       agent: isCustom ? 'custom' : 'staff',
+      ...(p.productsTurn ? { turn: p.productsTurn } : {}),
     });
     // Инструменты Linkeon и папка хода — те же, что у текстового хода этой сессии.
     const linkeon = linkeonRelayFields(userId, sessionId);
@@ -3157,96 +3160,13 @@ ${LanguageService.buildDirective(userLanguage)}`;
         this.logger.warn(`empty-link fill failed (non-fatal): ${e.message}`);
       }
 
-      // Strip any [VIDEO_JOB:<uuid>] markers Roman may have hallucinated.
-      // We re-inject only verified jobs from DB query below.
-      for (let i = 0; i < chunks.length; i++) {
-        chunks[i] = chunks[i].replace(/\s*\[VIDEO_JOB:[0-9a-f-]{36}\]\s*/gi, '');
-        chunks[i] = chunks[i].replace(/\s*\[CALENDAR_PROPOSAL:[0-9a-f-]{36}\]\s*/gi, '');
-        chunks[i] = chunks[i].replace(/\s*\{\{audio:id=[0-9a-f-]{36}\}\}\s*/gi, '');
-      }
-
-      // Detect video jobs created during this stream by querying recent jobs.
-      // Roman's MCP-bridge tool calls don't surface structural tool_result events,
-      // so we tag the stream with [VIDEO_JOB:<uuid>] markers for the frontend to
-      // attach inline players. Border = streamStartTime, scoped to this user.
-      try {
-        const startTimeIso = new Date(streamStartTime).toISOString();
-        const jobsRes = await this.pg.query(
-          `SELECT id FROM video_jobs
-           WHERE user_id = $1 AND created_at >= $2::timestamptz
-           ORDER BY created_at ASC`,
-          [userId, startTimeIso],
-        );
-        if (jobsRes.rows.length > 0) {
-          const markers = jobsRes.rows.map((r: any) => `[VIDEO_JOB:${r.id}]`).join('\n');
-          const tail = '\n\n' + markers;
-          chunks.push(tail);
-          safeWrite({ type: 'item', content: tail });
-        }
-      } catch (e: any) {
-        this.logger.warn(`video marker injection failed: ${e.message}`);
-      }
-
-      // Detect calendar proposals created during this stream, same mechanism as
-      // video jobs above: the MCP-bridge (agent) path used by real agents doesn't
-      // emit structural tool_result events, so propose_calendar_event persists to
-      // calendar_proposals and we tag the stream with [CALENDAR_PROPOSAL:<uuid>]
-      // markers for the frontend to render the T6 card. Border = streamStartTime,
-      // scoped to this user.
-      try {
-        const startTimeIso = new Date(streamStartTime).toISOString();
-        const propRes = await this.pg.query(
-          `SELECT id FROM calendar_proposals WHERE user_id = $1 AND chat_turn_id IS NULL AND created_at >= $2::timestamptz ORDER BY created_at ASC`,
-          [userId, startTimeIso],
-        );
-        if (propRes.rows.length > 0) {
-          const markers = propRes.rows.map((r: any) => `[CALENDAR_PROPOSAL:${r.id}]`).join('\n');
-          const tail = '\n\n' + markers;
-          chunks.push(tail);
-          safeWrite({ type: 'item', content: tail });
-        }
-      } catch (e: any) {
-        this.logger.warn(`calendar marker injection failed: ${e.message}`);
-      }
-
-      // Detect speech clips synthesized during this stream — same mechanism as
-      // video jobs and calendar proposals above. generate_speech идёт через тот
-      // же MCP-bridge и структурных tool_result не даёт, поэтому без этой
-      // дописки плеер у пользователя не появлялся вообще: инструмент отработал,
-      // токены списаны, клип в БД — и всё. Маркер `{{audio:id=<uuid>}}` фронт
-      // уже умеет разбирать (customMarkdown.tsx, AUDIO_CLIP_REGEX).
-      //
-      // Пуш в `chunks` обязателен, а не только safeWrite: из chunks собирается
-      // fullText, который персистится в историю — иначе плеер исчезал бы после
-      // перезагрузки страницы. Border = streamStartTime, scoped to this user.
-      //
-      // Условие шире, чем у видео/календаря: `created_at ИЛИ last_used_at`.
-      // Повтор того же текста — заявленная фича («бесплатно из кэша»), клип при
-      // этом не создаётся заново, у него старый created_at, и по одному
-      // created_at маркер бы не подставился: инструмент вернул бы ok, модель
-      // сказала бы «готово», а плеера бы не было. SpeechService на кэш-хите
-      // двигает last_used_at — по нему такой клип и попадает в выборку.
-      //
-      // LIMIT 50 — предохранитель: при потолке 20 синтезов в минуту длинный
-      // стрим теоретически даёт сотни клипов, и все их маркеры уехали бы в один
-      // ответ. Сортировка ASC, поэтому обрезаются самые старые.
-      try {
-        const startTimeIso = new Date(streamStartTime).toISOString();
-        const clipsRes = await this.pg.query(
-          `SELECT id FROM speech_clips
-           WHERE user_id = $1 AND (created_at >= $2::timestamptz OR last_used_at >= $2::timestamptz)
-           ORDER BY created_at ASC
-           LIMIT 50`,
-          [userId, startTimeIso],
-        );
-        if (clipsRes.rows.length > 0) {
-          const markers = clipsRes.rows.map((r: any) => `{{audio:id=${r.id}}}`).join('\n');
-          const tail = '\n\n' + markers;
-          chunks.push(tail);
-          safeWrite({ type: 'item', content: tail });
-        }
-      } catch (e: any) {
-        this.logger.warn(`speech marker injection failed: ${e.message}`);
+      // Метки карточек, которые модель вписала сама (списала из истории), —
+      // долой; свои дописываем только по строкам базы (cardTailsForTurn). Те же
+      // два вызова — у хода с файлом (ChatController.uploadAndChat).
+      for (let i = 0; i < chunks.length; i++) chunks[i] = this.stripCardMarkers(chunks[i]);
+      for (const tail of await this.cardTailsForTurn(userId, streamStartTime)) {
+        chunks.push(tail);
+        safeWrite({ type: 'item', content: tail });
       }
 
       // Модели нельзя доверять печатать блок product-action самой: она видит
@@ -3267,9 +3187,8 @@ ${LanguageService.buildDirective(userLanguage)}`;
 
       // Карточки продуктов, заведённые этим ходом: блок для клиента с
       // карточками, ссылка на кабинет — для остальных.
-      try {
-        const taken = (await this.productActions?.takeForTurn(userId, productsTurn, new Date(streamStartTime), 'web')) ?? [];
-        const tail = productActionTail(taken, ui.cards, userLanguage);
+      {
+        const tail = await this.productCardTail(userId, productsTurn, streamStartTime, ui.cards, userLanguage);
         if (tail) {
           chunks.push(tail);
           safeWrite({ type: 'item', content: tail });
@@ -3280,8 +3199,6 @@ ${LanguageService.buildDirective(userLanguage)}`;
           // блоков.
           attachedProductActionTail = tail;
         }
-      } catch (e: any) {
-        this.logger.warn(`product action attach failed: ${e.message}`);
       }
 
       const fullText = chunks.join('');
@@ -3301,51 +3218,8 @@ ${LanguageService.buildDirective(userLanguage)}`;
       // очищенный fullText: давнее различие, оставлено как есть.
       const tokensUsed = chargeFor(fullText, await fallbackCapFor()).tokens;
 
-      // Sum up tool-charged tokens (image, video, etc.) during this stream.
-      // MCP-tools (MiscService.generateImage, VideoService.createJob,
-      // SpeechService.synthesize) deduct directly from ai_profiles_consolidated
-      // and write rows into generated_images / video_jobs / speech_clips with
-      // tokens_spent. Aggregate from there.
-      //
-      // У speech_clips граница НАМЕРЕННО по created_at, без last_used_at —
-      // в отличие от выборки маркеров выше. Кэш-хит выдаёт старый клип
-      // бесплатно (tokensSpent: 0) и лишь двигает last_used_at; включи его
-      // сюда — и в индикаторе «X токенов» всплыла бы плата за давний синтез,
-      // которую сейчас не брали. Свежая вставка проходит по created_at и
-      // несёт ровно ту сумму, что реально списана.
-      let toolSpent = 0;
-      const startIso = new Date(streamStartTime).toISOString();
-      try {
-        const r = await this.pg.query(
-          `SELECT
-             COALESCE((SELECT SUM(tokens_spent) FROM generated_images WHERE user_id = $1 AND created_at >= $2::timestamptz), 0)::bigint
-             +
-             -- Упавшее видео уже возвращено (failAndRefund: 'failed' и 'refund'
-             -- одной транзакцией) — в число под ответом его не включаем.
-             COALESCE((SELECT SUM(tokens_spent) FROM video_jobs WHERE user_id = $1 AND created_at >= $2::timestamptz AND status <> 'failed'), 0)::bigint
-             AS spent`,
-          [userId, startIso],
-        );
-        toolSpent = Number(r.rows[0]?.spent ?? 0);
-      } catch (e: any) {
-        this.logger.warn(`tool spend query failed: ${e.message}`);
-      }
-      // Озвучка — отдельным запросом, а не четвёртым слагаемым в том же SELECT:
-      // speech_clips новее остальных таблиц, и на сервере, где миграция ещё не
-      // докатилась, отсутствие relation уронило бы весь запрос разом — вместе с
-      // уже работающим учётом картинок и видео (ровно так же, как падает
-      // выборка маркеров выше, см. её catch). Своим try/catch озвучка теряет
-      // только себя.
-      try {
-        const s = await this.pg.query(
-          `SELECT COALESCE(SUM(tokens_spent), 0)::bigint AS spent
-             FROM speech_clips WHERE user_id = $1 AND created_at >= $2::timestamptz`,
-          [userId, startIso],
-        );
-        toolSpent += Number(s.rows[0]?.spent ?? 0);
-      } catch (e: any) {
-        this.logger.warn(`speech spend query failed: ${e.message}`);
-      }
+      // Плата инструментов хода (картинки, видео, озвучка) — они списывают сами.
+      const toolSpent = await this.toolSpendForTurn(userId, streamStartTime);
 
       const displayedTotal = tokensUsed + toolSpent;
 
@@ -3465,6 +3339,151 @@ ${LanguageService.buildDirective(userLanguage)}`;
       if (turnMark !== null) this.closeTurn(`${userId}_${assistantId}`, turnMark);
       clientPing?.stop();
     }
+  }
+
+  /**
+   * Вырезает метки карточек, которые модель вписала в ответ сама: она видит
+   * старые метки в истории и может их повторить. Настоящие дописывает только
+   * сервер — cardTailsForTurn, строго после этой чистки.
+   */
+  stripCardMarkers(text: string): string {
+    return text
+      .replace(/\s*\[VIDEO_JOB:[0-9a-f-]{36}\]\s*/gi, '')
+      .replace(/\s*\[CALENDAR_PROPOSAL:[0-9a-f-]{36}\]\s*/gi, '')
+      .replace(/\s*\{\{audio:id=[0-9a-f-]{36}\}\}\s*/gi, '');
+  }
+
+  /**
+   * Карточки, созданные инструментами за ход кабинета: видео, предложения
+   * календаря, озвучка. Возвращает готовые хвосты ответа (`\n\n` + метки).
+   *
+   * Инструменты идут через MCP релея и структурных tool_result в поток не дают,
+   * поэтому после ответа спрашиваем базу: что появилось у этого человека с
+   * начала хода (sinceMs). Без метки инструмент отработал, токены списаны,
+   * строка в базе есть — а человек не видит ничего.
+   *
+   * Метод общий для ОБОИХ путей кабинета — streamUniversalAgent и хода с файлом
+   * (ChatController.uploadAndChat). Пока метки дописывал только первый, ход с
+   * файлом с 26.10 по 31.12.2026 терял все карточки: 2 озвучки, 6 видео и 7
+   * предложений календаря (тикет 5bc027b9-96d2-4799-8a13-3740c7173763). Новая карточка — сюда,
+   * а не в один из путей.
+   *
+   * Хвост обязан попасть и в поток (item), и в chunks: из chunks собирается
+   * текст истории — иначе карточка исчезала бы после перезагрузки страницы.
+   *
+   * Каждая выборка — со своим try/catch: сбой одной (на сервере ещё нет
+   * таблицы) не должен отнять остальные и тем более ответ. Не бросает.
+   */
+  async cardTailsForTurn(userId: string, sinceMs: number): Promise<string[]> {
+    const since = new Date(sinceMs).toISOString();
+    const tails: string[] = [];
+    const add = async (label: string, sql: string, mark: (id: string) => string) => {
+      try {
+        const r = await this.pg.query(sql, [userId, since]);
+        if (r.rows.length > 0) tails.push('\n\n' + r.rows.map((row: any) => mark(row.id)).join('\n'));
+      } catch (e: any) {
+        this.logger.warn(`${label} marker injection failed: ${e.message}`);
+      }
+    };
+
+    await add(
+      'video',
+      `SELECT id FROM video_jobs
+           WHERE user_id = $1 AND created_at >= $2::timestamptz
+           ORDER BY created_at ASC`,
+      (id) => `[VIDEO_JOB:${id}]`,
+    );
+    // chat_turn_id IS NULL — предложения хода Telegram доставляет бот.
+    await add(
+      'calendar',
+      `SELECT id FROM calendar_proposals WHERE user_id = $1 AND chat_turn_id IS NULL AND created_at >= $2::timestamptz ORDER BY created_at ASC`,
+      (id) => `[CALENDAR_PROPOSAL:${id}]`,
+    );
+    // Озвучка. Условие шире, чем у видео и календаря: `created_at ИЛИ
+    // last_used_at`. Повтор того же текста — заявленная фича («бесплатно из
+    // кэша»), клип при этом не создаётся заново, у него старый created_at, и по
+    // одному created_at маркер бы не подставился: инструмент вернул бы ok,
+    // модель сказала бы «готово», а плеера бы не было. SpeechService на
+    // кэш-хите двигает last_used_at — по нему такой клип и попадает в выборку.
+    //
+    // LIMIT 50 — предохранитель: при потолке 20 синтезов в минуту длинный
+    // стрим теоретически даёт сотни клипов, и все их маркеры уехали бы в один
+    // ответ. Сортировка ASC, поэтому обрезаются самые старые.
+    await add(
+      'speech',
+      `SELECT id FROM speech_clips
+           WHERE user_id = $1 AND (created_at >= $2::timestamptz OR last_used_at >= $2::timestamptz)
+           ORDER BY created_at ASC
+           LIMIT 50`,
+      (id) => `{{audio:id=${id}}}`,
+    );
+    return tails;
+  }
+
+  /**
+   * Карточки продуктов, заведённые ходом кабинета: блок для клиента с
+   * карточками, ссылка на кабинет — для остальных. '' — карточек нет. turn —
+   * метка хода, та же, что в токене инструмента продуктов. Не бросает.
+   */
+  async productCardTail(
+    userId: string, turn: string, sinceMs: number, cards: boolean, lang: string | null | undefined,
+  ): Promise<string> {
+    try {
+      const taken = (await this.productActions?.takeForTurn(userId, turn, new Date(sinceMs), 'web')) ?? [];
+      return productActionTail(taken, cards, lang);
+    } catch (e: any) {
+      this.logger.warn(`product action attach failed: ${e.message}`);
+      return '';
+    }
+  }
+
+  /**
+   * Сколько за ход списали сами инструменты: MiscService.generateImage,
+   * VideoService.createJob и SpeechService.synthesize снимают токены прямо с
+   * баланса и пишут tokens_spent в свои таблицы. Нужно числу «X токенов» под
+   * ответом; в списание за ход не входит — оно уже взято. Не бросает.
+   *
+   * У speech_clips граница НАМЕРЕННО по created_at, без last_used_at — в
+   * отличие от выборки меток (cardTailsForTurn). Кэш-хит выдаёт старый клип
+   * бесплатно (tokensSpent: 0) и лишь двигает last_used_at; включи его сюда — и
+   * в индикаторе всплыла бы плата за давний синтез, которую сейчас не брали.
+   * Свежая вставка проходит по created_at и несёт ровно ту сумму, что реально
+   * списана.
+   */
+  async toolSpendForTurn(userId: string, sinceMs: number): Promise<number> {
+    const since = new Date(sinceMs).toISOString();
+    let spent = 0;
+    try {
+      const r = await this.pg.query(
+        `SELECT
+             COALESCE((SELECT SUM(tokens_spent) FROM generated_images WHERE user_id = $1 AND created_at >= $2::timestamptz), 0)::bigint
+             +
+             -- Упавшее видео уже возвращено (failAndRefund: 'failed' и 'refund'
+             -- одной транзакцией) — в число под ответом его не включаем.
+             COALESCE((SELECT SUM(tokens_spent) FROM video_jobs WHERE user_id = $1 AND created_at >= $2::timestamptz AND status <> 'failed'), 0)::bigint
+             AS spent`,
+        [userId, since],
+      );
+      spent = Number(r.rows[0]?.spent ?? 0);
+    } catch (e: any) {
+      this.logger.warn(`tool spend query failed: ${e.message}`);
+    }
+    // Озвучка — отдельным запросом, а не четвёртым слагаемым в том же SELECT:
+    // speech_clips новее остальных таблиц, и на сервере, где миграция ещё не
+    // докатилась, отсутствие relation уронило бы весь запрос разом — вместе с
+    // уже работающим учётом картинок и видео. Своим try/catch озвучка теряет
+    // только себя.
+    try {
+      const s = await this.pg.query(
+        `SELECT COALESCE(SUM(tokens_spent), 0)::bigint AS spent
+             FROM speech_clips WHERE user_id = $1 AND created_at >= $2::timestamptz`,
+        [userId, since],
+      );
+      spent += Number(s.rows[0]?.spent ?? 0);
+    } catch (e: any) {
+      this.logger.warn(`speech spend query failed: ${e.message}`);
+    }
+    return spent;
   }
 
   /**

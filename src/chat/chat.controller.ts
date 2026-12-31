@@ -480,6 +480,8 @@ export class ChatController {
       }
     }
 
+    // Метка хода — в токен инструмента продуктов и в productCardTail ниже.
+    const productsTurn = crypto.randomUUID();
     let handoff = await this.chatService.buildUploadHandoff({
       userId,
       assistantId: String(assistantId),
@@ -489,6 +491,7 @@ export class ChatController {
       storeBuild,
       ui,
       savedUploadIds: savedUploads.map((r) => r.id),
+      productsTurn,
     });
 
     const AGENT_URL = process.env.AGENT_URL || 'https://r.linkeon.io';
@@ -786,16 +789,39 @@ export class ChatController {
           safeWrite({ type: 'item', content: tail });
         }
       }
-      // M5: этот путь (загрузка файла) ни разу не ходит в product-tool и
-      // ничего сам не прикрепляет — он только мог ДОНЕСТИ до пользователя
-      // то, что модель написала текстом. Модели нельзя доверять печатать
-      // ```product-action``` блок самой (тот же приём, что в chat.service.ts,
-      // streamUniversalAgent/agentReply): она видит старые блоки в истории
-      // и знает actionId из результатов прежних инструментов — скопированный
-      // оттуда блок рисует ВТОРУЮ карточку старого, уже решённого действия.
-      // Без чистки здесь текст уходил И в `end.content`, И в
-      // persistUploadTurn — то есть в историю — как есть.
-      const fullText = stripProductActionBlocks(chunks.join(''));
+      // Карточки инструментов хода — те же и тем же кодом, что у текстового
+      // хода (ChatService.cardTailsForTurn, productCardTail). До 31.12.2026
+      // здесь их не было вовсе: озвучка, видео и предложения календаря
+      // создавались и списывались, а человек их не видел (тикет 5bc027b9-96d2-4799-8a13-3740c7173763).
+      //
+      // Сначала чистка: метки и блоки product-action, которые модель списала из
+      // истории, — долой, серверные — после неё. По ОБЪЕДИНЁННОМУ тексту: поток
+      // режет ответ произвольно, метка бывает на стыке двух кусков.
+      const modelAnswer = this.chatService.stripCardMarkers(stripProductActionBlocks(chunks.join('')));
+      chunks.splice(0, chunks.length, ...(modelAnswer ? [modelAnswer] : []));
+      // Ход под шлагбаумом выката до релея не дошёл: своих карточек у него нет,
+      // а поиск по времени подобрал бы чужие — хода, который его перебил.
+      let toolSpent = 0;
+      if (!drainOutcome) {
+        const tails = await this.chatService.cardTailsForTurn(userId, streamStartTime);
+        const productTail = await this.chatService.productCardTail(
+          userId, productsTurn, streamStartTime, ui.cards, handoff.userLanguage,
+        );
+        if (productTail) tails.push(productTail);
+        toolSpent = await this.chatService.toolSpendForTurn(userId, streamStartTime);
+        // Поток упал, не сказав ни слова, а действие уже совершено и оплачено:
+        // карточка — вместе с текстом сбоя, сам ход не тарифицируется.
+        if (tails.length > 0 && upstreamError && !modelAnswer.trim()) {
+          turnFailed = true;
+          failReason = failReason || 'upstream_error';
+          tails.unshift(chatFailureText('fileFailed', handoff.userLanguage));
+        }
+        for (const tail of tails) {
+          chunks.push(tail);
+          safeWrite({ type: 'item', content: tail });
+        }
+      }
+      const fullText = chunks.join('');
       // Потолок аварийного хода (fallback-turn-cap.ts) — одно число на индикатор
       // ниже и на списание в persistUploadTurn. База — только если ход отвечала
       // запасная модель.
@@ -810,7 +836,7 @@ export class ChatController {
         const shown = this.chatService.turnChargeFor(
           { text: fullText, failed: turnFailed, failReason, modelText, files: pendingFiles.length },
           agentUsage, agentCostUsd, agentTurnCost.usd, fallbackCap,
-        ).tokens;
+        ).tokens + toolSpent;
         safeWrite({
           type: 'end',
           content: fullText,
