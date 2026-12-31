@@ -376,7 +376,9 @@ describe('uploadAndChat: файл уходит в сессию разговор�
   it('везёт поля точки продуктов — продукты, файлы и справка, как у текстового хода', async () => {
     const f = await upload(makePg(), { ui: JSON.stringify({ activity: true, ask: true }) });
     expect(f.products_mcp_url).toMatch(/\/webhook\/mcp\/products$/);
-    expect(verifyProductToolToken(f.products_token)).toEqual({ userId: 'u1', channel: 'web', lang: 'ru', client: 'web', agent: 'staff', turn: null });
+    expect(verifyProductToolToken(f.products_token)).toEqual({ userId: 'u1', channel: 'web', lang: 'ru', client: 'web', agent: 'staff',
+      // Метка хода — с 31.12.2026: по ней загрузка забирает карточки продуктов (chat.upload-cards.spec.ts).
+      turn: expect.stringMatching(/^[0-9a-f-]{36}$/) });
   });
 
   it('без ui (Flutter) — клиент app', async () => {
